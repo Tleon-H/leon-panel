@@ -1,10 +1,12 @@
 package system
 
 import (
+	"errors"
 	"leon-panel/api/api_v1/common/apiData/systemApiStructs"
 	"leon-panel/api/api_v1/common/apiReturn"
 	"leon-panel/api/api_v1/common/base"
 	"leon-panel/global"
+	"leon-panel/lib/cache"
 	"leon-panel/lib/cmn"
 	"leon-panel/lib/cmn/systemSetting"
 	"leon-panel/lib/sessionguard"
@@ -16,6 +18,88 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+const maxLoginTokenAttempts = 16
+
+var (
+	errLoginTokenGenerationFailed    = errors.New("Failed to generate session credential")
+	errLoginTokenGenerationExhausted = errors.New("Failed to allocate unique session credential")
+
+	// Optional test hooks for deterministic race reproduction around revoked-token replacement.
+	loginBeforeTokenCheckHook  func(info models.User)
+	loginBeforeTokenUpdateHook func(info models.User)
+)
+
+func ensureLoginPersistentToken(
+	db *gorm.DB,
+	userTokenCache cache.Cacher[models.User],
+	info models.User,
+	username string,
+	encryptedPassword string,
+) (models.User, int, error) {
+	if db == nil {
+		return models.User{}, 0, errors.New("database is not initialized")
+	}
+
+	if loginBeforeTokenCheckHook != nil {
+		loginBeforeTokenCheckHook(info)
+	}
+
+	if info.Token != "" && !sessionguard.IsTokenRevoked(userTokenCache, info.Token) {
+		return info, 0, nil
+	}
+
+	for attempt := 0; attempt < maxLoginTokenAttempts; attempt++ {
+		// Revalidate credentials and active state before replacing an empty or revoked token.
+		var current models.User
+		if err := db.Where("id = ? AND username = ? AND password = ?", info.ID, username, encryptedPassword).First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return models.User{}, 1003, nil
+			}
+			return models.User{}, 0, err
+		}
+		if !sessionguard.IsActiveUser(current) {
+			return models.User{}, 1004, nil
+		}
+		if current.Token != "" && !sessionguard.IsTokenRevoked(userTokenCache, current.Token) {
+			return current, 0, nil
+		}
+
+		candidate, randErr := cmn.BuildCryptoRandToken(32)
+		if randErr != nil {
+			return models.User{}, 0, errLoginTokenGenerationFailed
+		}
+
+		var existing models.User
+		lookupErr := db.Where("token = ?", candidate).First(&existing).Error
+		if lookupErr == nil {
+			continue
+		}
+		if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+			return models.User{}, 0, lookupErr
+		}
+
+		if attempt == 0 && loginBeforeTokenUpdateHook != nil {
+			loginBeforeTokenUpdateHook(current)
+		}
+
+		res := db.Model(&models.User{}).
+			Where("id = ? AND username = ? AND password = ? AND status = ? AND token = ?",
+				info.ID, username, encryptedPassword, 1, current.Token).
+			Update("token", candidate)
+		if res.Error != nil {
+			return models.User{}, 0, res.Error
+		}
+		if res.RowsAffected == 1 {
+			current.Token = candidate
+			return current, 0, nil
+		}
+		// Another writer updated the user row between revalidation and conditional update;
+		// loop around to re-check credentials, status, and whether a valid token was installed.
+	}
+
+	return models.User{}, 0, errLoginTokenGenerationExhausted
+}
 
 type LoginApi struct {
 }
@@ -57,7 +141,8 @@ func (l LoginApi) Login(c *gin.Context) {
 		info models.User
 	)
 	param.Username = strings.TrimSpace(param.Username)
-	if info, err = mUser.GetUserInfoByUsernameAndPassword(param.Username, cmn.PasswordEncryption(param.Password)); err != nil {
+	encryptedPassword := cmn.PasswordEncryption(param.Password)
+	if info, err = mUser.GetUserInfoByUsernameAndPassword(param.Username, encryptedPassword); err != nil {
 		if err == gorm.ErrRecordNotFound {
 			apiReturn.ErrorByCode(c, 1003)
 			return
@@ -72,27 +157,25 @@ func (l LoginApi) Login(c *gin.Context) {
 		return
 	}
 
-	bToken := info.Token
-	if bToken == "" || sessionguard.IsTokenRevoked(global.UserToken, bToken) {
-		for {
-			candidate, randErr := cmn.BuildCryptoRandToken(32)
-			if randErr != nil {
-				apiReturn.Error(c, "Failed to generate session credential")
-				return
-			}
-			if _, lookupErr := mUser.GetUserInfoByToken(candidate); lookupErr != nil {
-				if updateErr := mUser.UpdateUserInfoByUserId(info.ID, map[string]interface{}{
-					"token": candidate,
-				}); updateErr != nil {
-					apiReturn.ErrorDatabase(c, updateErr.Error())
-					return
-				}
-				bToken = candidate
-				break
-			}
-		}
-		info.Token = bToken
+	db := models.Db
+	if db == nil {
+		db = global.Db
 	}
+	resolvedInfo, errCode, tokenErr := ensureLoginPersistentToken(db, global.UserToken, info, param.Username, encryptedPassword)
+	if errCode != 0 {
+		apiReturn.ErrorByCode(c, errCode)
+		return
+	}
+	if tokenErr != nil {
+		if errors.Is(tokenErr, errLoginTokenGenerationFailed) || errors.Is(tokenErr, errLoginTokenGenerationExhausted) {
+			apiReturn.Error(c, tokenErr.Error())
+			return
+		}
+		apiReturn.ErrorDatabase(c, tokenErr.Error())
+		return
+	}
+	info = resolvedInfo
+	bToken := info.Token
 
 	cToken := uuid.NewString() + "-" + cmn.Md5(cmn.Md5("userId"+strconv.Itoa(int(info.ID))))
 	global.CUserToken.SetDefault(cToken, bToken)

@@ -1,0 +1,592 @@
+package system
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"leon-panel/global"
+	"leon-panel/lib/cache"
+	"leon-panel/lib/cmn"
+	"leon-panel/lib/language"
+	"leon-panel/lib/sessionguard"
+	"leon-panel/models"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func setupLoginTestEnv(t *testing.T) *gorm.DB {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "login_test.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.User{}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevGlobalDb := global.Db
+	prevModelsDb := models.Db
+	prevUserToken := global.UserToken
+	prevCUserToken := global.CUserToken
+	prevLang := global.Lang
+	prevCheckHook := loginBeforeTokenCheckHook
+	prevUpdateHook := loginBeforeTokenUpdateHook
+
+	global.Db = db
+	models.Db = db
+	global.UserToken = cache.NewGoCache[models.User](time.Minute, time.Hour)
+	global.CUserToken = cache.NewGoCache[string](time.Hour, time.Hour)
+	langFile := filepath.Join(tempDir, "zh-cn.ini")
+	if err := cmn.AssetsTakeFileToPath("lang/zh-cn.ini", langFile); err != nil {
+		t.Fatal(err)
+	}
+	global.Lang = language.NewLang(langFile)
+	loginBeforeTokenCheckHook = nil
+	loginBeforeTokenUpdateHook = nil
+
+	t.Cleanup(func() {
+		loginBeforeTokenCheckHook = prevCheckHook
+		loginBeforeTokenUpdateHook = prevUpdateHook
+		global.Db = prevGlobalDb
+		models.Db = prevModelsDb
+		global.UserToken = prevUserToken
+		global.CUserToken = prevCUserToken
+		global.Lang = prevLang
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	return db
+}
+
+func performLoginRequest(t *testing.T, username, password string) map[string]interface{} {
+	t.Helper()
+	api := LoginApi{}
+	body, err := json.Marshal(map[string]string{
+		"username": username,
+		"password": password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	api.Login(ctx)
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid login response %q: %v", recorder.Body.String(), err)
+	}
+	return resp
+}
+
+func TestLoginRevalidatesCredentialsBeforeReplacingRevokedToken(t *testing.T) {
+	t.Run("concurrent_password_reset_before_token_check", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		oldPass := "OldPass#123"
+		newPass := "NewPass#456"
+		oldToken := "revoked_old_token_00000000000001"
+		user := models.User{
+			Username: "alice_reset_1",
+			Password: cmn.PasswordEncryption(oldPass),
+			Name:     "Alice",
+			Status:   1,
+			Role:     2,
+			Token:    oldToken,
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenCheckHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"password": cmn.PasswordEncryption(newPass),
+				"token":    "",
+			}).Error; err != nil {
+				t.Errorf("concurrent password reset failed: %v", err)
+			}
+			sessionguard.RevokeToken(global.UserToken, oldToken)
+		}
+
+		resp := performLoginRequest(t, user.Username, oldPass)
+		if resp["code"] != float64(1003) {
+			t.Fatalf("expected code 1003 after concurrent password reset, got %#v", resp)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != "" {
+			t.Fatalf("old-password login must not install a token after password reset, got %q", persisted.Token)
+		}
+		if persisted.Password != cmn.PasswordEncryption(newPass) {
+			t.Fatalf("password mismatch in DB")
+		}
+	})
+
+	t.Run("concurrent_password_reset_before_conditional_update", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		oldPass := "OldPass#123"
+		newPass := "NewPass#789"
+		user := models.User{
+			Username: "alice_reset_2",
+			Password: cmn.PasswordEncryption(oldPass),
+			Name:     "Alice2",
+			Status:   1,
+			Role:     2,
+			Token:    "",
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenUpdateHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"password": cmn.PasswordEncryption(newPass),
+				"token":    "",
+			}).Error; err != nil {
+				t.Errorf("concurrent password reset failed: %v", err)
+			}
+		}
+
+		resp := performLoginRequest(t, user.Username, oldPass)
+		if resp["code"] != float64(1003) {
+			t.Fatalf("expected code 1003 when password changed before conditional update, got %#v", resp)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != "" {
+			t.Fatalf("old-password login must not install a token after password reset, got %q", persisted.Token)
+		}
+	})
+
+	t.Run("concurrent_password_reset_and_new_login_preserved", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		oldPass := "OldPass#123"
+		newPass := "NewPass#999"
+		oldToken := "revoked_old_token_00000000000002"
+		freshNewToken := "fresh_valid_token_after_reset_01"
+		user := models.User{
+			Username: "alice_reset_3",
+			Password: cmn.PasswordEncryption(oldPass),
+			Name:     "Alice3",
+			Status:   1,
+			Role:     2,
+			Token:    oldToken,
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenCheckHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"password": cmn.PasswordEncryption(newPass),
+				"token":    freshNewToken,
+			}).Error; err != nil {
+				t.Errorf("concurrent reset+relogin failed: %v", err)
+			}
+			sessionguard.RevokeToken(global.UserToken, oldToken)
+		}
+
+		resp := performLoginRequest(t, user.Username, oldPass)
+		if resp["code"] != float64(1003) {
+			t.Fatalf("expected code 1003, got %#v", resp)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != freshNewToken {
+			t.Fatalf("old-password login clobbered new session token: got %q, want %q", persisted.Token, freshNewToken)
+		}
+	})
+
+	t.Run("concurrent_account_disable_before_token_check", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		pass := "UserPass#123"
+		oldToken := "revoked_disabled_token_000000001"
+		user := models.User{
+			Username: "bob_disable_1",
+			Password: cmn.PasswordEncryption(pass),
+			Name:     "Bob",
+			Status:   1,
+			Role:     2,
+			Token:    oldToken,
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenCheckHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"status": 2,
+				"token":  "",
+			}).Error; err != nil {
+				t.Errorf("concurrent disable failed: %v", err)
+			}
+			sessionguard.RevokeToken(global.UserToken, oldToken)
+		}
+
+		resp := performLoginRequest(t, user.Username, pass)
+		if resp["code"] != float64(1004) {
+			t.Fatalf("expected code 1004 after concurrent disable, got %#v", resp)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != "" || persisted.Status != 2 {
+			t.Fatalf("disabled user must keep empty token and status=2, got token=%q status=%d", persisted.Token, persisted.Status)
+		}
+	})
+
+	t.Run("concurrent_account_disable_before_conditional_update", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		pass := "UserPass#123"
+		user := models.User{
+			Username: "bob_disable_2",
+			Password: cmn.PasswordEncryption(pass),
+			Name:     "Bob2",
+			Status:   1,
+			Role:     2,
+			Token:    "",
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenUpdateHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"status": 2,
+				"token":  "",
+			}).Error; err != nil {
+				t.Errorf("concurrent disable failed: %v", err)
+			}
+		}
+
+		resp := performLoginRequest(t, user.Username, pass)
+		if resp["code"] != float64(1004) {
+			t.Fatalf("expected code 1004 after disable before update, got %#v", resp)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != "" {
+			t.Fatalf("disabled user must not get a fresh token, got %q", persisted.Token)
+		}
+	})
+
+	t.Run("concurrent_account_delete_before_conditional_update", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		pass := "UserPass#123"
+		user := models.User{
+			Username: "bob_delete_1",
+			Password: cmn.PasswordEncryption(pass),
+			Name:     "BobDel",
+			Status:   1,
+			Role:     2,
+			Token:    "",
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenUpdateHook = func(info models.User) {
+			if err := db.Delete(&models.User{}, info.ID).Error; err != nil {
+				t.Errorf("concurrent delete failed: %v", err)
+			}
+		}
+
+		resp := performLoginRequest(t, user.Username, pass)
+		if resp["code"] != float64(1003) {
+			t.Fatalf("expected code 1003 after concurrent delete, got %#v", resp)
+		}
+	})
+
+	t.Run("concurrent_non_password_admin_update_succeeds_with_fresh_state", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		pass := "SamePass#123"
+		oldToken := "revoked_profile_edit_token_00001"
+		user := models.User{
+			Username: "carol_edit_1",
+			Password: cmn.PasswordEncryption(pass),
+			Name:     "CarolBefore",
+			Status:   1,
+			Role:     1,
+			Token:    oldToken,
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenCheckHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Updates(map[string]interface{}{
+				"name":  "CarolAfter",
+				"role":  2,
+				"token": "",
+			}).Error; err != nil {
+				t.Errorf("concurrent non-password update failed: %v", err)
+			}
+			sessionguard.RevokeToken(global.UserToken, oldToken)
+		}
+
+		resp := performLoginRequest(t, user.Username, pass)
+		if resp["code"] != float64(0) {
+			t.Fatalf("expected login success when password remained valid, got %#v", resp)
+		}
+		data, ok := resp["data"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("missing data payload: %#v", resp)
+		}
+		if data["name"] != "CarolAfter" {
+			t.Fatalf("expected revalidated name CarolAfter, got %#v", data["name"])
+		}
+		if data["role"] != float64(2) {
+			t.Fatalf("expected revalidated role 2, got %#v", data["role"])
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token == "" || persisted.Token == oldToken || len(persisted.Token) != 32 {
+			t.Fatalf("expected fresh 32-char token, got %q", persisted.Token)
+		}
+		cToken := fmt.Sprint(data["token"])
+		mappedBToken, found := global.CUserToken.Get(cToken)
+		if !found || mappedBToken != persisted.Token {
+			t.Fatalf("expected CUserToken to map to persisted token %q, got found=%v val=%q", persisted.Token, found, mappedBToken)
+		}
+	})
+
+	t.Run("concurrent_valid_login_reuses_peer_installed_token", func(t *testing.T) {
+		db := setupLoginTestEnv(t)
+		pass := "SamePass#123"
+		peerToken := "peer_login_fresh_token_000000001"
+		user := models.User{
+			Username: "dave_peer_1",
+			Password: cmn.PasswordEncryption(pass),
+			Name:     "Dave",
+			Status:   1,
+			Role:     2,
+			Token:    "",
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		loginBeforeTokenUpdateHook = func(info models.User) {
+			if err := db.Model(&models.User{}).Where("id = ?", info.ID).Update("token", peerToken).Error; err != nil {
+				t.Errorf("peer login token update failed: %v", err)
+			}
+		}
+
+		resp := performLoginRequest(t, user.Username, pass)
+		if resp["code"] != float64(0) {
+			t.Fatalf("expected login success reusing peer token, got %#v", resp)
+		}
+		data, _ := resp["data"].(map[string]interface{})
+		cToken := fmt.Sprint(data["token"])
+		mappedBToken, found := global.CUserToken.Get(cToken)
+		if !found || mappedBToken != peerToken {
+			t.Fatalf("expected CUserToken to reuse peer token %q, got found=%v val=%q", peerToken, found, mappedBToken)
+		}
+
+		var persisted models.User
+		if err := db.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Token != peerToken {
+			t.Fatalf("expected DB to keep peer token %q without clobbering, got %q", peerToken, persisted.Token)
+		}
+	})
+}
+
+func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("LEON_TEST_MYSQL_DSN"))
+	if dsn == "" {
+		t.Skip("LEON_TEST_MYSQL_DSN is not set; skipping real MySQL login concurrency test")
+	}
+
+	openPool := func() *gorm.DB {
+		db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
+			NamingStrategy: schema.NamingStrategy{SingularTable: true},
+		})
+		if err != nil {
+			t.Fatalf("failed to open MySQL pool: %v", err)
+		}
+		t.Cleanup(func() {
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		})
+		return db
+	}
+
+	setupDB := openPool()
+	if err := setupDB.AutoMigrate(&models.User{}); err != nil {
+		t.Fatalf("MySQL AutoMigrate failed: %v", err)
+	}
+	cleanup := func() {
+		if err := setupDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(&models.User{}).Error; err != nil {
+			t.Fatalf("failed to clean MySQL user table: %v", err)
+		}
+	}
+	t.Cleanup(cleanup)
+
+	t.Run("parallel_valid_logins_converge_on_single_token", func(t *testing.T) {
+		cleanup()
+		passHash := cmn.PasswordEncryption("ValidMySQLPass#1")
+		user := models.User{
+			Username: "mysql_parallel_login",
+			Password: passHash,
+			Name:     "Parallel",
+			Status:   1,
+			Role:     2,
+			Token:    "",
+		}
+		if err := setupDB.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		tokenCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		const workers = 6
+		pools := make([]*gorm.DB, workers)
+		for i := range pools {
+			pools[i] = openPool()
+		}
+
+		start := make(chan struct{})
+		results := make([]models.User, workers)
+		codes := make([]int, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx], codes[idx], errs[idx] = ensureLoginPersistentToken(pools[idx], tokenCache, user, user.Username, passHash)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var persisted models.User
+		if err := setupDB.First(&persisted, user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted.Token) != 32 {
+			t.Fatalf("expected 32-char persisted token, got %q", persisted.Token)
+		}
+		for i := 0; i < workers; i++ {
+			if codes[i] != 0 || errs[i] != nil {
+				t.Fatalf("worker %d failed: code=%d err=%v", i, codes[i], errs[i])
+			}
+			if results[i].Token != persisted.Token {
+				t.Fatalf("worker %d returned mismatched token %q vs DB %q", i, results[i].Token, persisted.Token)
+			}
+		}
+	})
+
+	t.Run("old_password_login_never_leaves_token_after_password_reset", func(t *testing.T) {
+		poolA := openPool()
+		poolB := openPool()
+		oldHash := cmn.PasswordEncryption("OldMySQLPass#1")
+		newHash := cmn.PasswordEncryption("NewMySQLPass#2")
+
+		for iter := 0; iter < 10; iter++ {
+			cleanup()
+			oldTok := fmt.Sprintf("mysql_revoked_tok_%014d", iter)
+			user := models.User{
+				Username: fmt.Sprintf("mysql_reset_race_%d", iter),
+				Password: oldHash,
+				Name:     "ResetRace",
+				Status:   1,
+				Role:     2,
+				Token:    oldTok,
+			}
+			if err := setupDB.Create(&user).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			tokenCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+			start := make(chan struct{})
+			var (
+				loginCode int
+				loginErr  error
+				resetErr  error
+				wg        sync.WaitGroup
+			)
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, loginCode, loginErr = ensureLoginPersistentToken(poolA, tokenCache, user, user.Username, oldHash)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				resetErr = poolB.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+					"password": newHash,
+					"token":    "",
+				}).Error
+				sessionguard.RevokeToken(tokenCache, oldTok)
+			}()
+			close(start)
+			wg.Wait()
+
+			if resetErr != nil {
+				t.Fatalf("iter %d reset failed: %v", iter, resetErr)
+			}
+			if loginErr != nil {
+				t.Fatalf("iter %d login unexpected error: %v", iter, loginErr)
+			}
+			if loginCode != 0 && loginCode != 1003 {
+				t.Fatalf("iter %d unexpected login code: %d", iter, loginCode)
+			}
+
+			var persisted models.User
+			if err := setupDB.First(&persisted, user.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if persisted.Password != newHash {
+				t.Fatalf("iter %d expected new password hash in DB", iter)
+			}
+			if persisted.Token != "" {
+				t.Fatalf("iter %d old-password login left non-empty token %q after password reset", iter, persisted.Token)
+			}
+		}
+	})
+}
+
