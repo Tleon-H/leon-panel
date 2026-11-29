@@ -1,46 +1,229 @@
-name: docker-push
+name: release
 
 on:
   workflow_dispatch:
-  # 暂时取消自动编译，优化后重新开启
-  # push:
-  #   tags:
-  #     - 'v*'
+    inputs:
+      push_latest:
+        description: 'Reconcile/promote :latest if version is >= highest published stable SemVer (manual runs only)'
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+      - '!v*-*'
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  docker:
+    name: Build & Push Versioned Docker Image
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-docker-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.version.outputs.image_tag }}
+      ghcr_image: ${{ steps.targets.outputs.ghcr_image }}
+      dockerhub_enabled: ${{ steps.targets.outputs.dockerhub_enabled }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Validate version
-        run: node scripts/check-version.cjs
+      - name: Validate version and release tag
+        id: version
+        run: |
+          node scripts/check-version.cjs
+          IMAGE_TAG="$(node scripts/check-version.cjs --image-tag)"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Read version from file
-        id: read_version
-        run: echo "APP_VERSION=$(node scripts/check-version.cjs --image-tag)" >> "$GITHUB_ENV"
+      - name: Resolve versioned image targets
+        id: targets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
+        run: |
+          node scripts/resolve-latest-promotion.cjs \
+            --targets-only \
+            --version "$IMAGE_TAG" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v2
+        uses: docker/setup-qemu-action@v3
 
-      - name: Set up Docker Buildx 
-        uses: docker/setup-buildx-action@v2
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v2
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.targets.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      
-      - name: Build and push
-        uses: docker/build-push-action@v4
+
+      - name: Build and push versioned image
+        uses: docker/build-push-action@v6
         with:
-          context: .  # 这里在项目根目录找Dockerfile构建
-          platforms: linux/amd64,linux/arm,linux/arm64
-          push: true 
-          tags: ${{ vars.DOCKER_IMAGE_NAME }}:${{ env.APP_VERSION }}, ${{ vars.DOCKER_IMAGE_NAME }}
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.targets.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=Leon Panel
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            index:org.opencontainers.image.title=Leon Panel
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.title=Leon Panel
+            manifest:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            manifest:org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
+            manifest:org.opencontainers.image.revision=${{ github.sha }}
+            manifest:org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,mode=max,scope=release
+
+  promote-latest:
+    name: Reconcile :latest Tag (SemVer Guard)
+    needs: docker
+    if: github.event_name == 'push' || inputs.push_latest == true
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-latest-tag
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve enabled registries
+        id: targets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
+        run: |
+          node scripts/resolve-latest-promotion.cjs \
+            --targets-only \
+            --version "$IMAGE_TAG" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.targets.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Reconcile and promote :latest manifests per registry
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
+        run: |
+          node scripts/resolve-latest-promotion.cjs \
+            --version "$IMAGE_TAG" \
+            --tags-from-remote origin \
+            --execute \
+            --github-output "$GITHUB_OUTPUT"
+
+  release:
+    name: Publish GitHub Release
+    needs: docker
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-gh-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Extract release notes from UPDATELOG.md
+        id: notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          node scripts/extract-release-notes.cjs --tag "$TAG_NAME" --output "$NOTES_FILE"
+          if [ -s "$NOTES_FILE" ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            echo "notes_file=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+            echo "No matching section found in UPDATELOG.md for ${TAG_NAME}; falling back to GitHub auto-generated release notes."
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+        run: |
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --title "$TAG_NAME" --notes-file "$NOTES_FILE"
+            else
+              echo "Release ${TAG_NAME} already exists and no UPDATELOG.md entry found; keeping existing release."
+            fi
+          else
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release create "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG_NAME" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG_NAME" --generate-notes
+            fi
+          fi

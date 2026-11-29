@@ -53,6 +53,31 @@ BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你�
 
 CI（`.github/workflows/ci.yml`）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go test ./...`、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）及 Docker 镜像构建验证。
 
+## 自动发布与镜像构建
+
+- **正式发布（`.github/workflows/docker-build-push.yml`）**：监听正式版本标签 `v*`（排除 `v*-*`）与手动 `workflow_dispatch`，拆分为 3 个解耦任务：
+  1. `docker`：通过 `scripts/check-version.cjs` 校验 `package.json`、`service/assets/version` 与 Git 标签严格一致，使用 Buildx（启用 GitHub Actions 缓存）构建并仅推送版本镜像 `ghcr.io/tleon-h/leon-panel:<version>`（支持 `linux/amd64`、`linux/arm64`；若配置了 Docker Hub 同步，同时推送 `<DOCKER_IMAGE_NAME>:<version>`），并在镜像标签与 OCI Index/Manifest Annotations 中写入 `org.opencontainers.image.version`。
+  2. `promote-latest`：使用共享并发组 `release-latest-tag`（`cancel-in-progress: false`、`queue: max`）排队串行执行，避免并发等待中的手动或标签提升任务被驱逐，并采用状态收敛（level-triggered）策略：由 `scripts/resolve-latest-promotion.cjs` 分别检查每个已启用镜像仓库（GHCR 与可选 Docker Hub）当前实际 `:latest` 的 OCI 版本与远端已发布的最高稳定 SemVer 版本（遇到认证/网络等异常时 fail-closed，绝不盲目覆盖；若存量 `:latest` 缺少 OCI 版本元数据，则按同仓库清单摘要 `sha256` 匹配已知稳定版本作为版本下限，匹配不到时保留既有 `:latest` 不覆盖，首次发布的 404 场景不受影响），仅将 `:latest` 收敛至不低于当前实际 `:latest` 的最高已发布稳定版本（通过 `docker buildx imagetools create` 保留多架构清单并写入 OCI 版本注解）。
+  3. `release`：仅依赖 `docker`（与 `promote-latest` 解耦，确保任何完成版本镜像推送的标签都会独立创建 GitHub Release），使用最小权限 `contents: write`，通过 `scripts/extract-release-notes.cjs` 从 `UPDATELOG.md` 提取对应版本说明（未匹配时自动回退至 GitHub 自动生成说明）。
+- **预发布（`.github/workflows/docker-build-push-beta.yml`）**：监听 `v*-*` 标签与手动触发，调用 `scripts/check-version.cjs --prerelease` 校验预发布标签格式，仅推送对应预发布标签镜像并发布 GitHub Prerelease，绝不更新 `:latest`。
+- **可选 Docker Hub 同步**：当仓库同时配置了 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 与 Variable `DOCKER_IMAGE_NAME` 时，版本构建与受 SemVer 保护的 `:latest` 提升均自动同步至 Docker Hub；未配置时自动跳过并仅发布至 GHCR，不中断发布流程。
+
+### 首次发布验收清单（GHCR 公开可见性与匿名拉取）
+
+> 当前检查状态：`ghcr.io/tleon-h/leon-panel` 尚未存在公开容器包（匿名拉取返回 `403 DENIED`，包页面返回 `404`）。实际匿名拉取验收需在首次 `v0.4.1` 发布完成后执行。
+
+GitHub Container Registry（GHCR）首次推送生成的新容器包默认可见性为 **Private**。首次发布完成后请按以下步骤完成公开化与验收：
+
+1. 合并发布流水线 PR 至 `master`，推送 `v0.4.1` 标签并确认 `.github/workflows/docker-build-push.yml` 的 `docker`、`promote-latest`、`release` 任务全部成功。
+2. 前往 GitHub 仓库的 **Packages** → `leon-panel` → **Package settings** → **Danger Zone → Change visibility**，将包可见性从 **Private** 修改为 **Public**。
+3. 在未登录 GHCR 的环境（或先执行 `docker logout ghcr.io`）运行匿名拉取验收，确认版本标签与 `:latest` 均可免认证拉取：
+
+```sh
+docker logout ghcr.io
+docker pull ghcr.io/tleon-h/leon-panel:0.4.1
+docker pull ghcr.io/tleon-h/leon-panel:latest
+```
+
 ## 独立测试容器
 
 ```sh
