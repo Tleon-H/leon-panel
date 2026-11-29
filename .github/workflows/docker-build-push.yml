@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       push_latest:
-        description: 'Promote :latest if version is >= highest stable SemVer tag (manual runs only)'
+        description: 'Reconcile/promote :latest if version is >= highest published stable SemVer (manual runs only)'
         type: boolean
         default: false
   push:
@@ -92,11 +92,22 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
+          annotations: |
+            index:org.opencontainers.image.title=Leon Panel
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.title=Leon Panel
+            manifest:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            manifest:org.opencontainers.image.version=${{ steps.version.outputs.image_tag }}
+            manifest:org.opencontainers.image.revision=${{ github.sha }}
+            manifest:org.opencontainers.image.licenses=MIT
           cache-from: type=gha,scope=release
           cache-to: type=gha,mode=max,scope=release
 
   promote-latest:
-    name: Promote :latest Tag (SemVer Guard)
+    name: Reconcile :latest Tag (SemVer Guard)
     needs: docker
     if: github.event_name == 'push' || inputs.push_latest == true
     runs-on: ubuntu-latest
@@ -115,8 +126,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Evaluate SemVer non-downgrade guard
-        id: guard
+      - name: Resolve enabled registries
+        id: targets
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -125,16 +136,14 @@ jobs:
           IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
         run: |
           node scripts/resolve-latest-promotion.cjs \
+            --targets-only \
             --version "$IMAGE_TAG" \
-            --tags-from-remote origin \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        if: steps.guard.outputs.should_promote == 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: steps.guard.outputs.should_promote == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -142,14 +151,13 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Docker Hub
-        if: steps.guard.outputs.should_promote == 'true' && steps.guard.outputs.dockerhub_enabled == 'true'
+        if: steps.targets.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Promote versioned multi-arch manifest to :latest
-        if: steps.guard.outputs.should_promote == 'true'
+      - name: Reconcile and promote :latest manifests per registry
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -160,11 +168,12 @@ jobs:
           node scripts/resolve-latest-promotion.cjs \
             --version "$IMAGE_TAG" \
             --tags-from-remote origin \
-            --execute
+            --execute \
+            --github-output "$GITHUB_OUTPUT"
 
   release:
     name: Publish GitHub Release
-    needs: [docker, promote-latest]
+    needs: docker
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     concurrency:

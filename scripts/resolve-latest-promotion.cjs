@@ -3,6 +3,9 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 
 const SEMVER_CORE_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+const OCI_VERSION_KEY = 'org.opencontainers.image.version'
+const NOT_FOUND_ERROR_RE = /\b(not found|manifest unknown|manifest_unknown|name_unknown)\b/i
+const TRANSIENT_OR_AUTH_ERROR_RE = /\b(unauthorized|denied|forbidden|timeout|timed out|connection refused|temporary failure|no such host|too many requests|service unavailable|bad gateway|gateway timeout|internal server error|401|403|429|5\d\d)\b/i
 
 function parseSemverCore(raw) {
   if (typeof raw !== 'string')
@@ -37,6 +40,20 @@ function findHighestStableSemver(tags) {
       highest = parsed
   }
   return highest
+}
+
+function collectStableCandidatesDescending(existingTags, candidateVersion) {
+  const byVersion = new Map()
+  for (const tag of existingTags || []) {
+    const parsed = parseSemverCore(tag)
+    if (parsed && !byVersion.has(parsed.version))
+      byVersion.set(parsed.version, parsed)
+  }
+  const candidateParsed = parseSemverCore(candidateVersion)
+  if (candidateParsed && !byVersion.has(candidateParsed.version))
+    byVersion.set(candidateParsed.version, candidateParsed)
+
+  return Array.from(byVersion.values()).sort((a, b) => compareSemverCore(b, a))
 }
 
 function parseLsRemoteTags(output) {
@@ -89,6 +106,9 @@ function resolveImageTargets({
   const dhImage = typeof dockerImageName === 'string' ? dockerImageName.trim() : ''
   const dockerhubEnabled = Boolean(dhUser && dhToken && dhImage)
 
+  const registries = [
+    { registry: 'ghcr', image: ghcrImage },
+  ]
   const versionedTags = [`${ghcrImage}:${cleanTag}`]
   const latestTargets = [
     {
@@ -100,6 +120,7 @@ function resolveImageTargets({
   ]
 
   if (dockerhubEnabled) {
+    registries.push({ registry: 'dockerhub', image: dhImage })
     versionedTags.push(`${dhImage}:${cleanTag}`)
     latestTargets.push({
       registry: 'dockerhub',
@@ -113,8 +134,263 @@ function resolveImageTargets({
     ghcrImage,
     dockerhubEnabled,
     dockerhubImage: dockerhubEnabled ? dhImage : null,
+    registries,
     versionedTags,
     latestTargets,
+  }
+}
+
+function extractOciVersionFromPayload(payload) {
+  if (!payload || typeof payload !== 'object')
+    return null
+
+  const directAnnotation = payload.annotations && payload.annotations[OCI_VERSION_KEY]
+  if (typeof directAnnotation === 'string' && directAnnotation.trim())
+    return directAnnotation.trim()
+
+  const directLabel = payload.config && payload.config.Labels && payload.config.Labels[OCI_VERSION_KEY]
+  if (typeof directLabel === 'string' && directLabel.trim())
+    return directLabel.trim()
+
+  if (Array.isArray(payload.manifests)) {
+    for (const manifest of payload.manifests) {
+      const manifestAnnotation = manifest && manifest.annotations && manifest.annotations[OCI_VERSION_KEY]
+      if (typeof manifestAnnotation === 'string' && manifestAnnotation.trim())
+        return manifestAnnotation.trim()
+    }
+  }
+
+  for (const value of Object.values(payload)) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nestedLabel = value.config && value.config.Labels && value.config.Labels[OCI_VERSION_KEY]
+      if (typeof nestedLabel === 'string' && nestedLabel.trim())
+        return nestedLabel.trim()
+    }
+  }
+
+  return null
+}
+
+function classifyInspectError(errorOutput) {
+  const message = String(errorOutput || '').trim()
+  if (TRANSIENT_OR_AUTH_ERROR_RE.test(message))
+    return 'error'
+  if (NOT_FOUND_ERROR_RE.test(message))
+    return 'not_found'
+  return 'error'
+}
+
+function inspectRegistryTag(imageRef, options = {}) {
+  const { runner = execFileSync } = options
+  let rawStdout = ''
+  try {
+    rawStdout = runner('docker', ['buildx', 'imagetools', 'inspect', '--raw', imageRef], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  }
+  catch (err) {
+    const errText = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n')
+    const kind = classifyInspectError(errText)
+    if (kind === 'not_found')
+      return { status: 'not_found', imageRef }
+    return { status: 'error', imageRef, error: errText.trim() || 'Registry inspect failed' }
+  }
+
+  try {
+    const rawJson = JSON.parse(rawStdout)
+    const rawVersion = extractOciVersionFromPayload(rawJson)
+    const parsed = parseSemverCore(rawVersion)
+    if (parsed)
+      return { status: 'ok', imageRef, version: parsed.version, parsed }
+  }
+  catch {
+    return { status: 'error', imageRef, error: 'Failed to parse registry manifest JSON' }
+  }
+
+  // Fallback: inspect image config Labels (covers images without index-level annotations)
+  try {
+    const configStdout = runner('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Image}}', imageRef], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const configJson = JSON.parse(configStdout)
+    const labelVersion = extractOciVersionFromPayload(configJson)
+    const parsed = parseSemverCore(labelVersion)
+    if (parsed)
+      return { status: 'ok', imageRef, version: parsed.version, parsed }
+    return { status: 'no_semver_metadata', imageRef }
+  }
+  catch (err) {
+    const errText = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n')
+    return { status: 'error', imageRef, error: errText.trim() || 'Registry config inspect failed' }
+  }
+}
+
+function reconcileRegistryLatest({
+  registry,
+  image,
+  candidateVersion,
+  existingTags = [],
+  inspectTag,
+  repository,
+}) {
+  const candidateParsed = parseSemverCore(candidateVersion)
+  const highestGitTag = findHighestStableSemver(existingTags)
+  const latestRef = `${image}:latest`
+
+  if (!candidateParsed) {
+    return {
+      registry,
+      image,
+      shouldPromote: false,
+      failed: false,
+      reason: 'prerelease-or-non-semver',
+      currentLatestStatus: 'skipped',
+      currentLatestVersion: null,
+      selectedVersion: null,
+      highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+      source: null,
+      target: latestRef,
+    }
+  }
+
+  const latestInspection = inspectTag(latestRef)
+  if (!latestInspection || latestInspection.status === 'error') {
+    return {
+      registry,
+      image,
+      shouldPromote: false,
+      failed: true,
+      reason: 'registry-inspect-error',
+      error: (latestInspection && latestInspection.error) || `Failed to inspect ${latestRef}`,
+      currentLatestStatus: 'error',
+      currentLatestVersion: null,
+      selectedVersion: null,
+      highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+      source: null,
+      target: latestRef,
+    }
+  }
+
+  const currentLatestParsed = latestInspection.status === 'ok'
+    ? (latestInspection.parsed || parseSemverCore(latestInspection.version))
+    : null
+  const currentLatestVersion = currentLatestParsed ? currentLatestParsed.version : null
+
+  const candidatesDesc = collectStableCandidatesDescending(existingTags, candidateParsed.version)
+
+  // Walk descending by numeric SemVer to find the highest PUBLISHED stable image in this registry.
+  // This makes :latest promotion level-triggered (state-reconciling): even if a lower-version run
+  // replaces a higher-version pending run in the concurrency queue, it discovers the higher
+  // version already pushed to the registry and reconciles :latest to it without ever downgrading.
+  let selected = null
+  for (const candidate of candidatesDesc) {
+    if (currentLatestParsed && compareSemverCore(candidate, currentLatestParsed) < 0) {
+      // Because candidates are sorted descending, no remaining candidate can be >= current :latest.
+      break
+    }
+
+    const versionRef = `${image}:${candidate.version}`
+    const tagInspection = inspectTag(versionRef)
+    if (!tagInspection || tagInspection.status === 'error') {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: true,
+        reason: 'registry-inspect-error',
+        error: (tagInspection && tagInspection.error) || `Failed to inspect ${versionRef}`,
+        currentLatestStatus: latestInspection.status,
+        currentLatestVersion,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+
+    if (tagInspection.status === 'not_found')
+      continue
+
+    selected = candidate
+    break
+  }
+
+  if (!selected) {
+    const reason = currentLatestParsed ? 'older-than-registry-latest' : 'no-published-stable-candidate'
+    return {
+      registry,
+      image,
+      shouldPromote: false,
+      failed: false,
+      reason,
+      currentLatestStatus: latestInspection.status,
+      currentLatestVersion,
+      selectedVersion: null,
+      highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+      source: null,
+      target: latestRef,
+    }
+  }
+
+  if (currentLatestParsed) {
+    const cmp = compareSemverCore(selected, currentLatestParsed)
+    if (cmp < 0) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'older-than-registry-latest',
+        currentLatestStatus: latestInspection.status,
+        currentLatestVersion,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+    if (cmp === 0 && selected.version !== candidateParsed.version) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'already-up-to-date',
+        currentLatestStatus: latestInspection.status,
+        currentLatestVersion,
+        selectedVersion: selected.version,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+  }
+
+  let reason = 'newer-than-registry-latest'
+  if (latestInspection.status === 'not_found')
+    reason = 'first-stable-release'
+  else if (latestInspection.status === 'no_semver_metadata')
+    reason = selected.version !== candidateParsed.version ? 'reconciled-higher-over-legacy-latest' : 'replaced-legacy-latest-without-semver'
+  else if (selected.version !== candidateParsed.version)
+    reason = 'reconciled-higher-published-version'
+  else if (currentLatestParsed && compareSemverCore(selected, currentLatestParsed) === 0)
+    reason = 'refreshed-highest-stable'
+
+  return {
+    registry,
+    image,
+    shouldPromote: true,
+    failed: false,
+    reason,
+    currentLatestStatus: latestInspection.status,
+    currentLatestVersion,
+    selectedVersion: selected.version,
+    highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+    source: `${image}:${selected.version}`,
+    target: latestRef,
+    repository,
   }
 }
 
@@ -125,6 +401,7 @@ function evaluateLatestPromotion({
   dockerhubUsername = '',
   dockerhubToken = '',
   dockerImageName = '',
+  inspectTag,
 }) {
   const candidateParsed = parseSemverCore(candidateVersion)
   const highestExisting = findHighestStableSemver(existingTags)
@@ -139,61 +416,91 @@ function evaluateLatestPromotion({
   if (!candidateParsed) {
     return {
       shouldPromote: false,
+      failed: false,
       reason: 'prerelease-or-non-semver',
       candidateVersion: String(candidateVersion || '').trim(),
       highestStableVersion: highestExisting ? highestExisting.version : null,
       ghcrImage: imageTargets.ghcrImage,
       dockerhubEnabled: imageTargets.dockerhubEnabled,
       dockerhubImage: imageTargets.dockerhubImage,
+      registries: [],
       targets: [],
     }
   }
 
-  let shouldPromote = false
-  let reason = 'older-than-highest-stable'
+  const effectiveInspectTag = inspectTag || (ref => inspectRegistryTag(ref))
 
-  if (!highestExisting) {
-    shouldPromote = true
-    reason = 'first-stable-release'
-  }
-  else {
-    const cmp = compareSemverCore(candidateParsed, highestExisting)
-    if (cmp > 0) {
-      shouldPromote = true
-      reason = 'newer-than-highest-stable'
-    }
-    else if (cmp === 0) {
-      shouldPromote = true
-      reason = 'matches-highest-stable'
-    }
-    else {
-      shouldPromote = false
-      reason = 'older-than-highest-stable'
-    }
-  }
+  const registryResults = imageTargets.registries.map(entry =>
+    reconcileRegistryLatest({
+      registry: entry.registry,
+      image: entry.image,
+      candidateVersion: candidateParsed.version,
+      existingTags,
+      inspectTag: effectiveInspectTag,
+      repository,
+    }),
+  )
+
+  const failedResults = registryResults.filter(r => r.failed)
+  const promoteTargets = registryResults
+    .filter(r => r.shouldPromote && !r.failed)
+    .map(r => ({
+      registry: r.registry,
+      image: r.image,
+      version: r.selectedVersion,
+      source: r.source,
+      target: r.target,
+      reason: r.reason,
+      repository,
+    }))
+
+  const anyFailed = failedResults.length > 0
+  const shouldPromote = promoteTargets.length > 0
+  let summaryReason = 'no-promotion-needed'
+  if (anyFailed)
+    summaryReason = 'registry-inspect-error'
+  else if (shouldPromote)
+    summaryReason = promoteTargets[0].reason
+  else if (registryResults.length > 0)
+    summaryReason = registryResults[0].reason
 
   return {
     shouldPromote,
-    reason,
+    failed: anyFailed,
+    reason: summaryReason,
     candidateVersion: candidateParsed.version,
     highestStableVersion: highestExisting ? highestExisting.version : null,
     ghcrImage: imageTargets.ghcrImage,
     dockerhubEnabled: imageTargets.dockerhubEnabled,
     dockerhubImage: imageTargets.dockerhubImage,
-    targets: shouldPromote ? imageTargets.latestTargets : [],
+    registries: registryResults,
+    targets: promoteTargets,
   }
 }
 
 function buildPromotionCommands(decision) {
-  if (!decision.shouldPromote)
+  if (!decision.shouldPromote || !Array.isArray(decision.targets))
     return []
-  return decision.targets.map(entry => ({
-    registry: entry.registry,
-    command: 'docker',
-    args: ['buildx', 'imagetools', 'create', '-t', entry.target, entry.source],
-    source: entry.source,
-    target: entry.target,
-  }))
+  return decision.targets.map((entry) => {
+    const args = [
+      'buildx',
+      'imagetools',
+      'create',
+      '--annotation',
+      `index:${OCI_VERSION_KEY}=${entry.version}`,
+    ]
+    if (entry.repository)
+      args.push('--annotation', `index:org.opencontainers.image.source=https://github.com/${entry.repository}`)
+    args.push('-t', entry.target, entry.source)
+    return {
+      registry: entry.registry,
+      version: entry.version,
+      command: 'docker',
+      args,
+      source: entry.source,
+      target: entry.target,
+    }
+  })
 }
 
 function executePromotion(decision, options = {}) {
@@ -233,6 +540,26 @@ function getOptionValue(argv, flag) {
   return value
 }
 
+function createStaticInspector(mockFilePath) {
+  const data = JSON.parse(fs.readFileSync(mockFilePath, 'utf8'))
+  return (imageRef) => {
+    const entry = data[imageRef]
+    if (!entry)
+      return { status: 'not_found', imageRef }
+    if (typeof entry === 'string') {
+      const parsed = parseSemverCore(entry)
+      return parsed
+        ? { status: 'ok', imageRef, version: parsed.version, parsed }
+        : { status: 'no_semver_metadata', imageRef }
+    }
+    if (entry.status === 'ok' && entry.version) {
+      const parsed = parseSemverCore(entry.version)
+      return { status: 'ok', imageRef, version: parsed ? parsed.version : entry.version, parsed }
+    }
+    return { imageRef, ...entry }
+  }
+}
+
 function runCli(argv = process.argv.slice(2), env = process.env) {
   const targetsOnly = argv.includes('--targets-only')
   const jsonOutput = argv.includes('--json')
@@ -240,6 +567,7 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
   const dryRun = argv.includes('--dry-run')
   const githubOutputPath = getOptionValue(argv, '--github-output')
   const cwd = getOptionValue(argv, '--cwd') || process.cwd()
+  const mockRegistryPath = getOptionValue(argv, '--mock-registry')
 
   const repository = getOptionValue(argv, '--repo') || env.GITHUB_REPOSITORY
   const versionArg = getOptionValue(argv, '--version') || getOptionValue(argv, '--tag') || env.IMAGE_TAG
@@ -301,6 +629,8 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
     existingTags = readGitTags({ mode: 'local', cwd })
   }
 
+  const inspectTag = mockRegistryPath ? createStaticInspector(mockRegistryPath) : undefined
+
   const decision = evaluateLatestPromotion({
     candidateVersion: versionArg,
     existingTags,
@@ -308,11 +638,13 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
     dockerhubUsername,
     dockerhubToken,
     dockerImageName,
+    inspectTag,
   })
 
   if (githubOutputPath) {
     appendGithubOutput(githubOutputPath, {
       should_promote: String(decision.shouldPromote),
+      failed: String(decision.failed),
       reason: decision.reason,
       candidate_version: decision.candidateVersion,
       highest_stable_version: decision.highestStableVersion || '',
@@ -324,24 +656,29 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
 
   const commands = buildPromotionCommands(decision)
 
-  if (execute || dryRun)
+  if ((execute || dryRun) && commands.length > 0)
     executePromotion(decision, { dryRun })
 
   if (jsonOutput) {
     process.stdout.write(`${JSON.stringify({ ...decision, commands }, null, 2)}\n`)
   }
-  else if (decision.shouldPromote) {
-    const highestText = decision.highestStableVersion || 'none'
-    console.log(`Promoting :latest for ${decision.candidateVersion} (reason: ${decision.reason}, highest stable tag: ${highestText}).`)
+  else {
+    for (const reg of decision.registries) {
+      if (reg.failed)
+        console.error(`[${reg.registry}] Failed closed (will not overwrite :latest): ${reg.error}`)
+      else if (reg.shouldPromote)
+        console.log(`[${reg.registry}] Reconciling :latest -> ${reg.selectedVersion} (reason: ${reg.reason}, previous :latest: ${reg.currentLatestVersion || reg.currentLatestStatus}).`)
+      else
+        console.log(`[${reg.registry}] Skipping :latest promotion for ${decision.candidateVersion} (reason: ${reg.reason}, current :latest: ${reg.currentLatestVersion || reg.currentLatestStatus}).`)
+    }
     if (!decision.dockerhubEnabled)
-      console.log('Docker Hub credentials/variable (DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, DOCKER_IMAGE_NAME) are not fully configured; skipping Docker Hub :latest promotion.')
+      console.log('Docker Hub credentials/variable (DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, DOCKER_IMAGE_NAME) are not fully configured; skipping Docker Hub :latest reconciliation.')
     for (const cmd of commands)
       console.log(`${dryRun ? '[dry-run] ' : ''}${cmd.command} ${cmd.args.join(' ')}`)
   }
-  else {
-    const highestText = decision.highestStableVersion || 'none'
-    console.log(`Skipping :latest promotion for ${decision.candidateVersion} (reason: ${decision.reason}, highest stable tag: ${highestText}).`)
-  }
+
+  if (decision.failed)
+    process.exitCode = 1
 
   return { ...decision, commands }
 }
@@ -351,12 +688,18 @@ if (require.main === module)
 
 module.exports = {
   SEMVER_CORE_RE,
+  OCI_VERSION_KEY,
   parseSemverCore,
   compareSemverCore,
   findHighestStableSemver,
+  collectStableCandidatesDescending,
   parseLsRemoteTags,
   readGitTags,
   resolveImageTargets,
+  extractOciVersionFromPayload,
+  classifyInspectError,
+  inspectRegistryTag,
+  reconcileRegistryLatest,
   evaluateLatestPromotion,
   buildPromotionCommands,
   executePromotion,

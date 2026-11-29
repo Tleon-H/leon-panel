@@ -25,11 +25,15 @@ const {
 } = require('./extract-release-notes.cjs')
 
 const {
+  OCI_VERSION_KEY,
   buildPromotionCommands,
+  classifyInspectError,
   compareSemverCore,
   evaluateLatestPromotion,
   executePromotion,
+  extractOciVersionFromPayload,
   findHighestStableSemver,
+  inspectRegistryTag,
   parseLsRemoteTags,
   parseSemverCore,
   resolveImageTargets,
@@ -38,6 +42,10 @@ const {
 function bumpPatch(version: string): string {
   const [major, minor, patch] = version.split('.').map(Number)
   return `${major}.${minor}.${patch + 1}`
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function createTempRepoFixture(version: string, options: { backendVersion?: string; code?: number; updatelog?: string } = {}): string {
@@ -59,7 +67,28 @@ function createTempRepoFixture(version: string, options: { backendVersion?: stri
   return dir
 }
 
-test('repository integration reads current version dynamically without hardcoded version literals', () => {
+function createMemoryRegistry(initialState: Record<string, { status: string; version?: string; error?: string }> = {}) {
+  const state: Record<string, { status: string; version?: string; error?: string }> = { ...initialState }
+  return {
+    state,
+    inspectTag(imageRef: string) {
+      const entry = state[imageRef]
+      if (!entry)
+        return { status: 'not_found', imageRef }
+      if (entry.status === 'ok' && entry.version) {
+        const parsed = parseSemverCore(entry.version)
+        return { status: 'ok', imageRef, version: parsed ? parsed.version : entry.version, parsed }
+      }
+      return { imageRef, ...entry }
+    },
+    applyCommands(commands: Array<{ target: string; version: string }>) {
+      for (const cmd of commands)
+        state[cmd.target] = { status: 'ok', version: cmd.version }
+    },
+  }
+}
+
+test('repository integration reads current version dynamically and accepts UPDATELOG with or without current section', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const [rawCode, backendVersion] = readFileSync(join(root, 'service/assets/version'), 'utf8').trim().split('|')
   const currentVersion: string = pkg.version
@@ -93,18 +122,39 @@ test('repository integration reads current version dynamically without hardcoded
   )
 
   const updatelog = readFileSync(join(root, 'UPDATELOG.md'), 'utf8')
+  const hasCurrentHeading = new RegExp(`^##\\s+v?${escapeRegExp(currentVersion)}(?:\\s|$)`, 'm').test(updatelog)
   const currentNotes = extractReleaseNotes(updatelog, `v${currentVersion}`)
-  assert.ok(currentNotes, `expected ## v${currentVersion} section in UPDATELOG.md`)
-  assert.doesNotMatch(currentNotes, /^##\s+/m)
-  assert.equal(extractReleaseNotes(updatelog, currentVersion), currentNotes)
+
+  const tmpOutDir = mkdtempSync(join(tmpdir(), 'leon-repo-notes-'))
+  try {
+    const outFile = join(tmpOutDir, 'notes.md')
+    execFileSync(process.execPath, [extractNotesScript, '--tag', `v${currentVersion}`, '--output', outFile], { env: cleanEnv, stdio: 'pipe' })
+    if (hasCurrentHeading) {
+      assert.ok(currentNotes, `expected non-empty release notes for ## v${currentVersion}`)
+      assert.doesNotMatch(currentNotes, /^##\s+/m)
+      assert.equal(extractReleaseNotes(updatelog, currentVersion), currentNotes)
+      assert.equal(existsSync(outFile), true)
+      assert.equal(readFileSync(outFile, 'utf8').trim(), currentNotes)
+    }
+    else {
+      assert.equal(currentNotes, null)
+      assert.equal(existsSync(outFile), false, 'missing UPDATELOG section should fall back cleanly without writing notes file')
+    }
+  }
+  finally {
+    rmSync(tmpOutDir, { recursive: true, force: true })
+  }
 
   const v010 = extractReleaseNotes(updatelog, 'v0.1.0')
   assert.ok(v010, 'expected historical final section v0.1.0 to be extracted')
 })
 
-test('check-version and extract-release-notes succeed against an isolated simulated version bump fixture', () => {
+test('check-version and extract-release-notes pass for bumped fixtures both with and without UPDATELOG entry', () => {
   const bumpedVersion = '0.4.2'
-  const fixtureDir = createTempRepoFixture(bumpedVersion)
+  const fixtureWithNotes = createTempRepoFixture(bumpedVersion)
+  const fixtureWithoutNotes = createTempRepoFixture(bumpedVersion, {
+    updatelog: '# 更新日志\n\n## v0.4.1\n\nPrevious release notes.\n',
+  })
   const mismatchedFixtureDir = createTempRepoFixture(bumpedVersion, { backendVersion: '0.4.1' })
 
   try {
@@ -112,7 +162,7 @@ test('check-version and extract-release-notes succeed against an isolated simula
     delete cleanEnv.GITHUB_REF_TYPE
     delete cleanEnv.GITHUB_REF_NAME
 
-    const { code, version } = validateVersion(fixtureDir)
+    const { code, version } = validateVersion(fixtureWithNotes)
     assert.equal(code, 1)
     assert.equal(version, bumpedVersion)
 
@@ -141,35 +191,41 @@ test('check-version and extract-release-notes succeed against an isolated simula
 
     assert.throws(() => validateVersion(mismatchedFixtureDir))
 
+    // Synchronized version bump WITH UPDATELOG.md entry
     assert.equal(
-      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureDir, '--tag', `v${bumpedVersion}`, '--image-tag'], { env: cleanEnv, encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureWithNotes, '--tag', `v${bumpedVersion}`, '--image-tag'], { env: cleanEnv, encoding: 'utf8' }).trim(),
       bumpedVersion,
     )
     assert.equal(
-      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureDir, '--prerelease', '--suffix', 'rc.2', '--image-tag'], { env: cleanEnv, encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureWithNotes, '--prerelease', '--suffix', 'rc.2', '--image-tag'], { env: cleanEnv, encoding: 'utf8' }).trim(),
       `${bumpedVersion}-rc.2`,
     )
-
     const preEnv = { ...cleanEnv, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: `v${bumpedVersion}-beta.1` }
-    assert.throws(() => execFileSync(process.execPath, [checkVersionScript, '--root', fixtureDir], { env: preEnv, stdio: 'pipe' }))
+    assert.throws(() => execFileSync(process.execPath, [checkVersionScript, '--root', fixtureWithNotes], { env: preEnv, stdio: 'pipe' }))
     assert.equal(
-      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureDir, '--prerelease', '--image-tag'], { env: preEnv, encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureWithNotes, '--prerelease', '--image-tag'], { env: preEnv, encoding: 'utf8' }).trim(),
       `${bumpedVersion}-beta.1`,
     )
 
-    const outFile = join(fixtureDir, 'extracted-notes.md')
-    execFileSync(process.execPath, [extractNotesScript, '--root', fixtureDir, '--tag', `v${bumpedVersion}`, '--output', outFile], { env: cleanEnv, stdio: 'pipe' })
+    const outFile = join(fixtureWithNotes, 'extracted-notes.md')
+    execFileSync(process.execPath, [extractNotesScript, '--root', fixtureWithNotes, '--tag', `v${bumpedVersion}`, '--output', outFile], { env: cleanEnv, stdio: 'pipe' })
     assert.equal(existsSync(outFile), true)
     assert.match(readFileSync(outFile, 'utf8'), /Simulated release notes for 0\.4\.2/)
 
-    writeFileSync(outFile, 'stale content', 'utf8')
-    execFileSync(process.execPath, [extractNotesScript, '--root', fixtureDir, '--tag', 'v9.9.9', '--output', outFile], { env: cleanEnv, stdio: 'pipe' })
-    assert.equal(existsSync(outFile), false, 'stale output file should be removed when version is missing')
-
-    assert.throws(() => execFileSync(process.execPath, [extractNotesScript, '--root', fixtureDir, '--tag', 'v9.9.9', '--strict'], { env: cleanEnv, stdio: 'pipe' }))
+    // Synchronized version bump WITHOUT UPDATELOG.md entry -> check-version passes and release notes fall back cleanly
+    assert.equal(
+      execFileSync(process.execPath, [checkVersionScript, '--root', fixtureWithoutNotes, '--tag', `v${bumpedVersion}`, '--image-tag'], { env: cleanEnv, encoding: 'utf8' }).trim(),
+      bumpedVersion,
+    )
+    const fallbackOutFile = join(fixtureWithoutNotes, 'fallback-notes.md')
+    writeFileSync(fallbackOutFile, 'stale content', 'utf8')
+    execFileSync(process.execPath, [extractNotesScript, '--root', fixtureWithoutNotes, '--tag', `v${bumpedVersion}`, '--output', fallbackOutFile], { env: cleanEnv, stdio: 'pipe' })
+    assert.equal(existsSync(fallbackOutFile), false, 'stale output file should be removed when version is absent from UPDATELOG.md')
+    assert.throws(() => execFileSync(process.execPath, [extractNotesScript, '--root', fixtureWithoutNotes, '--tag', `v${bumpedVersion}`, '--strict'], { env: cleanEnv, stdio: 'pipe' }))
   }
   finally {
-    rmSync(fixtureDir, { recursive: true, force: true })
+    rmSync(fixtureWithNotes, { recursive: true, force: true })
+    rmSync(fixtureWithoutNotes, { recursive: true, force: true })
     rmSync(mismatchedFixtureDir, { recursive: true, force: true })
   }
 })
@@ -200,93 +256,277 @@ test('extract-release-notes handles exact heading boundaries, CRLF, optional dat
   assert.equal(extractReleaseNotes(sample, 'v9.9.9'), null)
 })
 
-test('resolve-latest-promotion enforces SemVer non-downgrade across first release, older rerun, out-of-order pushes, and prereleases', () => {
+test('pending-run replacement reconciles :latest to highest published stable version (run A active, B queued, C replaces B)', () => {
+  const repo = 'Tleon-H/leon-panel'
+  const ghcr = 'ghcr.io/tleon-h/leon-panel'
+  const dh = 'alice/leon-panel'
+
+  // Initial state after Run A (0.4.1) promoted :latest, Run B (0.4.3) finished pushing :0.4.3
+  // and queued in release-latest-tag, then Run C (0.4.0) finished pushing :0.4.0 and replaced
+  // pending Run B in the concurrency group. Meanwhile v0.4.4 tag exists on git but its build
+  // has NOT pushed :0.4.4 to the registries yet.
+  const registry = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'ok', version: '0.4.1' },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+    [`${ghcr}:0.4.3`]: { status: 'ok', version: '0.4.3' },
+    [`${ghcr}:0.4.0`]: { status: 'ok', version: '0.4.0' },
+    [`${dh}:latest`]: { status: 'ok', version: '0.4.1' },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+    [`${dh}:0.4.3`]: { status: 'ok', version: '0.4.3' },
+    [`${dh}:0.4.0`]: { status: 'ok', version: '0.4.0' },
+  })
+
+  // Run C (0.4.0) now executes promote-latest after Run A finishes
+  const decision = evaluateLatestPromotion({
+    candidateVersion: '0.4.0',
+    existingTags: ['v0.4.0', 'v0.4.1', 'v0.4.3', 'v0.4.4'],
+    repository: repo,
+    dockerhubUsername: 'alice',
+    dockerhubToken: 'token',
+    dockerImageName: dh,
+    inspectTag: registry.inspectTag,
+  })
+
+  assert.equal(decision.failed, false)
+  assert.equal(decision.shouldPromote, true)
+  assert.equal(decision.targets.length, 2)
+  assert.deepEqual(
+    decision.targets.map(t => ({ registry: t.registry, version: t.version, source: t.source, target: t.target, reason: t.reason })),
+    [
+      {
+        registry: 'ghcr',
+        version: '0.4.3',
+        source: `${ghcr}:0.4.3`,
+        target: `${ghcr}:latest`,
+        reason: 'reconciled-higher-published-version',
+      },
+      {
+        registry: 'dockerhub',
+        version: '0.4.3',
+        source: `${dh}:0.4.3`,
+        target: `${dh}:latest`,
+        reason: 'reconciled-higher-published-version',
+      },
+    ],
+  )
+
+  const commands = buildPromotionCommands(decision)
+  assert.equal(commands.length, 2)
+  assert.ok(commands[0].args.includes(`index:${OCI_VERSION_KEY}=0.4.3`))
+  assert.ok(commands[1].args.includes(`index:${OCI_VERSION_KEY}=0.4.3`))
+  registry.applyCommands(commands)
+
+  assert.equal(registry.state[`${ghcr}:latest`].version, '0.4.3')
+  assert.equal(registry.state[`${dh}:latest`].version, '0.4.3')
+})
+
+test('manual untagged workflow_dispatch newer version (0.4.2) is protected from downgrade by later v0.4.1 rerun on both GHCR and Docker Hub', () => {
+  const repo = 'Tleon-H/leon-panel'
+  const ghcr = 'ghcr.io/tleon-h/leon-panel'
+  const dh = 'alice/leon-panel'
+
+  // Remote Git tags only have up to v0.4.1; v0.4.2 is never tagged in Git.
+  const gitTags = ['v0.3.1', 'v0.4.1']
+  const registry = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'ok', version: '0.4.1' },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+    [`${ghcr}:0.4.2`]: { status: 'ok', version: '0.4.2' },
+    [`${dh}:latest`]: { status: 'ok', version: '0.4.1' },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+    [`${dh}:0.4.2`]: { status: 'ok', version: '0.4.2' },
+  })
+
+  // Step 1: manual workflow_dispatch (push_latest: true) promotes untagged 0.4.2 to :latest
+  const manualDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.2',
+    existingTags: gitTags,
+    repository: repo,
+    dockerhubUsername: 'alice',
+    dockerhubToken: 'token',
+    dockerImageName: dh,
+    inspectTag: registry.inspectTag,
+  })
+  assert.equal(manualDecision.failed, false)
+  assert.equal(manualDecision.shouldPromote, true)
+  assert.equal(manualDecision.targets.length, 2)
+  assert.deepEqual(manualDecision.targets.map(t => t.version), ['0.4.2', '0.4.2'])
+  registry.applyCommands(buildPromotionCommands(manualDecision))
+
+  // Step 2: later rerun of v0.4.1 while Git tags STILL only contain v0.3.1 and v0.4.1
+  const rerunDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: gitTags,
+    repository: repo,
+    dockerhubUsername: 'alice',
+    dockerhubToken: 'token',
+    dockerImageName: dh,
+    inspectTag: registry.inspectTag,
+  })
+  assert.equal(rerunDecision.failed, false)
+  assert.equal(rerunDecision.shouldPromote, false)
+  assert.deepEqual(rerunDecision.targets, [])
+  assert.deepEqual(buildPromotionCommands(rerunDecision), [])
+  assert.deepEqual(
+    rerunDecision.registries.map(r => ({ registry: r.registry, reason: r.reason, currentLatestVersion: r.currentLatestVersion })),
+    [
+      { registry: 'ghcr', reason: 'older-than-registry-latest', currentLatestVersion: '0.4.2' },
+      { registry: 'dockerhub', reason: 'older-than-registry-latest', currentLatestVersion: '0.4.2' },
+    ],
+  )
+
+  // Per-registry independence: GHCR is at 0.4.2 (protected), while Docker Hub has no :latest yet
+  delete registry.state[`${dh}:latest`]
+  delete registry.state[`${dh}:0.4.2`]
+  const splitDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: gitTags,
+    repository: repo,
+    dockerhubUsername: 'alice',
+    dockerhubToken: 'token',
+    dockerImageName: dh,
+    inspectTag: registry.inspectTag,
+  })
+  assert.equal(splitDecision.failed, false)
+  assert.equal(splitDecision.shouldPromote, true)
+  assert.deepEqual(splitDecision.targets.map(t => ({ registry: t.registry, version: t.version })), [
+    { registry: 'dockerhub', version: '0.4.1' },
+  ])
+})
+
+test('resolve-latest-promotion handles first release, numeric SemVer, prereleases, legacy :latest, and fail-closed inspect errors', () => {
   assert.equal(parseSemverCore('v0.10.0')?.minor, 10)
   assert.equal(parseSemverCore('v0.10.0-beta.1'), null)
   assert.equal(parseSemverCore('not-a-version'), null)
-  assert.ok(compareSemverCore(parseSemverCore('0.10.0'), parseSemverCore('0.9.0')) > 0, 'SemVer must compare numerically, not lexicographically')
+  assert.ok(compareSemverCore(parseSemverCore('0.10.0'), parseSemverCore('0.9.0')) > 0, 'SemVer must compare numerically')
   assert.equal(findHighestStableSemver(['v0.2.0', 'v0.9.0', 'v0.10.0', 'v0.11.0-beta.1', 'misc'])?.version, '0.10.0')
 
-  const baseRepo = 'Tleon-H/leon-panel'
+  const repo = 'Tleon-H/leon-panel'
+  const ghcr = 'ghcr.io/tleon-h/leon-panel'
 
-  // 1. First release (no existing stable tags, even if prerelease tags exist)
+  // 1. First release (:latest not found yet)
+  const firstReg = createMemoryRegistry({
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+  })
   const firstRelease = evaluateLatestPromotion({
     candidateVersion: '0.4.1',
     existingTags: ['v0.4.1-beta.1', 'notes'],
-    repository: baseRepo,
+    repository: repo,
+    inspectTag: firstReg.inspectTag,
   })
+  assert.equal(firstRelease.failed, false)
   assert.equal(firstRelease.shouldPromote, true)
   assert.equal(firstRelease.reason, 'first-stable-release')
-  assert.equal(firstRelease.highestStableVersion, null)
-  assert.deepEqual(firstRelease.targets.map(t => t.target), ['ghcr.io/tleon-h/leon-panel:latest'])
+  assert.deepEqual(firstRelease.targets.map(t => t.target), [`${ghcr}:latest`])
 
-  // 2. Older version rerun (must NOT downgrade :latest on GHCR or Docker Hub)
-  const olderRerun = evaluateLatestPromotion({
-    candidateVersion: '0.4.1',
-    existingTags: ['v0.3.1', 'v0.4.1', 'v0.4.2'],
-    repository: baseRepo,
-    dockerhubUsername: 'alice',
-    dockerhubToken: 'secret-token',
-    dockerImageName: 'alice/leon-panel',
+  // 2. Numeric SemVer trap (0.9.0 < 0.10.0)
+  const lexReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'ok', version: '0.10.0' },
+    [`${ghcr}:0.10.0`]: { status: 'ok', version: '0.10.0' },
+    [`${ghcr}:0.9.0`]: { status: 'ok', version: '0.9.0' },
   })
-  assert.equal(olderRerun.shouldPromote, false)
-  assert.equal(olderRerun.reason, 'older-than-highest-stable')
-  assert.equal(olderRerun.highestStableVersion, '0.4.2')
-  assert.deepEqual(olderRerun.targets, [])
-  assert.deepEqual(buildPromotionCommands(olderRerun), [])
-
-  // Numeric SemVer guard against lexicographical mistake (0.9.0 < 0.10.0)
   const lexTrap = evaluateLatestPromotion({
     candidateVersion: '0.9.0',
     existingTags: ['v0.9.0', 'v0.10.0'],
-    repository: baseRepo,
+    repository: repo,
+    inspectTag: lexReg.inspectTag,
   })
+  assert.equal(lexTrap.failed, false)
   assert.equal(lexTrap.shouldPromote, false)
-  assert.equal(lexTrap.highestStableVersion, '0.10.0')
+  assert.equal(lexTrap.reason, 'already-up-to-date')
 
-  // 3. Concurrent / out-of-order pushes (v0.4.1 and v0.4.2 both present on remote)
-  const concurrentTags = ['v0.3.1', 'v0.4.1', 'v0.4.2']
-  const lowerOutOfOrder = evaluateLatestPromotion({
-    candidateVersion: 'v0.4.1',
-    existingTags: concurrentTags,
-    repository: baseRepo,
-  })
-  const higherOutOfOrder = evaluateLatestPromotion({
-    candidateVersion: 'v0.4.2',
-    existingTags: concurrentTags,
-    repository: baseRepo,
-  })
-  assert.equal(lowerOutOfOrder.shouldPromote, false)
-  assert.deepEqual(lowerOutOfOrder.targets, [])
-  assert.equal(higherOutOfOrder.shouldPromote, true)
-  assert.equal(higherOutOfOrder.reason, 'matches-highest-stable')
-  assert.deepEqual(higherOutOfOrder.targets.map(t => t.source), ['ghcr.io/tleon-h/leon-panel:0.4.2'])
-
-  // 4. Prerelease candidate (never touches :latest even if numerically higher)
-  const prerelease = evaluateLatestPromotion({
+  // 3. Prerelease candidate never touches :latest
+  const preDecision = evaluateLatestPromotion({
     candidateVersion: '0.5.0-beta.1',
     existingTags: ['v0.4.1'],
-    repository: baseRepo,
-    dockerhubUsername: 'alice',
-    dockerhubToken: 'secret-token',
-    dockerImageName: 'alice/leon-panel',
+    repository: repo,
+    inspectTag: firstReg.inspectTag,
   })
-  assert.equal(prerelease.shouldPromote, false)
-  assert.equal(prerelease.reason, 'prerelease-or-non-semver')
-  assert.deepEqual(prerelease.targets, [])
+  assert.equal(preDecision.failed, false)
+  assert.equal(preDecision.shouldPromote, false)
+  assert.equal(preDecision.reason, 'prerelease-or-non-semver')
+  assert.deepEqual(preDecision.targets, [])
 
-  // Existing prerelease higher than candidate must NOT block stable promotion
-  const stableWithHigherBeta = evaluateLatestPromotion({
-    candidateVersion: '0.4.1',
-    existingTags: ['v0.3.1', 'v0.4.1', 'v0.5.0-beta.1'],
-    repository: baseRepo,
+  // 4. Legacy :latest without OCI SemVer metadata reconciles safely to highest published stable version
+  const legacyReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'no_semver_metadata' },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+    [`${ghcr}:0.4.2`]: { status: 'ok', version: '0.4.2' },
   })
-  assert.equal(stableWithHigherBeta.shouldPromote, true)
-  assert.equal(stableWithHigherBeta.highestStableVersion, '0.4.1')
+  const legacyDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: ['v0.4.1', 'v0.4.2'],
+    repository: repo,
+    inspectTag: legacyReg.inspectTag,
+  })
+  assert.equal(legacyDecision.failed, false)
+  assert.equal(legacyDecision.shouldPromote, true)
+  assert.equal(legacyDecision.targets[0].version, '0.4.2')
+  assert.equal(legacyDecision.targets[0].reason, 'reconciled-higher-over-legacy-latest')
+
+  // 5. Registry inspect error fails closed and never overwrites :latest
+  const errReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'error', error: 'HTTP 503 Service Unavailable' },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
+  })
+  const errDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: ['v0.4.1'],
+    repository: repo,
+    inspectTag: errReg.inspectTag,
+  })
+  assert.equal(errDecision.failed, true)
+  assert.equal(errDecision.shouldPromote, false)
+  assert.deepEqual(errDecision.targets, [])
+  assert.equal(errDecision.reason, 'registry-inspect-error')
 })
 
-test('resolve-latest-promotion gates GHCR vs Docker Hub targets and executes dry-run / mock promotion cleanly', () => {
-  // Partial Docker Hub config must be skipped gracefully
+test('registry inspect parser and error classifier handle OCI indexes, config labels, 404, and transient errors', () => {
+  assert.equal(
+    extractOciVersionFromPayload({ annotations: { [OCI_VERSION_KEY]: '0.4.2' } }),
+    '0.4.2',
+  )
+  assert.equal(
+    extractOciVersionFromPayload({ manifests: [{ annotations: { [OCI_VERSION_KEY]: '0.4.3' } }] }),
+    '0.4.3',
+  )
+  assert.equal(
+    extractOciVersionFromPayload({ config: { Labels: { [OCI_VERSION_KEY]: '0.4.4' } } }),
+    '0.4.4',
+  )
+  assert.equal(
+    extractOciVersionFromPayload({ 'linux/amd64': { config: { Labels: { [OCI_VERSION_KEY]: '0.4.5' } } } }),
+    '0.4.5',
+  )
+
+  assert.equal(classifyInspectError('ERROR: ghcr.io/tleon-h/leon-panel:latest: not found'), 'not_found')
+  assert.equal(classifyInspectError('manifest unknown: manifest unknown'), 'not_found')
+  assert.equal(classifyInspectError('UNAUTHORIZED: authentication required (401)'), 'error')
+  assert.equal(classifyInspectError('denied: requested access to the resource is denied (403)'), 'error')
+  assert.equal(classifyInspectError('429 Too Many Requests'), 'error')
+  assert.equal(classifyInspectError('503 Service Unavailable'), 'error')
+  assert.equal(classifyInspectError('dial tcp: connection refused'), 'error')
+
+  // Fallback to --format {{json .Image}} when raw manifest lacks index annotations
+  const calls: string[][] = []
+  const inspected = inspectRegistryTag('ghcr.io/tleon-h/leon-panel:latest', {
+    runner: (_cmd: string, args: string[]) => {
+      calls.push(args)
+      if (args.includes('--raw'))
+        return JSON.stringify({ mediaType: 'application/vnd.oci.image.index.v1+json', manifests: [] })
+      return JSON.stringify({ 'linux/amd64': { config: { Labels: { [OCI_VERSION_KEY]: '0.4.2' } } } })
+    },
+  })
+  assert.equal(inspected.status, 'ok')
+  assert.equal(inspected.version, '0.4.2')
+  assert.equal(calls.length, 2)
+
+  // Missing OCI version metadata in both raw and config returns no_semver_metadata
+  const legacyInspected = inspectRegistryTag('ghcr.io/tleon-h/leon-panel:latest', {
+    runner: () => JSON.stringify({ config: { Labels: {} } }),
+  })
+  assert.equal(legacyInspected.status, 'no_semver_metadata')
+
+  // Partial Docker Hub config skipped gracefully
   const partial = resolveImageTargets({
     repository: 'Tleon-H/leon-panel',
     imageTag: '0.4.1',
@@ -298,48 +538,61 @@ test('resolve-latest-promotion gates GHCR vs Docker Hub targets and executes dry
   assert.equal(partial.dockerhubEnabled, false)
   assert.deepEqual(partial.versionedTags, ['ghcr.io/tleon-h/leon-panel:0.4.1'])
 
-  // Full Docker Hub config promotes both GHCR and Docker Hub multi-arch manifests
-  const both = evaluateLatestPromotion({
+  // executePromotion invokes docker buildx imagetools create with OCI annotations
+  const recordedCalls: Array<{ cmd: string; args: string[] }> = []
+  const decision = evaluateLatestPromotion({
     candidateVersion: '0.4.2',
     existingTags: ['v0.4.1', 'v0.4.2'],
     repository: 'Tleon-H/leon-panel',
     dockerhubUsername: 'alice',
     dockerhubToken: 'token',
     dockerImageName: 'alice/leon-panel',
+    inspectTag: createMemoryRegistry({
+      'ghcr.io/tleon-h/leon-panel:0.4.2': { status: 'ok', version: '0.4.2' },
+      'alice/leon-panel:0.4.2': { status: 'ok', version: '0.4.2' },
+    }).inspectTag,
   })
-  assert.equal(both.shouldPromote, true)
-  assert.equal(both.dockerhubEnabled, true)
-
-  const recordedCalls: Array<{ cmd: string; args: string[] }> = []
-  const executed = executePromotion(both, {
+  executePromotion(decision, {
     dryRun: false,
     runner: (cmd: string, args: string[]) => {
       recordedCalls.push({ cmd, args })
     },
   })
-  assert.equal(executed.length, 2)
   assert.deepEqual(recordedCalls, [
     {
       cmd: 'docker',
-      args: ['buildx', 'imagetools', 'create', '-t', 'ghcr.io/tleon-h/leon-panel:latest', 'ghcr.io/tleon-h/leon-panel:0.4.2'],
+      args: [
+        'buildx', 'imagetools', 'create',
+        '--annotation', 'index:org.opencontainers.image.version=0.4.2',
+        '--annotation', 'index:org.opencontainers.image.source=https://github.com/Tleon-H/leon-panel',
+        '-t', 'ghcr.io/tleon-h/leon-panel:latest',
+        'ghcr.io/tleon-h/leon-panel:0.4.2',
+      ],
     },
     {
       cmd: 'docker',
-      args: ['buildx', 'imagetools', 'create', '-t', 'alice/leon-panel:latest', 'alice/leon-panel:0.4.2'],
+      args: [
+        'buildx', 'imagetools', 'create',
+        '--annotation', 'index:org.opencontainers.image.version=0.4.2',
+        '--annotation', 'index:org.opencontainers.image.source=https://github.com/Tleon-H/leon-panel',
+        '-t', 'alice/leon-panel:latest',
+        'alice/leon-panel:0.4.2',
+      ],
     },
   ])
 
-  // parseLsRemoteTags ignores peeled ^{} lines and non-tag refs
-  const parsed = parseLsRemoteTags([
-    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v0.3.1',
-    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.3.1^{}',
-    'cccccccccccccccccccccccccccccccccccccccc\trefs/tags/v0.4.1',
-    'dddddddddddddddddddddddddddddddddddddddd\trefs/heads/master',
-  ].join('\n'))
-  assert.deepEqual(parsed, ['v0.3.1', 'v0.4.1'])
+  assert.deepEqual(
+    parseLsRemoteTags([
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v0.3.1',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.3.1^{}',
+      'cccccccccccccccccccccccccccccccccccccccc\trefs/tags/v0.4.1',
+      'dddddddddddddddddddddddddddddddddddddddd\trefs/heads/master',
+    ].join('\n')),
+    ['v0.3.1', 'v0.4.1'],
+  )
 })
 
-test('resolve-latest-promotion CLI supports real git tags, dry-run, JSON output, and GITHUB_OUTPUT', () => {
+test('resolve-latest-promotion CLI supports real git tags, mock registry, dry-run, fail-closed exit, and GITHUB_OUTPUT', () => {
   const dir = mkdtempSync(join(tmpdir(), 'leon-git-tags-'))
   try {
     execFileSync('git', ['init'], { cwd: dir, stdio: 'pipe' })
@@ -351,6 +604,13 @@ test('resolve-latest-promotion CLI supports real git tags, dry-run, JSON output,
     for (const tag of ['v0.3.1', 'v0.9.0', 'v0.10.0', 'v0.11.0-beta.1'])
       execFileSync('git', ['tag', tag], { cwd: dir, stdio: 'pipe' })
 
+    const mockSkipFile = join(dir, 'mock-skip.json')
+    writeFileSync(mockSkipFile, JSON.stringify({
+      'ghcr.io/tleon-h/leon-panel:latest': '0.10.0',
+      'ghcr.io/tleon-h/leon-panel:0.10.0': '0.10.0',
+      'ghcr.io/tleon-h/leon-panel:0.9.0': '0.9.0',
+    }), 'utf8')
+
     const ghOutSkip = join(dir, 'gh-out-skip.txt')
     const skipJson = JSON.parse(execFileSync(
       process.execPath,
@@ -360,6 +620,7 @@ test('resolve-latest-promotion CLI supports real git tags, dry-run, JSON output,
         '--repo', 'Tleon-H/leon-panel',
         '--tags-from-git',
         '--cwd', dir,
+        '--mock-registry', mockSkipFile,
         '--dry-run',
         '--json',
         '--github-output', ghOutSkip,
@@ -367,19 +628,28 @@ test('resolve-latest-promotion CLI supports real git tags, dry-run, JSON output,
       { encoding: 'utf8', env: { ...process.env, DOCKERHUB_USERNAME: '', DOCKERHUB_TOKEN: '', DOCKER_IMAGE_NAME: '' } },
     ))
     assert.equal(skipJson.shouldPromote, false)
-    assert.equal(skipJson.highestStableVersion, '0.10.0')
+    assert.equal(skipJson.failed, false)
     assert.deepEqual(skipJson.commands, [])
     assert.match(readFileSync(ghOutSkip, 'utf8'), /should_promote=false/)
+
+    const mockPromoteFile = join(dir, 'mock-promote.json')
+    writeFileSync(mockPromoteFile, JSON.stringify({
+      'ghcr.io/tleon-h/leon-panel:latest': '0.9.0',
+      'ghcr.io/tleon-h/leon-panel:0.10.0': '0.10.0',
+      'alice/leon-panel:latest': '0.9.0',
+      'alice/leon-panel:0.10.0': '0.10.0',
+    }), 'utf8')
 
     const ghOutPromote = join(dir, 'gh-out-promote.txt')
     const promoteJson = JSON.parse(execFileSync(
       process.execPath,
       [
         promoteLatestScript,
-        '--version', '0.10.0',
+        '--version', '0.9.0',
         '--repo', 'Tleon-H/leon-panel',
         '--tags-from-git',
         '--cwd', dir,
+        '--mock-registry', mockPromoteFile,
         '--dry-run',
         '--json',
         '--github-output', ghOutPromote,
@@ -396,16 +666,34 @@ test('resolve-latest-promotion CLI supports real git tags, dry-run, JSON output,
     ))
     assert.equal(promoteJson.shouldPromote, true)
     assert.equal(promoteJson.commands.length, 2)
-    const outText = readFileSync(ghOutPromote, 'utf8')
-    assert.match(outText, /should_promote=true/)
-    assert.match(outText, /dockerhub_enabled=true/)
+    assert.deepEqual(promoteJson.commands.map((c: { version: string }) => c.version), ['0.10.0', '0.10.0'])
+    assert.match(readFileSync(ghOutPromote, 'utf8'), /should_promote=true/)
+
+    // Fail-closed CLI exit code when registry inspection errors
+    const mockErrorFile = join(dir, 'mock-error.json')
+    writeFileSync(mockErrorFile, JSON.stringify({
+      'ghcr.io/tleon-h/leon-panel:latest': { status: 'error', error: '401 Unauthorized' },
+    }), 'utf8')
+    assert.throws(() => execFileSync(
+      process.execPath,
+      [
+        promoteLatestScript,
+        '--version', '0.10.0',
+        '--repo', 'Tleon-H/leon-panel',
+        '--tags-from-git',
+        '--cwd', dir,
+        '--mock-registry', mockErrorFile,
+        '--dry-run',
+      ],
+      { stdio: 'pipe', env: { ...process.env, DOCKERHUB_USERNAME: '', DOCKERHUB_TOKEN: '', DOCKER_IMAGE_NAME: '' } },
+    ))
   }
   finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('release workflows use modern actions, serialized SemVer :latest promotion, GHCR + optional Docker Hub, and non-overlapping triggers', () => {
+test('release workflows decouple GitHub Release from promote-latest, stamp OCI annotations, and enforce serialized state reconciliation', () => {
   const stable = readFileSync(join(root, '.github/workflows/docker-build-push.yml'), 'utf8')
   const beta = readFileSync(join(root, '.github/workflows/docker-build-push-beta.yml'), 'utf8')
 
@@ -426,12 +714,19 @@ test('release workflows use modern actions, serialized SemVer :latest promotion,
 
   assert.match(stable, /-\s*'v\*'/)
   assert.match(stable, /-\s*'!v\*-\*'/)
+  assert.match(stable, /index:org\.opencontainers\.image\.version=/)
+  assert.match(stable, /manifest:org\.opencontainers\.image\.version=/)
   assert.match(stable, /promote-latest:/)
   assert.match(stable, /group:\s*release-latest-tag/)
   assert.match(stable, /scripts\/resolve-latest-promotion\.cjs/)
   assert.match(stable, /--targets-only/)
   assert.match(stable, /--tags-from-remote origin/)
   assert.match(stable, /--execute/)
+
+  // Verify release job depends ONLY on docker (decoupled from promote-latest)
+  const releaseSection = stable.slice(stable.indexOf('\n  release:'))
+  assert.match(releaseSection, /needs:\s*docker\b/)
+  assert.doesNotMatch(releaseSection, /needs:.*promote-latest/)
 
   assert.match(beta, /-\s*'v\*-\*'/)
   assert.match(beta, /--prerelease/)

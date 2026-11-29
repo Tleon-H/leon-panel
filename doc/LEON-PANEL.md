@@ -55,10 +55,10 @@ CI（`.github/workflows/ci.yml`）自动执行前端单元测试、TypeScript �
 
 ## 自动发布与镜像构建
 
-- **正式发布（`.github/workflows/docker-build-push.yml`）**：监听正式版本标签 `v*`（排除 `v*-*`）与手动 `workflow_dispatch`，拆分为 3 个职责分离的任务：
-  1. `docker`：通过 `scripts/check-version.cjs` 校验 `package.json`、`service/assets/version` 与 Git 标签严格一致，再使用 Buildx（启用 GitHub Actions 缓存）构建并仅推送版本镜像 `ghcr.io/tleon-h/leon-panel:<version>`（支持 `linux/amd64`、`linux/arm64`；若配置了 Docker Hub 同步，同时推送 `<DOCKER_IMAGE_NAME>:<version>`）。
-  2. `promote-latest`：使用共享并发组 `release-latest-tag`（`cancel-in-progress: false`）串行执行，通过 `scripts/resolve-latest-promotion.cjs` 读取远端全部稳定 SemVer 标签并按数值 SemVer 比较；仅当当前版本为稳定版本且 `>=` 最高稳定版本时，使用 `docker buildx imagetools create` 将多架构版本清单提升至 `:latest`（对 GHCR 与可选 Docker Hub 同步生效），从而避免旧版本重跑、乱序推送或并发发布导致 `:latest` 降级与竞态。
-  3. `release`：使用最小权限 `contents: write`，通过 `scripts/extract-release-notes.cjs` 从 `UPDATELOG.md` 提取对应版本说明并创建或更新 GitHub Release（未匹配时自动回退至 GitHub 自动生成说明）。
+- **正式发布（`.github/workflows/docker-build-push.yml`）**：监听正式版本标签 `v*`（排除 `v*-*`）与手动 `workflow_dispatch`，拆分为 3 个解耦任务：
+  1. `docker`：通过 `scripts/check-version.cjs` 校验 `package.json`、`service/assets/version` 与 Git 标签严格一致，使用 Buildx（启用 GitHub Actions 缓存）构建并仅推送版本镜像 `ghcr.io/tleon-h/leon-panel:<version>`（支持 `linux/amd64`、`linux/arm64`；若配置了 Docker Hub 同步，同时推送 `<DOCKER_IMAGE_NAME>:<version>`），并在镜像标签与 OCI Index/Manifest Annotations 中写入 `org.opencontainers.image.version`。
+  2. `promote-latest`：使用共享并发组 `release-latest-tag`（`cancel-in-progress: false`）串行执行并采用状态收敛（level-triggered）策略：由 `scripts/resolve-latest-promotion.cjs` 分别检查每个已启用镜像仓库（GHCR 与可选 Docker Hub）当前实际 `:latest` 的 OCI 版本与远端已发布的最高稳定 SemVer 版本（遇到认证/网络等异常时 fail-closed，绝不盲目覆盖），仅将 `:latest` 收敛至不低于当前实际 `:latest` 的最高已发布稳定版本（通过 `docker buildx imagetools create` 保留多架构清单并写入 OCI 版本注解），从而彻底防止并发排队替换丢失更新、手动无标签新版本被旧标签重跑降级，以及乱序发布竞态。
+  3. `release`：仅依赖 `docker`（与 `promote-latest` 解耦，确保任何完成版本镜像推送的标签都会独立创建 GitHub Release），使用最小权限 `contents: write`，通过 `scripts/extract-release-notes.cjs` 从 `UPDATELOG.md` 提取对应版本说明（未匹配时自动回退至 GitHub 自动生成说明）。
 - **预发布（`.github/workflows/docker-build-push-beta.yml`）**：监听 `v*-*` 标签与手动触发，调用 `scripts/check-version.cjs --prerelease` 校验预发布标签格式，仅推送对应预发布标签镜像并发布 GitHub Prerelease，绝不更新 `:latest`。
 - **可选 Docker Hub 同步**：当仓库同时配置了 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 与 Variable `DOCKER_IMAGE_NAME` 时，版本构建与受 SemVer 保护的 `:latest` 提升均自动同步至 Docker Hub；未配置时自动跳过并仅发布至 GHCR，不中断发布流程。
 
