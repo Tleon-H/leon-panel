@@ -20,7 +20,7 @@ const ms = useMessage()
 const loading = ref(false)
 const languageValue = ref<Language>(appStore.language)
 const savedAccounts = ref<AccountSession[]>(loadAccountSessions())
-const appVersion = import.meta.env.VITE_APP_VERSION || '0.4.0'
+const appVersion = import.meta.env.VITE_APP_VERSION || '0.4.1'
 
 const form = ref<Login.LoginReqest>({
   username: '',
@@ -71,7 +71,7 @@ function handleSubmit() {
   loginPost()
 }
 
-function handleChangeLanuage(value: Language) {
+function handleChangeLanguage(value: Language) {
   languageValue.value = value
   appStore.setLanguage(value)
   setTitle(t('common.appName'))
@@ -83,316 +83,308 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="login-container">
-    <div class="login-shell">
-      <!-- Precision Brand Identity Column -->
-      <div class="login-poster">
-        <div class="login-poster-top">
-          <div class="login-logo-box">
-            <img :src="brandLogoSvg" width="44" height="44" :alt="$t('common.appName')" class="block rounded-[10px]">
-          </div>
-          <span class="login-version-chip">v{{ appVersion }}</span>
-        </div>
+  <main class="login-page">
+    <div class="login-lang">
+      <NSelect
+        v-model:value="languageValue"
+        size="small"
+        :options="languageOptions"
+        :consistent-menu-width="false"
+        @update:value="handleChangeLanguage"
+      />
+    </div>
 
-        <div class="login-poster-features" aria-hidden="true">
-          <div class="login-metric-pill">
-            <SvgIcon icon="lucide:server" class="text-[14px]" />
-            <span>Homelab &amp; NAS</span>
-          </div>
-          <div class="login-metric-pill">
-            <SvgIcon icon="lucide:container" class="text-[14px]" />
-            <span>Self-Hosted Services</span>
-          </div>
-          <div class="login-metric-pill">
-            <SvgIcon icon="lucide:network" class="text-[14px]" />
-            <span>LAN / WAN Dual Mode</span>
-          </div>
-        </div>
-
-        <div class="login-poster-footer">
-          <h1 class="login-brand-name">
+    <div class="login-stage">
+      <section class="login-card" :aria-label="$t('login.loginButton')">
+        <header class="login-header">
+          <img
+            :src="brandLogoSvg"
+            width="40"
+            height="40"
+            :alt="$t('common.appName')"
+            class="login-logo"
+          >
+          <h1 class="login-title">
             {{ $t('common.appName') }}
           </h1>
-          <p class="login-brand-sub">
-            PRECISION HOMELAB NAVIGATOR
-          </p>
-        </div>
-      </div>
+        </header>
 
-      <!-- Precision Form Column -->
-      <div class="login-form-pane">
-        <div class="login-topbar">
-          <div class="login-section-tag">
-            <span class="login-tag-dot" />
-            <span>{{ $t('login.loginButton') }}</span>
-          </div>
-          <div class="flex items-center gap-2">
-            <SvgIcon icon="lucide:languages" class="w-[16px] h-[16px] opacity-70" />
-            <div class="min-w-[104px]">
-              <NSelect v-model:value="languageValue" size="small" :options="languageOptions" @update-value="handleChangeLanuage" />
-            </div>
-          </div>
-        </div>
+        <NForm class="login-form" :model="form" :show-label="false" @keydown.enter="handleSubmit">
+          <NFormItem :show-feedback="false" class="login-field">
+            <NInput
+              v-model:value="form.username"
+              size="large"
+              :placeholder="$t('login.usernamePlaceholder')"
+              :input-props="{ autocomplete: 'username' }"
+            >
+              <template #prefix>
+                <SvgIcon icon="lucide:user" class="login-field-icon" />
+              </template>
+            </NInput>
+          </NFormItem>
+
+          <NFormItem :show-feedback="false" class="login-field">
+            <NInput
+              v-model:value="form.password"
+              size="large"
+              type="password"
+              show-password-on="click"
+              :placeholder="$t('login.passwordPlaceholder')"
+              :input-props="{ autocomplete: 'current-password' }"
+            >
+              <template #prefix>
+                <SvgIcon icon="lucide:lock" class="login-field-icon" />
+              </template>
+            </NInput>
+          </NFormItem>
+
+          <NButton
+            type="primary"
+            size="large"
+            block
+            class="login-submit"
+            :loading="loading"
+            @click="handleSubmit"
+          >
+            {{ $t('login.loginButton') }}
+          </NButton>
+        </NForm>
 
         <div v-if="savedAccounts.length" class="saved-accounts">
           <div class="saved-accounts-label">
             {{ $t('apps.accountSwitch.savedOnThisBrowser') }}
           </div>
           <div class="saved-accounts-list">
-            <NButton
+            <button
               v-for="item in savedAccounts"
               :key="item.id"
-              block
-              secondary
-              class="saved-account-btn"
+              type="button"
+              class="saved-account-item"
               :data-username="item.username"
               @click="resume(item)"
             >
-              {{ item.name }}（{{ item.username }}）
-            </NButton>
+              <span class="saved-account-name">{{ item.name }}</span>
+              <span class="saved-account-user">{{ item.username }}</span>
+            </button>
           </div>
         </div>
+      </section>
 
-        <NForm :model="form" label-width="100px" @keydown.enter="handleSubmit">
-          <NFormItem :show-label="false">
-            <NInput v-model:value="form.username" size="large" :placeholder="$t('login.usernamePlaceholder')">
-              <template #prefix>
-                <SvgIcon icon="lucide:user" class="text-[16px] opacity-65" />
-              </template>
-            </NInput>
-          </NFormItem>
-
-          <NFormItem :show-label="false">
-            <NInput v-model:value="form.password" size="large" type="password" show-password-on="click" :placeholder="$t('login.passwordPlaceholder')">
-              <template #prefix>
-                <SvgIcon icon="lucide:lock" class="text-[16px] opacity-65" />
-              </template>
-            </NInput>
-          </NFormItem>
-
-          <NFormItem :show-label="false" style="margin-top: 8px; margin-bottom: 12px;">
-            <NButton type="primary" size="large" block :loading="loading" @click="handleSubmit">
-              {{ $t('login.loginButton') }}
-            </NButton>
-          </NFormItem>
-        </NForm>
-
-        <div class="login-footer">
-          <a href="https://github.com/Tleon-H/leon-panel" target="_blank" rel="noopener noreferrer" class="login-repo-link">
-            {{ $t('common.appName') }} · GitHub
-          </a>
-        </div>
-      </div>
+      <footer class="login-meta">
+        <span>v{{ appVersion }}</span>
+        <span aria-hidden="true">·</span>
+        <a
+          href="https://github.com/Tleon-H/leon-panel"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="login-meta-link"
+        >
+          GitHub
+        </a>
+      </footer>
     </div>
-  </div>
+  </main>
 </template>
 
 <style scoped>
-.login-container {
+.login-page {
+  position: relative;
   min-height: 100vh;
-  padding: 24px;
+  padding: 24px 16px;
   display: flex;
+  align-items: center;
   justify-content: center;
-  align-items: center;
-  background-color: var(--leon-ui-canvas, #f4f4f1);
-  background-image: radial-gradient(ellipse 72% 55% at 50% 0%, rgba(14, 165, 233, 0.08), transparent 70%);
+  background-color: var(--leon-ui-canvas, #f5f6f8);
+  background-image: radial-gradient(ellipse 68% 50% at 50% 0%, rgba(14, 165, 233, 0.06), transparent 72%);
 }
 
-.login-shell {
+.login-lang {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  width: 104px;
+  z-index: 10;
+}
+
+.login-stage {
   width: 100%;
-  max-width: 780px;
-  display: grid;
-  grid-template-columns: 284px minmax(0, 1fr);
-  background: var(--leon-ui-surface, #ffffff);
-  border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.1));
-  border-radius: 16px;
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.05);
-  overflow: hidden;
-}
-
-.login-poster {
-  padding: 28px 24px;
+  max-width: 368px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  background: linear-gradient(160deg, #11151e 0%, #0b0d11 100%);
-  color: #f8fafc;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.login-poster-top {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-}
-
-.login-logo-box {
-  padding: 4px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.login-version-chip {
-  font-family: var(--leon-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #cbd5e1;
-  letter-spacing: 0.04em;
-}
-
-.login-poster-features {
-  margin: 28px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.login-metric-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  color: #cbd5e1;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.login-brand-name {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.login-brand-sub {
-  margin: 6px 0 0;
-  font-family: var(--leon-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  color: #94a3b8;
-}
-
-.login-form-pane {
-  padding: 28px 32px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
   gap: 18px;
 }
 
-.login-topbar {
+.login-card {
+  width: 100%;
+  padding: 32px 28px 28px;
+  background: var(--leon-ui-surface, #ffffff);
+  border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.09));
+  border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.login-header {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--leon-ui-border, #e2e8f0);
+  gap: 12px;
+  margin-bottom: 24px;
 }
 
-.login-section-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
+.login-logo {
+  display: block;
+  border-radius: 10px;
+}
+
+.login-title {
+  margin: 0;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--leon-ui-text, #0f172a);
 }
 
-.login-tag-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--leon-ui-primary, #0ea5e9);
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login-field {
+  margin-bottom: 0;
+}
+
+.login-field-icon {
+  font-size: 16px;
+  opacity: 0.58;
+}
+
+.login-submit {
+  margin-top: 6px;
+  height: 42px;
+  font-weight: 500;
 }
 
 .saved-accounts {
-  margin-bottom: 4px;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.08));
 }
 
 .saved-accounts-label {
   font-size: 12px;
   color: #64748b;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .saved-accounts-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
-.login-footer {
-  padding-top: 12px;
-  border-top: 1px solid var(--leon-ui-border, #e2e8f0);
+.saved-account-item {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.09));
+  background: transparent;
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.saved-account-item:hover {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.saved-account-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-account-user {
+  font-size: 12px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.login-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--leon-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
+  color: #94a3b8;
 }
 
-.login-repo-link {
-  color: #64748b;
+.login-meta-link {
+  color: inherit;
   text-decoration: none;
   transition: color 0.15s ease;
 }
 
-.login-repo-link:hover {
+.login-meta-link:hover {
   color: var(--leon-ui-primary, #0ea5e9);
 }
 
-@media (max-width: 720px) {
-  .login-shell {
-    grid-template-columns: 1fr;
-    max-width: 440px;
+@media (max-width: 480px) {
+  .login-lang {
+    top: 14px;
+    right: 14px;
   }
 
-  .login-poster {
-    padding: 20px;
-    border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  }
-
-  .login-poster-features {
-    display: none;
-  }
-
-  .login-poster-footer {
-    margin-top: 14px;
-  }
-
-  .login-form-pane {
-    padding: 22px 20px;
+  .login-card {
+    padding: 26px 20px 22px;
   }
 }
 </style>
 
 <style>
-.dark .login-container {
+.dark .login-page {
   background-color: #0b0d11;
-  background-image: radial-gradient(ellipse 72% 55% at 50% 0%, rgba(14, 165, 233, 0.12), transparent 70%);
+  background-image: radial-gradient(ellipse 68% 50% at 50% 0%, rgba(14, 165, 233, 0.1), transparent 72%);
 }
 
-.dark .login-shell {
+.dark .login-card {
   background: #14171f;
-  border-color: rgba(255, 255, 255, 0.09);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-.dark .login-poster {
-  background: linear-gradient(160deg, #0f131b 0%, #090b10 100%);
-  border-color: rgba(255, 255, 255, 0.08);
+.dark .login-title {
+  color: #f8fafc;
+}
+
+.dark .saved-accounts {
+  border-top-color: rgba(255, 255, 255, 0.08);
 }
 
 .dark .saved-accounts-label,
-.dark .login-repo-link {
+.dark .saved-account-user,
+.dark .login-meta {
   color: #94a3b8;
+}
+
+.dark .saved-account-item {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .saved-account-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 </style>
