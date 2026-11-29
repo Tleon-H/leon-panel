@@ -53,6 +53,12 @@ BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你�
 
 CI（`.github/workflows/ci.yml`）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go test ./...`、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）及 Docker 镜像构建验证。
 
+## 自动发布与镜像构建
+
+- **正式发布（`.github/workflows/docker-build-push.yml`）**：监听正式版本标签 `v*`（排除 `v*-*`）与手动 `workflow_dispatch`。先通过 `scripts/check-version.cjs` 校验 `package.json`、`service/assets/version` 与 Git 标签严格一致，再使用 Buildx（启用 GitHub Actions 缓存）构建并推送 `linux/amd64`、`linux/arm64` 镜像至 `ghcr.io/tleon-h/leon-panel:<version>`（及 `:latest`），随后通过 `scripts/extract-release-notes.cjs` 从 `UPDATELOG.md` 提取对应版本说明并创建 GitHub Release（未匹配时自动回退至 GitHub 自动生成说明）。
+- **预发布（`.github/workflows/docker-build-push-beta.yml`）**：监听 `v*-*` 标签与手动触发，调用 `scripts/check-version.cjs --prerelease` 校验预发布标签格式，仅推送对应预发布标签镜像并发布 GitHub Prerelease，不更新 `:latest`。
+- **可选 Docker Hub 同步**：当仓库同时配置了 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 与 Variable `DOCKER_IMAGE_NAME` 时，发布流水线自动同步推送至 Docker Hub；未配置时自动跳过并仅发布至 GHCR，不中断发布流程。
+
 ## 独立测试容器
 
 ```sh

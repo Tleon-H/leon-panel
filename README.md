@@ -58,7 +58,14 @@ python3 scripts/build-brand-assets.py --logo b
 
 ## 快速部署（Docker）
 
-默认使用内置 SQLite 数据库，无需额外部署数据库服务：
+默认使用内置 SQLite 数据库，无需额外部署数据库服务。可直接拉取 GitHub Container Registry（GHCR）多架构预构建镜像（支持 `linux/amd64`、`linux/arm64`）：
+
+```sh
+docker pull ghcr.io/tleon-h/leon-panel:latest
+# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.4.1
+```
+
+或在仓库根目录本地构建并启动：
 
 ```sh
 docker compose up -d --build
@@ -103,10 +110,11 @@ go test ./...
 go build -o leon-panel main.go
 ```
 
-### 版本约定
+### 版本约定与自动发布
 
 - `package.json` 与 `service/assets/version` 必须保持一致（SemVer 格式 `X.Y.Z`），由 `pnpm run version:check` 和 CI 校验。
-- Git 发布标签使用 `v<version>`（例如 `v0.1.0`），Docker 镜像标签使用 `<version>`（例如 `0.1.0`）。
+- 正式版本 Git 标签使用 `v<version>`（例如 `v0.4.1`），推送后由 `.github/workflows/docker-build-push.yml` 自动校验版本、构建并推送多架构镜像至 `ghcr.io/tleon-h/leon-panel:<version>` 与 `:latest`（若配置了 Docker Hub 凭据与变量，也会同步推送），并基于 `UPDATELOG.md` 自动创建 GitHub Release。
+- 预发布标签使用 `v<version>-<prerelease>`（例如 `v0.4.1-beta.1`），由 `.github/workflows/docker-build-push-beta.yml` 推送预发布镜像并创建 GitHub Prerelease，不会覆盖 `:latest`。
 
 ## 功能截图参考
 
