@@ -3,6 +3,7 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 
 const SEMVER_CORE_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+const DIGEST_RE = /^sha256:[0-9a-f]{64}$/i
 const OCI_VERSION_KEY = 'org.opencontainers.image.version'
 const NOT_FOUND_ERROR_RE = /\b(not found|manifest unknown|manifest_unknown|name_unknown)\b/i
 const TRANSIENT_OR_AUTH_ERROR_RE = /\b(unauthorized|denied|forbidden|timeout|timed out|connection refused|temporary failure|no such host|too many requests|service unavailable|bad gateway|gateway timeout|internal server error|401|403|429|5\d\d)\b/i
@@ -20,6 +21,13 @@ function parseSemverCore(raw) {
     patch: Number(match[3]),
     version: normalized,
   }
+}
+
+function normalizeDigest(raw) {
+  if (typeof raw !== 'string')
+    return null
+  const trimmed = raw.trim().toLowerCase()
+  return DIGEST_RE.test(trimmed) ? trimmed : null
 }
 
 function compareSemverCore(a, b) {
@@ -180,8 +188,25 @@ function classifyInspectError(errorOutput) {
   return 'error'
 }
 
+function inspectManifestDigest(imageRef, runner = execFileSync) {
+  try {
+    const out = runner('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{.Manifest.Digest}}', imageRef], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const digest = normalizeDigest(out)
+    if (!digest)
+      return { ok: false, error: `Unrecognized manifest digest output for ${imageRef}: ${String(out || '').trim()}` }
+    return { ok: true, digest }
+  }
+  catch (err) {
+    const errText = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n')
+    return { ok: false, error: errText.trim() || `Failed to inspect digest for ${imageRef}` }
+  }
+}
+
 function inspectRegistryTag(imageRef, options = {}) {
-  const { runner = execFileSync } = options
+  const { runner = execFileSync, includeDigest = false } = options
   let rawStdout = ''
   try {
     rawStdout = runner('docker', ['buildx', 'imagetools', 'inspect', '--raw', imageRef], {
@@ -197,33 +222,55 @@ function inspectRegistryTag(imageRef, options = {}) {
     return { status: 'error', imageRef, error: errText.trim() || 'Registry inspect failed' }
   }
 
+  let parsedVersion = null
   try {
     const rawJson = JSON.parse(rawStdout)
     const rawVersion = extractOciVersionFromPayload(rawJson)
-    const parsed = parseSemverCore(rawVersion)
-    if (parsed)
-      return { status: 'ok', imageRef, version: parsed.version, parsed }
+    parsedVersion = parseSemverCore(rawVersion)
   }
   catch {
     return { status: 'error', imageRef, error: 'Failed to parse registry manifest JSON' }
   }
 
-  // Fallback: inspect image config Labels (covers images without index-level annotations)
-  try {
-    const configStdout = runner('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Image}}', imageRef], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    const configJson = JSON.parse(configStdout)
-    const labelVersion = extractOciVersionFromPayload(configJson)
-    const parsed = parseSemverCore(labelVersion)
-    if (parsed)
-      return { status: 'ok', imageRef, version: parsed.version, parsed }
-    return { status: 'no_semver_metadata', imageRef }
+  if (!parsedVersion) {
+    // Fallback: inspect image config Labels (covers images without index-level annotations)
+    try {
+      const configStdout = runner('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Image}}', imageRef], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      const configJson = JSON.parse(configStdout)
+      const labelVersion = extractOciVersionFromPayload(configJson)
+      parsedVersion = parseSemverCore(labelVersion)
+    }
+    catch (err) {
+      const errText = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n')
+      return { status: 'error', imageRef, error: errText.trim() || 'Registry config inspect failed' }
+    }
   }
-  catch (err) {
-    const errText = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n')
-    return { status: 'error', imageRef, error: errText.trim() || 'Registry config inspect failed' }
+
+  let digest = null
+  if (includeDigest || !parsedVersion) {
+    const digestResult = inspectManifestDigest(imageRef, runner)
+    if (!digestResult.ok)
+      return { status: 'error', imageRef, error: digestResult.error }
+    digest = digestResult.digest
+  }
+
+  if (parsedVersion) {
+    return {
+      status: 'ok',
+      imageRef,
+      version: parsedVersion.version,
+      parsed: parsedVersion,
+      ...(digest ? { digest } : {}),
+    }
+  }
+
+  return {
+    status: 'no_semver_metadata',
+    imageRef,
+    digest,
   }
 }
 
@@ -255,7 +302,7 @@ function reconcileRegistryLatest({
     }
   }
 
-  const latestInspection = inspectTag(latestRef)
+  const latestInspection = inspectTag(latestRef, { includeDigest: false })
   if (!latestInspection || latestInspection.status === 'error') {
     return {
       registry,
@@ -273,26 +320,175 @@ function reconcileRegistryLatest({
     }
   }
 
-  const currentLatestParsed = latestInspection.status === 'ok'
-    ? (latestInspection.parsed || parseSemverCore(latestInspection.version))
-    : null
-  const currentLatestVersion = currentLatestParsed ? currentLatestParsed.version : null
-
   const candidatesDesc = collectStableCandidatesDescending(existingTags, candidateParsed.version)
 
-  // Walk descending by numeric SemVer to find the highest PUBLISHED stable image in this registry.
-  // This makes :latest promotion level-triggered (state-reconciling): even if a lower-version run
-  // replaces a higher-version pending run in the concurrency queue, it discovers the higher
-  // version already pushed to the registry and reconciles :latest to it without ever downgrading.
-  let selected = null
-  for (const candidate of candidatesDesc) {
-    if (currentLatestParsed && compareSemverCore(candidate, currentLatestParsed) < 0) {
-      // Because candidates are sorted descending, no remaining candidate can be >= current :latest.
-      break
+  let currentLatestParsed = latestInspection.status === 'ok'
+    ? (latestInspection.parsed || parseSemverCore(latestInspection.version))
+    : null
+  let currentLatestVersion = currentLatestParsed ? currentLatestParsed.version : null
+  let matchedUnannotatedByDigest = false
+
+  // When existing :latest lacks OCI SemVer metadata (e.g. legacy pre-PR image), safely resolve its
+  // version floor by matching its manifest digest against known stable tags in the SAME registry.
+  // If no known stable version matches the digest, preserve existing :latest without overwriting it.
+  if (latestInspection.status === 'no_semver_metadata') {
+    const latestDigest = normalizeDigest(latestInspection.digest)
+    if (!latestDigest) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'unannotated-latest-digest-unmatched',
+        warning: `Existing ${latestRef} has no ${OCI_VERSION_KEY} SemVer metadata and no readable digest; preserving existing :latest without overwriting.`,
+        currentLatestStatus: 'no_semver_metadata',
+        currentLatestVersion: null,
+        currentLatestDigest: null,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
     }
 
+    let highestPublished = null
+    let matchedFloor = null
+    for (const candidate of candidatesDesc) {
+      const versionRef = `${image}:${candidate.version}`
+      const tagInspection = inspectTag(versionRef, { includeDigest: true })
+      if (!tagInspection || tagInspection.status === 'error') {
+        return {
+          registry,
+          image,
+          shouldPromote: false,
+          failed: true,
+          reason: 'registry-inspect-error',
+          error: (tagInspection && tagInspection.error) || `Failed to inspect ${versionRef}`,
+          currentLatestStatus: 'no_semver_metadata',
+          currentLatestVersion: null,
+          currentLatestDigest: latestDigest,
+          selectedVersion: null,
+          highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+          source: null,
+          target: latestRef,
+        }
+      }
+
+      if (tagInspection.status === 'not_found')
+        continue
+
+      if (!highestPublished)
+        highestPublished = candidate
+
+      const candidateDigest = normalizeDigest(tagInspection.digest)
+      if (!matchedFloor && candidateDigest && candidateDigest === latestDigest)
+        matchedFloor = candidate
+    }
+
+    if (!matchedFloor) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'unannotated-latest-digest-unmatched',
+        warning: `Existing ${latestRef} has no ${OCI_VERSION_KEY} SemVer metadata and its digest (${latestDigest}) matched no known stable version; preserving existing :latest without overwriting.`,
+        currentLatestStatus: 'no_semver_metadata',
+        currentLatestVersion: null,
+        currentLatestDigest: latestDigest,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+
+    currentLatestParsed = matchedFloor
+    currentLatestVersion = matchedFloor.version
+    matchedUnannotatedByDigest = true
+
+    if (!highestPublished) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'no-published-stable-candidate',
+        currentLatestStatus: 'no_semver_metadata',
+        currentLatestVersion,
+        currentLatestDigest: latestDigest,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+
+    const cmp = compareSemverCore(highestPublished, currentLatestParsed)
+    if (cmp < 0) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'older-than-registry-latest',
+        currentLatestStatus: 'no_semver_metadata',
+        currentLatestVersion,
+        currentLatestDigest: latestDigest,
+        selectedVersion: null,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+    if (cmp === 0 && highestPublished.version !== candidateParsed.version) {
+      return {
+        registry,
+        image,
+        shouldPromote: false,
+        failed: false,
+        reason: 'already-up-to-date',
+        currentLatestStatus: 'no_semver_metadata',
+        currentLatestVersion,
+        currentLatestDigest: latestDigest,
+        selectedVersion: highestPublished.version,
+        highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+        source: null,
+        target: latestRef,
+      }
+    }
+
+    const reason = cmp > 0
+      ? (highestPublished.version !== candidateParsed.version ? 'reconciled-higher-over-unannotated-latest' : 'upgraded-unannotated-latest-by-digest-match')
+      : 'refreshed-highest-stable'
+
+    return {
+      registry,
+      image,
+      shouldPromote: true,
+      failed: false,
+      reason,
+      currentLatestStatus: 'no_semver_metadata',
+      currentLatestVersion,
+      currentLatestDigest: latestDigest,
+      matchedUnannotatedByDigest,
+      selectedVersion: highestPublished.version,
+      highestGitStableVersion: highestGitTag ? highestGitTag.version : null,
+      source: `${image}:${highestPublished.version}`,
+      target: latestRef,
+      repository,
+    }
+  }
+
+  // Standard path (:latest is either not_found or ok with readable SemVer).
+  // Walk descending by numeric SemVer to find the highest PUBLISHED stable image in this registry.
+  let selected = null
+  for (const candidate of candidatesDesc) {
+    if (currentLatestParsed && compareSemverCore(candidate, currentLatestParsed) < 0)
+      break
+
     const versionRef = `${image}:${candidate.version}`
-    const tagInspection = inspectTag(versionRef)
+    const tagInspection = inspectTag(versionRef, { includeDigest: false })
     if (!tagInspection || tagInspection.status === 'error') {
       return {
         registry,
@@ -371,8 +567,6 @@ function reconcileRegistryLatest({
   let reason = 'newer-than-registry-latest'
   if (latestInspection.status === 'not_found')
     reason = 'first-stable-release'
-  else if (latestInspection.status === 'no_semver_metadata')
-    reason = selected.version !== candidateParsed.version ? 'reconciled-higher-over-legacy-latest' : 'replaced-legacy-latest-without-semver'
   else if (selected.version !== candidateParsed.version)
     reason = 'reconciled-higher-published-version'
   else if (currentLatestParsed && compareSemverCore(selected, currentLatestParsed) === 0)
@@ -428,7 +622,7 @@ function evaluateLatestPromotion({
     }
   }
 
-  const effectiveInspectTag = inspectTag || (ref => inspectRegistryTag(ref))
+  const effectiveInspectTag = inspectTag || ((ref, opts) => inspectRegistryTag(ref, opts))
 
   const registryResults = imageTargets.registries.map(entry =>
     reconcileRegistryLatest({
@@ -554,9 +748,19 @@ function createStaticInspector(mockFilePath) {
     }
     if (entry.status === 'ok' && entry.version) {
       const parsed = parseSemverCore(entry.version)
-      return { status: 'ok', imageRef, version: parsed ? parsed.version : entry.version, parsed }
+      return {
+        status: 'ok',
+        imageRef,
+        version: parsed ? parsed.version : entry.version,
+        parsed,
+        ...(entry.digest ? { digest: normalizeDigest(entry.digest) } : {}),
+      }
     }
-    return { imageRef, ...entry }
+    return {
+      imageRef,
+      ...entry,
+      ...(entry.digest ? { digest: normalizeDigest(entry.digest) } : {}),
+    }
   }
 }
 
@@ -666,6 +870,8 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
     for (const reg of decision.registries) {
       if (reg.failed)
         console.error(`[${reg.registry}] Failed closed (will not overwrite :latest): ${reg.error}`)
+      else if (reg.warning)
+        console.warn(`[${reg.registry}] ${reg.warning}`)
       else if (reg.shouldPromote)
         console.log(`[${reg.registry}] Reconciling :latest -> ${reg.selectedVersion} (reason: ${reg.reason}, previous :latest: ${reg.currentLatestVersion || reg.currentLatestStatus}).`)
       else
@@ -688,8 +894,10 @@ if (require.main === module)
 
 module.exports = {
   SEMVER_CORE_RE,
+  DIGEST_RE,
   OCI_VERSION_KEY,
   parseSemverCore,
+  normalizeDigest,
   compareSemverCore,
   findHighestStableSemver,
   collectStableCandidatesDescending,
@@ -698,6 +906,7 @@ module.exports = {
   resolveImageTargets,
   extractOciVersionFromPayload,
   classifyInspectError,
+  inspectManifestDigest,
   inspectRegistryTag,
   reconcileRegistryLatest,
   evaluateLatestPromotion,

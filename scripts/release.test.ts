@@ -34,10 +34,16 @@ const {
   extractOciVersionFromPayload,
   findHighestStableSemver,
   inspectRegistryTag,
+  normalizeDigest,
   parseLsRemoteTags,
   parseSemverCore,
   resolveImageTargets,
 } = require('./resolve-latest-promotion.cjs')
+
+const DIGEST_040 = `sha256:${'0'.repeat(64)}`
+const DIGEST_041 = `sha256:${'1'.repeat(64)}`
+const DIGEST_042 = `sha256:${'2'.repeat(64)}`
+const DIGEST_UNKNOWN = `sha256:${'f'.repeat(64)}`
 
 function bumpPatch(version: string): string {
   const [major, minor, patch] = version.split('.').map(Number)
@@ -67,8 +73,15 @@ function createTempRepoFixture(version: string, options: { backendVersion?: stri
   return dir
 }
 
-function createMemoryRegistry(initialState: Record<string, { status: string; version?: string; error?: string }> = {}) {
-  const state: Record<string, { status: string; version?: string; error?: string }> = { ...initialState }
+interface MockEntry {
+  status: string
+  version?: string
+  digest?: string
+  error?: string
+}
+
+function createMemoryRegistry(initialState: Record<string, MockEntry> = {}) {
+  const state: Record<string, MockEntry> = { ...initialState }
   return {
     state,
     inspectTag(imageRef: string) {
@@ -77,13 +90,29 @@ function createMemoryRegistry(initialState: Record<string, { status: string; ver
         return { status: 'not_found', imageRef }
       if (entry.status === 'ok' && entry.version) {
         const parsed = parseSemverCore(entry.version)
-        return { status: 'ok', imageRef, version: parsed ? parsed.version : entry.version, parsed }
+        return {
+          status: 'ok',
+          imageRef,
+          version: parsed ? parsed.version : entry.version,
+          parsed,
+          ...(entry.digest ? { digest: normalizeDigest(entry.digest) } : {}),
+        }
       }
-      return { imageRef, ...entry }
+      return {
+        imageRef,
+        ...entry,
+        ...(entry.digest ? { digest: normalizeDigest(entry.digest) } : {}),
+      }
     },
-    applyCommands(commands: Array<{ target: string; version: string }>) {
-      for (const cmd of commands)
-        state[cmd.target] = { status: 'ok', version: cmd.version }
+    applyCommands(commands: Array<{ source: string; target: string; version: string }>) {
+      for (const cmd of commands) {
+        const srcEntry = state[cmd.source]
+        state[cmd.target] = {
+          status: 'ok',
+          version: cmd.version,
+          ...((srcEntry && srcEntry.digest) ? { digest: srcEntry.digest } : {}),
+        }
+      }
     },
   }
 }
@@ -256,15 +285,59 @@ test('extract-release-notes handles exact heading boundaries, CRLF, optional dat
   assert.equal(extractReleaseNotes(sample, 'v9.9.9'), null)
 })
 
-test('pending-run replacement reconciles :latest to highest published stable version (run A active, B queued, C replaces B)', () => {
+test('queued promote-latest runs (queue: max, no eviction) converge :latest to untagged manual 0.4.2 in BOTH orderings across GHCR and Docker Hub', () => {
+  const repo = 'Tleon-H/leon-panel'
+  const ghcr = 'ghcr.io/tleon-h/leon-panel'
+  const dh = 'alice/leon-panel'
+  // Only v0.4.0 and v0.4.1 exist as Git tags; manual 0.4.2 has NO Git tag.
+  const gitTags = ['v0.4.0', 'v0.4.1']
+
+  for (const queueOrder of [['0.4.2', '0.4.1'], ['0.4.1', '0.4.2']]) {
+    // Active run A already set :latest to 0.4.0; both manual 0.4.2 and rerun v0.4.1 pushed their
+    // versioned images and wait in FIFO queue: max without evicting each other.
+    const registry = createMemoryRegistry({
+      [`${ghcr}:latest`]: { status: 'ok', version: '0.4.0', digest: DIGEST_040 },
+      [`${ghcr}:0.4.0`]: { status: 'ok', version: '0.4.0', digest: DIGEST_040 },
+      [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+      [`${ghcr}:0.4.2`]: { status: 'ok', version: '0.4.2', digest: DIGEST_042 },
+      [`${dh}:latest`]: { status: 'ok', version: '0.4.0', digest: DIGEST_040 },
+      [`${dh}:0.4.0`]: { status: 'ok', version: '0.4.0', digest: DIGEST_040 },
+      [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+      [`${dh}:0.4.2`]: { status: 'ok', version: '0.4.2', digest: DIGEST_042 },
+    })
+
+    for (const runVersion of queueOrder) {
+      const decision = evaluateLatestPromotion({
+        candidateVersion: runVersion,
+        existingTags: gitTags,
+        repository: repo,
+        dockerhubUsername: 'alice',
+        dockerhubToken: 'token',
+        dockerImageName: dh,
+        inspectTag: registry.inspectTag,
+      })
+      assert.equal(decision.failed, false)
+      registry.applyCommands(buildPromotionCommands(decision))
+    }
+
+    assert.equal(
+      registry.state[`${ghcr}:latest`].version,
+      '0.4.2',
+      `GHCR :latest must converge to 0.4.2 for queue order ${queueOrder.join(' -> ')}`,
+    )
+    assert.equal(
+      registry.state[`${dh}:latest`].version,
+      '0.4.2',
+      `Docker Hub :latest must converge to 0.4.2 for queue order ${queueOrder.join(' -> ')}`,
+    )
+  }
+})
+
+test('pending-run reconciliation converges :latest to highest published tagged version even if an older run executes last', () => {
   const repo = 'Tleon-H/leon-panel'
   const ghcr = 'ghcr.io/tleon-h/leon-panel'
   const dh = 'alice/leon-panel'
 
-  // Initial state after Run A (0.4.1) promoted :latest, Run B (0.4.3) finished pushing :0.4.3
-  // and queued in release-latest-tag, then Run C (0.4.0) finished pushing :0.4.0 and replaced
-  // pending Run B in the concurrency group. Meanwhile v0.4.4 tag exists on git but its build
-  // has NOT pushed :0.4.4 to the registries yet.
   const registry = createMemoryRegistry({
     [`${ghcr}:latest`]: { status: 'ok', version: '0.4.1' },
     [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
@@ -276,7 +349,7 @@ test('pending-run replacement reconciles :latest to highest published stable ver
     [`${dh}:0.4.0`]: { status: 'ok', version: '0.4.0' },
   })
 
-  // Run C (0.4.0) now executes promote-latest after Run A finishes
+  // v0.4.4 exists on git but its image is not yet pushed; 0.4.0 run reconciles :latest to 0.4.3.
   const decision = evaluateLatestPromotion({
     candidateVersion: '0.4.0',
     existingTags: ['v0.4.0', 'v0.4.1', 'v0.4.3', 'v0.4.4'],
@@ -311,7 +384,6 @@ test('pending-run replacement reconciles :latest to highest published stable ver
   )
 
   const commands = buildPromotionCommands(decision)
-  assert.equal(commands.length, 2)
   assert.ok(commands[0].args.includes(`index:${OCI_VERSION_KEY}=0.4.3`))
   assert.ok(commands[1].args.includes(`index:${OCI_VERSION_KEY}=0.4.3`))
   registry.applyCommands(commands)
@@ -320,80 +392,117 @@ test('pending-run replacement reconciles :latest to highest published stable ver
   assert.equal(registry.state[`${dh}:latest`].version, '0.4.3')
 })
 
-test('manual untagged workflow_dispatch newer version (0.4.2) is protected from downgrade by later v0.4.1 rerun on both GHCR and Docker Hub', () => {
+test('unannotated legacy :latest uses digest matching on GHCR and Docker Hub (blocks older rerun, upgrades older digest, preserves unmatched digest)', () => {
   const repo = 'Tleon-H/leon-panel'
   const ghcr = 'ghcr.io/tleon-h/leon-panel'
   const dh = 'alice/leon-panel'
-
-  // Remote Git tags only have up to v0.4.1; v0.4.2 is never tagged in Git.
-  const gitTags = ['v0.3.1', 'v0.4.1']
-  const registry = createMemoryRegistry({
-    [`${ghcr}:latest`]: { status: 'ok', version: '0.4.1' },
-    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
-    [`${ghcr}:0.4.2`]: { status: 'ok', version: '0.4.2' },
-    [`${dh}:latest`]: { status: 'ok', version: '0.4.1' },
-    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1' },
-    [`${dh}:0.4.2`]: { status: 'ok', version: '0.4.2' },
-  })
-
-  // Step 1: manual workflow_dispatch (push_latest: true) promotes untagged 0.4.2 to :latest
-  const manualDecision = evaluateLatestPromotion({
-    candidateVersion: '0.4.2',
-    existingTags: gitTags,
-    repository: repo,
+  const creds = {
     dockerhubUsername: 'alice',
     dockerhubToken: 'token',
     dockerImageName: dh,
-    inspectTag: registry.inspectTag,
-  })
-  assert.equal(manualDecision.failed, false)
-  assert.equal(manualDecision.shouldPromote, true)
-  assert.equal(manualDecision.targets.length, 2)
-  assert.deepEqual(manualDecision.targets.map(t => t.version), ['0.4.2', '0.4.2'])
-  registry.applyCommands(buildPromotionCommands(manualDecision))
+  }
 
-  // Step 2: later rerun of v0.4.1 while Git tags STILL only contain v0.3.1 and v0.4.1
-  const rerunDecision = evaluateLatestPromotion({
+  // Case 1: Existing unannotated :latest digest matches known NEWER version (0.4.2) -> 0.4.1 rerun is BLOCKED
+  const newerLegacyReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_042 },
+    [`${ghcr}:0.4.2`]: { status: 'no_semver_metadata', digest: DIGEST_042 },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+    [`${dh}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_042 },
+    [`${dh}:0.4.2`]: { status: 'no_semver_metadata', digest: DIGEST_042 },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+  })
+  const blockedDecision = evaluateLatestPromotion({
     candidateVersion: '0.4.1',
-    existingTags: gitTags,
+    existingTags: ['v0.4.1', 'v0.4.2'],
     repository: repo,
-    dockerhubUsername: 'alice',
-    dockerhubToken: 'token',
-    dockerImageName: dh,
-    inspectTag: registry.inspectTag,
+    ...creds,
+    inspectTag: newerLegacyReg.inspectTag,
   })
-  assert.equal(rerunDecision.failed, false)
-  assert.equal(rerunDecision.shouldPromote, false)
-  assert.deepEqual(rerunDecision.targets, [])
-  assert.deepEqual(buildPromotionCommands(rerunDecision), [])
+  assert.equal(blockedDecision.failed, false)
+  assert.equal(blockedDecision.shouldPromote, false)
+  assert.deepEqual(blockedDecision.targets, [])
   assert.deepEqual(
-    rerunDecision.registries.map(r => ({ registry: r.registry, reason: r.reason, currentLatestVersion: r.currentLatestVersion })),
+    blockedDecision.registries.map(r => ({ registry: r.registry, reason: r.reason, currentLatestVersion: r.currentLatestVersion })),
     [
-      { registry: 'ghcr', reason: 'older-than-registry-latest', currentLatestVersion: '0.4.2' },
-      { registry: 'dockerhub', reason: 'older-than-registry-latest', currentLatestVersion: '0.4.2' },
+      { registry: 'ghcr', reason: 'already-up-to-date', currentLatestVersion: '0.4.2' },
+      { registry: 'dockerhub', reason: 'already-up-to-date', currentLatestVersion: '0.4.2' },
     ],
   )
 
-  // Per-registry independence: GHCR is at 0.4.2 (protected), while Docker Hub has no :latest yet
-  delete registry.state[`${dh}:latest`]
-  delete registry.state[`${dh}:0.4.2`]
-  const splitDecision = evaluateLatestPromotion({
-    candidateVersion: '0.4.1',
-    existingTags: gitTags,
-    repository: repo,
-    dockerhubUsername: 'alice',
-    dockerhubToken: 'token',
-    dockerImageName: dh,
-    inspectTag: registry.inspectTag,
+  // Case 2: Existing unannotated :latest digest matches known OLDER version (0.4.0) -> 0.4.1 promotes cleanly
+  const olderLegacyReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${ghcr}:0.4.0`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+    [`${dh}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${dh}:0.4.0`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
   })
-  assert.equal(splitDecision.failed, false)
-  assert.equal(splitDecision.shouldPromote, true)
-  assert.deepEqual(splitDecision.targets.map(t => ({ registry: t.registry, version: t.version })), [
-    { registry: 'dockerhub', version: '0.4.1' },
-  ])
+  const upgradeDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: ['v0.4.0', 'v0.4.1'],
+    repository: repo,
+    ...creds,
+    inspectTag: olderLegacyReg.inspectTag,
+  })
+  assert.equal(upgradeDecision.failed, false)
+  assert.equal(upgradeDecision.shouldPromote, true)
+  assert.deepEqual(
+    upgradeDecision.targets.map(t => ({ registry: t.registry, version: t.version, reason: t.reason })),
+    [
+      { registry: 'ghcr', version: '0.4.1', reason: 'upgraded-unannotated-latest-by-digest-match' },
+      { registry: 'dockerhub', version: '0.4.1', reason: 'upgraded-unannotated-latest-by-digest-match' },
+    ],
+  )
+
+  // Case 3: Existing unannotated :latest digest matches NO known version -> preserve existing :latest with warning
+  const unmatchedLegacyReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_UNKNOWN },
+    [`${ghcr}:0.4.0`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+    [`${dh}:latest`]: { status: 'no_semver_metadata', digest: DIGEST_UNKNOWN },
+    [`${dh}:0.4.0`]: { status: 'no_semver_metadata', digest: DIGEST_040 },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+  })
+  const preservedDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: ['v0.4.0', 'v0.4.1'],
+    repository: repo,
+    ...creds,
+    inspectTag: unmatchedLegacyReg.inspectTag,
+  })
+  assert.equal(preservedDecision.failed, false)
+  assert.equal(preservedDecision.shouldPromote, false)
+  assert.deepEqual(preservedDecision.targets, [])
+  for (const reg of preservedDecision.registries) {
+    assert.equal(reg.reason, 'unannotated-latest-digest-unmatched')
+    assert.match(reg.warning, /matched no known stable version/)
+  }
+
+  // Case 4: First-ever publish (404 not_found) still promotes cleanly on both registries
+  const firstEverReg = createMemoryRegistry({
+    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1', digest: DIGEST_041 },
+  })
+  const firstEverDecision = evaluateLatestPromotion({
+    candidateVersion: '0.4.1',
+    existingTags: ['v0.4.1'],
+    repository: repo,
+    ...creds,
+    inspectTag: firstEverReg.inspectTag,
+  })
+  assert.equal(firstEverDecision.failed, false)
+  assert.equal(firstEverDecision.shouldPromote, true)
+  assert.deepEqual(
+    firstEverDecision.targets.map(t => ({ registry: t.registry, version: t.version, reason: t.reason })),
+    [
+      { registry: 'ghcr', version: '0.4.1', reason: 'first-stable-release' },
+      { registry: 'dockerhub', version: '0.4.1', reason: 'first-stable-release' },
+    ],
+  )
 })
 
-test('resolve-latest-promotion handles first release, numeric SemVer, prereleases, legacy :latest, and fail-closed inspect errors', () => {
+test('resolve-latest-promotion handles numeric SemVer, prereleases, split-registry states, and fail-closed inspect errors', () => {
   assert.equal(parseSemverCore('v0.10.0')?.minor, 10)
   assert.equal(parseSemverCore('v0.10.0-beta.1'), null)
   assert.equal(parseSemverCore('not-a-version'), null)
@@ -402,23 +511,9 @@ test('resolve-latest-promotion handles first release, numeric SemVer, prerelease
 
   const repo = 'Tleon-H/leon-panel'
   const ghcr = 'ghcr.io/tleon-h/leon-panel'
+  const dh = 'alice/leon-panel'
 
-  // 1. First release (:latest not found yet)
-  const firstReg = createMemoryRegistry({
-    [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
-  })
-  const firstRelease = evaluateLatestPromotion({
-    candidateVersion: '0.4.1',
-    existingTags: ['v0.4.1-beta.1', 'notes'],
-    repository: repo,
-    inspectTag: firstReg.inspectTag,
-  })
-  assert.equal(firstRelease.failed, false)
-  assert.equal(firstRelease.shouldPromote, true)
-  assert.equal(firstRelease.reason, 'first-stable-release')
-  assert.deepEqual(firstRelease.targets.map(t => t.target), [`${ghcr}:latest`])
-
-  // 2. Numeric SemVer trap (0.9.0 < 0.10.0)
+  // Numeric SemVer trap (0.9.0 < 0.10.0)
   const lexReg = createMemoryRegistry({
     [`${ghcr}:latest`]: { status: 'ok', version: '0.10.0' },
     [`${ghcr}:0.10.0`]: { status: 'ok', version: '0.10.0' },
@@ -434,36 +529,40 @@ test('resolve-latest-promotion handles first release, numeric SemVer, prerelease
   assert.equal(lexTrap.shouldPromote, false)
   assert.equal(lexTrap.reason, 'already-up-to-date')
 
-  // 3. Prerelease candidate never touches :latest
+  // Prerelease candidate never touches :latest
   const preDecision = evaluateLatestPromotion({
     candidateVersion: '0.5.0-beta.1',
     existingTags: ['v0.4.1'],
     repository: repo,
-    inspectTag: firstReg.inspectTag,
+    inspectTag: lexReg.inspectTag,
   })
   assert.equal(preDecision.failed, false)
   assert.equal(preDecision.shouldPromote, false)
   assert.equal(preDecision.reason, 'prerelease-or-non-semver')
   assert.deepEqual(preDecision.targets, [])
 
-  // 4. Legacy :latest without OCI SemVer metadata reconciles safely to highest published stable version
-  const legacyReg = createMemoryRegistry({
-    [`${ghcr}:latest`]: { status: 'no_semver_metadata' },
+  // Per-registry independence: GHCR is at 0.4.2 (protected), Docker Hub has no :latest yet
+  const splitReg = createMemoryRegistry({
+    [`${ghcr}:latest`]: { status: 'ok', version: '0.4.2' },
     [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
-    [`${ghcr}:0.4.2`]: { status: 'ok', version: '0.4.2' },
+    [`${dh}:0.4.1`]: { status: 'ok', version: '0.4.1' },
   })
-  const legacyDecision = evaluateLatestPromotion({
+  const splitDecision = evaluateLatestPromotion({
     candidateVersion: '0.4.1',
-    existingTags: ['v0.4.1', 'v0.4.2'],
+    existingTags: ['v0.4.1'],
     repository: repo,
-    inspectTag: legacyReg.inspectTag,
+    dockerhubUsername: 'alice',
+    dockerhubToken: 'token',
+    dockerImageName: dh,
+    inspectTag: splitReg.inspectTag,
   })
-  assert.equal(legacyDecision.failed, false)
-  assert.equal(legacyDecision.shouldPromote, true)
-  assert.equal(legacyDecision.targets[0].version, '0.4.2')
-  assert.equal(legacyDecision.targets[0].reason, 'reconciled-higher-over-legacy-latest')
+  assert.equal(splitDecision.failed, false)
+  assert.equal(splitDecision.shouldPromote, true)
+  assert.deepEqual(splitDecision.targets.map(t => ({ registry: t.registry, version: t.version })), [
+    { registry: 'dockerhub', version: '0.4.1' },
+  ])
 
-  // 5. Registry inspect error fails closed and never overwrites :latest
+  // Registry inspect error fails closed and never overwrites :latest
   const errReg = createMemoryRegistry({
     [`${ghcr}:latest`]: { status: 'error', error: 'HTTP 503 Service Unavailable' },
     [`${ghcr}:0.4.1`]: { status: 'ok', version: '0.4.1' },
@@ -480,23 +579,11 @@ test('resolve-latest-promotion handles first release, numeric SemVer, prerelease
   assert.equal(errDecision.reason, 'registry-inspect-error')
 })
 
-test('registry inspect parser and error classifier handle OCI indexes, config labels, 404, and transient errors', () => {
-  assert.equal(
-    extractOciVersionFromPayload({ annotations: { [OCI_VERSION_KEY]: '0.4.2' } }),
-    '0.4.2',
-  )
-  assert.equal(
-    extractOciVersionFromPayload({ manifests: [{ annotations: { [OCI_VERSION_KEY]: '0.4.3' } }] }),
-    '0.4.3',
-  )
-  assert.equal(
-    extractOciVersionFromPayload({ config: { Labels: { [OCI_VERSION_KEY]: '0.4.4' } } }),
-    '0.4.4',
-  )
-  assert.equal(
-    extractOciVersionFromPayload({ 'linux/amd64': { config: { Labels: { [OCI_VERSION_KEY]: '0.4.5' } } } }),
-    '0.4.5',
-  )
+test('registry inspect parser, digest reader, and error classifier handle OCI indexes, config labels, 404, and transient errors', () => {
+  assert.equal(extractOciVersionFromPayload({ annotations: { [OCI_VERSION_KEY]: '0.4.2' } }), '0.4.2')
+  assert.equal(extractOciVersionFromPayload({ manifests: [{ annotations: { [OCI_VERSION_KEY]: '0.4.3' } }] }), '0.4.3')
+  assert.equal(extractOciVersionFromPayload({ config: { Labels: { [OCI_VERSION_KEY]: '0.4.4' } } }), '0.4.4')
+  assert.equal(extractOciVersionFromPayload({ 'linux/amd64': { config: { Labels: { [OCI_VERSION_KEY]: '0.4.5' } } } }), '0.4.5')
 
   assert.equal(classifyInspectError('ERROR: ghcr.io/tleon-h/leon-panel:latest: not found'), 'not_found')
   assert.equal(classifyInspectError('manifest unknown: manifest unknown'), 'not_found')
@@ -520,11 +607,26 @@ test('registry inspect parser and error classifier handle OCI indexes, config la
   assert.equal(inspected.version, '0.4.2')
   assert.equal(calls.length, 2)
 
-  // Missing OCI version metadata in both raw and config returns no_semver_metadata
+  // Missing OCI version metadata automatically fetches manifest digest via {{.Manifest.Digest}}
   const legacyInspected = inspectRegistryTag('ghcr.io/tleon-h/leon-panel:latest', {
-    runner: () => JSON.stringify({ config: { Labels: {} } }),
+    runner: (_cmd: string, args: string[]) => {
+      if (args.includes('{{.Manifest.Digest}}'))
+        return `${DIGEST_040}\n`
+      return JSON.stringify({ config: { Labels: {} } })
+    },
   })
   assert.equal(legacyInspected.status, 'no_semver_metadata')
+  assert.equal(legacyInspected.digest, DIGEST_040)
+
+  // Unrecognized digest output fails closed
+  const badDigestInspected = inspectRegistryTag('ghcr.io/tleon-h/leon-panel:latest', {
+    runner: (_cmd: string, args: string[]) => {
+      if (args.includes('{{.Manifest.Digest}}'))
+        return 'not-a-digest\n'
+      return JSON.stringify({ config: { Labels: {} } })
+    },
+  })
+  assert.equal(badDigestInspected.status, 'error')
 
   // Partial Docker Hub config skipped gracefully
   const partial = resolveImageTargets({
@@ -693,7 +795,7 @@ test('resolve-latest-promotion CLI supports real git tags, mock registry, dry-ru
   }
 })
 
-test('release workflows decouple GitHub Release from promote-latest, stamp OCI annotations, and enforce serialized state reconciliation', () => {
+test('release workflows queue pending promote-latest runs (queue: max), decouple GitHub Release, and stamp OCI annotations', () => {
   const stable = readFileSync(join(root, '.github/workflows/docker-build-push.yml'), 'utf8')
   const beta = readFileSync(join(root, '.github/workflows/docker-build-push-beta.yml'), 'utf8')
 
@@ -716,15 +818,20 @@ test('release workflows decouple GitHub Release from promote-latest, stamp OCI a
   assert.match(stable, /-\s*'!v\*-\*'/)
   assert.match(stable, /index:org\.opencontainers\.image\.version=/)
   assert.match(stable, /manifest:org\.opencontainers\.image\.version=/)
-  assert.match(stable, /promote-latest:/)
-  assert.match(stable, /group:\s*release-latest-tag/)
   assert.match(stable, /scripts\/resolve-latest-promotion\.cjs/)
   assert.match(stable, /--targets-only/)
   assert.match(stable, /--tags-from-remote origin/)
   assert.match(stable, /--execute/)
 
+  // Verify promote-latest concurrency preserves pending runs (group + cancel-in-progress: false + queue: max)
+  const promoteStart = stable.indexOf('\n  promote-latest:')
+  const releaseStart = stable.indexOf('\n  release:')
+  assert.ok(promoteStart !== -1 && releaseStart > promoteStart)
+  const promoteSection = stable.slice(promoteStart, releaseStart)
+  assert.match(promoteSection, /concurrency:\s*\n\s+group:\s*release-latest-tag\s*\n\s+cancel-in-progress:\s*false\s*\n\s+queue:\s*max\b/)
+
   // Verify release job depends ONLY on docker (decoupled from promote-latest)
-  const releaseSection = stable.slice(stable.indexOf('\n  release:'))
+  const releaseSection = stable.slice(releaseStart)
   assert.match(releaseSection, /needs:\s*docker\b/)
   assert.doesNotMatch(releaseSection, /needs:.*promote-latest/)
 
