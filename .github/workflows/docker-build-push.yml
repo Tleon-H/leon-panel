@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       push_latest:
-        description: 'Also tag and push :latest (manual runs only)'
+        description: 'Promote :latest if version is >= highest stable SemVer tag (manual runs only)'
         type: boolean
         default: false
   push:
@@ -15,14 +15,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   docker:
-    name: Build & Push Docker Image
+    name: Build & Push Versioned Docker Image
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-docker-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -41,20 +40,12 @@ jobs:
 
       - name: Validate version and release tag
         id: version
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
         run: |
           node scripts/check-version.cjs
           IMAGE_TAG="$(node scripts/check-version.cjs --image-tag)"
           echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT_NAME" = "push" ] || [ "$INPUT_PUSH_LATEST" = "true" ]; then
-            echo "push_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "push_latest=false" >> "$GITHUB_OUTPUT"
-          fi
 
-      - name: Resolve image targets
+      - name: Resolve versioned image targets
         id: targets
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -62,32 +53,11 @@ jobs:
           DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
-          PUSH_LATEST: ${{ steps.version.outputs.push_latest }}
         run: |
-          GHCR_IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          TAGS=("${GHCR_IMAGE}:${IMAGE_TAG}")
-          if [ "$PUSH_LATEST" = "true" ]; then
-            TAGS+=("${GHCR_IMAGE}:latest")
-          fi
-
-          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ] && [ -n "$DOCKER_IMAGE_NAME" ]; then
-            echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
-            TAGS+=("${DOCKER_IMAGE_NAME}:${IMAGE_TAG}")
-            if [ "$PUSH_LATEST" = "true" ]; then
-              TAGS+=("${DOCKER_IMAGE_NAME}:latest")
-            fi
-            echo "Docker Hub publishing enabled for ${DOCKER_IMAGE_NAME}."
-          else
-            echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Docker Hub credentials/variable (DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, DOCKER_IMAGE_NAME) are not fully configured; skipping Docker Hub and publishing to GHCR only."
-          fi
-
-          echo "ghcr_image=${GHCR_IMAGE}" >> "$GITHUB_OUTPUT"
-          {
-            echo "tags<<EOF"
-            printf '%s\n' "${TAGS[@]}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          node scripts/resolve-latest-promotion.cjs \
+            --targets-only \
+            --version "$IMAGE_TAG" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -109,7 +79,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push versioned image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -125,11 +95,81 @@ jobs:
           cache-from: type=gha,scope=release
           cache-to: type=gha,mode=max,scope=release
 
+  promote-latest:
+    name: Promote :latest Tag (SemVer Guard)
+    needs: docker
+    if: github.event_name == 'push' || inputs.push_latest == true
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-latest-tag
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Evaluate SemVer non-downgrade guard
+        id: guard
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
+        run: |
+          node scripts/resolve-latest-promotion.cjs \
+            --version "$IMAGE_TAG" \
+            --tags-from-remote origin \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.guard.outputs.should_promote == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: steps.guard.outputs.should_promote == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.guard.outputs.should_promote == 'true' && steps.guard.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Promote versioned multi-arch manifest to :latest
+        if: steps.guard.outputs.should_promote == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKER_IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
+        run: |
+          node scripts/resolve-latest-promotion.cjs \
+            --version "$IMAGE_TAG" \
+            --tags-from-remote origin \
+            --execute
+
   release:
     name: Publish GitHub Release
-    needs: docker
+    needs: [docker, promote-latest]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-gh-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:

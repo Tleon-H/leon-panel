@@ -57,7 +57,8 @@ function getOptionValue(argv, flag) {
   return value
 }
 
-function resolveRelease(argv = process.argv.slice(2), env = process.env, rootDir = path.resolve(__dirname, '..')) {
+function resolveRelease(argv = process.argv.slice(2), env = process.env, defaultRootDir = path.resolve(__dirname, '..')) {
+  const rootDir = getOptionValue(argv, '--root') || defaultRootDir
   const { code, version } = validateVersion(rootDir)
   const prerelease = argv.includes('--prerelease')
   const explicitTag = getOptionValue(argv, '--tag')

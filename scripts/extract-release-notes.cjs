@@ -47,7 +47,8 @@ function getOptionValue(argv, flag) {
   return value
 }
 
-function runCli(argv = process.argv.slice(2), env = process.env, rootDir = path.resolve(__dirname, '..')) {
+function runCli(argv = process.argv.slice(2), env = process.env, defaultRootDir = path.resolve(__dirname, '..')) {
+  const rootDir = getOptionValue(argv, '--root') || defaultRootDir
   const filePath = getOptionValue(argv, '--file') || path.join(rootDir, 'UPDATELOG.md')
   const outputPath = getOptionValue(argv, '--output')
   const strict = argv.includes('--strict')

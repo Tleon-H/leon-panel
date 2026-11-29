@@ -58,12 +58,14 @@ python3 scripts/build-brand-assets.py --logo b
 
 ## 快速部署（Docker）
 
-默认使用内置 SQLite 数据库，无需额外部署数据库服务。可直接拉取 GitHub Container Registry（GHCR）多架构预构建镜像（支持 `linux/amd64`、`linux/arm64`）：
+默认使用内置 SQLite 数据库，无需额外部署数据库服务。正式发布后可直接拉取 GitHub Container Registry（GHCR）多架构预构建镜像（支持 `linux/amd64`、`linux/arm64`）：
 
 ```sh
 docker pull ghcr.io/tleon-h/leon-panel:latest
 # 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.4.1
 ```
+
+> 提示：GHCR 首次推送创建的新容器包默认可见性为 **Private**。当前尚未发布公开 GHCR 包；首次发布 `v0.4.1` 后，需由仓库维护者在 GitHub Packages 设置中将 `leon-panel` 包切换为 **Public** 并验证匿名拉取（详见 [doc/LEON-PANEL.md](./doc/LEON-PANEL.md#首次发布验收清单ghcr-公开可见性与匿名拉取)）。在首次镜像公开前，可直接使用下方本地构建方式部署。
 
 或在仓库根目录本地构建并启动：
 
@@ -113,8 +115,9 @@ go build -o leon-panel main.go
 ### 版本约定与自动发布
 
 - `package.json` 与 `service/assets/version` 必须保持一致（SemVer 格式 `X.Y.Z`），由 `pnpm run version:check` 和 CI 校验。
-- 正式版本 Git 标签使用 `v<version>`（例如 `v0.4.1`），推送后由 `.github/workflows/docker-build-push.yml` 自动校验版本、构建并推送多架构镜像至 `ghcr.io/tleon-h/leon-panel:<version>` 与 `:latest`（若配置了 Docker Hub 凭据与变量，也会同步推送），并基于 `UPDATELOG.md` 自动创建 GitHub Release。
+- 正式版本 Git 标签使用 `v<version>`（例如 `v0.4.1`），推送后由 `.github/workflows/docker-build-push.yml` 自动校验版本、构建并推送多架构版本镜像至 `ghcr.io/tleon-h/leon-panel:<version>`（若配置了 Docker Hub 凭据与变量，也会同步推送），再通过串行化的 SemVer 防降级任务仅在当前版本大于等于最高稳定版本时将 `:latest` 提升至该版本，最后基于 `UPDATELOG.md` 自动创建 GitHub Release。
 - 预发布标签使用 `v<version>-<prerelease>`（例如 `v0.4.1-beta.1`），由 `.github/workflows/docker-build-push-beta.yml` 推送预发布镜像并创建 GitHub Prerelease，不会覆盖 `:latest`。
+- 首次正式发布后需将 GHCR 包可见性由 Private 改为 Public 并执行匿名拉取验收，详见 [doc/LEON-PANEL.md](./doc/LEON-PANEL.md#首次发布验收清单ghcr-公开可见性与匿名拉取)。
 
 ## 功能截图参考
 
