@@ -46,8 +46,8 @@ func TestRealRedisHandshakeAndSessionGuardIntegration(t *testing.T) {
 		_ = rdb.Close()
 	})
 
-	if opts := rdb.Options(); opts.Protocol != 0 {
-		t.Fatalf("expected default go-redis protocol negotiation (Protocol=0), got %d", opts.Protocol)
+	if opts := rdb.Options(); opts.Protocol != 3 {
+		t.Fatalf("expected default go-redis v9 RESP3 protocol (Protocol=3), got %d", opts.Protocol)
 	}
 
 	ctx := context.Background()

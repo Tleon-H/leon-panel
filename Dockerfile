@@ -1,5 +1,5 @@
 # build frontend
-FROM node:22-alpine AS web_image
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web_image
 
 # 华为源
 # RUN npm config set registry https://repo.huaweicloud.com/repository/npm/
