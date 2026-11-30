@@ -91,6 +91,46 @@ jobs:
           go test -v -race -count=1 ./api/api_v1/panel -run TestLastActiveAdminProtectionUnderMySQLConcurrency
           go test -v -race -count=1 ./api/api_v1/system -run "TestLoginRevalidatesCredentialsBeforeReplacingRevokedToken|TestLoginConditionalTokenInstallUnderMySQLConcurrency"
 
+  go-redis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: service/go.sum
+
+      - name: Start Redis 7 container with requirepass
+        run: |
+          docker run -d --name leon-ci-redis \
+            -p 127.0.0.1:6379:6379 \
+            redis:7-alpine \
+            redis-server --requirepass leon_ci_redis_pass
+          for i in $(seq 1 20); do
+            if docker exec leon-ci-redis redis-cli -a leon_ci_redis_pass ping 2>/dev/null | grep -q PONG; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs leon-ci-redis
+          exit 1
+
+      - name: Run real Redis handshake and sessionguard integration tests
+        working-directory: service
+        env:
+          LEON_TEST_REDIS_ADDR: 127.0.0.1:6379
+          LEON_TEST_REDIS_PASSWORD: leon_ci_redis_pass
+          LEON_TEST_REDIS_DB: "2"
+        run: |
+          go test -v -race -count=1 ./lib/sessionguard -run TestRealRedisHandshakeAndSessionGuardIntegration
+
+      - name: Stop Redis 7 container
+        if: always()
+        run: docker rm -f leon-ci-redis >/dev/null 2>&1 || true
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -99,5 +139,63 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose -f docker-compose.leon-test.yml config --quiet
-      - name: Build runtime image
+      - name: Build runtime image (amd64)
         run: docker build -t leon-panel:ci .
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build runtime image (arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          tags: leon-panel:ci-arm64
+      - name: Smoke test arm64 container (-config, SQLite startup, API & monitor)
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'docker logs leon-panel-arm64-smoke 2>&1 || true; docker rm -f leon-panel-arm64-smoke >/dev/null 2>&1 || true; rm -rf "$SMOKE_DIR"' EXIT
+          mkdir -p "$SMOKE_DIR/conf" "$SMOKE_DIR/database" "$SMOKE_DIR/uploads"
+
+          # 1) Verify -config creates non-empty config files in mounted /app/conf
+          docker run --rm --platform linux/arm64 \
+            -v "$SMOKE_DIR/conf:/app/conf" \
+            leon-panel:ci-arm64 ./leon-panel -config
+          test -s "$SMOKE_DIR/conf/conf.ini"
+          test -s "$SMOKE_DIR/conf/conf.example.ini"
+
+          # 2) Start the ARM64 container with mounted config + SQLite database dir
+          docker run -d --name leon-panel-arm64-smoke --platform linux/arm64 \
+            -p 13099:3002 \
+            -v "$SMOKE_DIR/conf:/app/conf" \
+            -v "$SMOKE_DIR/database:/app/database" \
+            -v "$SMOKE_DIR/uploads:/app/uploads" \
+            leon-panel:ci-arm64
+
+          # Wait for HTTP readiness via POST /api/about
+          READY=0
+          for i in $(seq 1 40); do
+            if curl -fsS -X POST http://127.0.0.1:13099/api/about >"$SMOKE_DIR/about.json" 2>/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          test "$READY" = "1"
+          cat "$SMOKE_DIR/about.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["code"]==0 and d["data"]["versionCode"]==1 and d["data"]["versionName"], d' "$SMOKE_DIR/about.json"
+
+          # 3) Verify SQLite initialization & default admin login
+          test -s "$SMOKE_DIR/database/database.db"
+          curl -fsS -X POST http://127.0.0.1:13099/api/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"admin@leon.local","password":"12345678"}' >"$SMOKE_DIR/login.json"
+          TOKEN="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["code"]==0 and d["data"]["token"], d; print(d["data"]["token"])' "$SMOKE_DIR/login.json")"
+
+          # 4) Verify monitor API works under ARM64 Alpine 3.24 (gopsutil/v4)
+          curl -fsS -X POST http://127.0.0.1:13099/api/system/monitor/getMemonyState \
+            -H "token: $TOKEN" >"$SMOKE_DIR/mem.json"
+          cat "$SMOKE_DIR/mem.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["code"]==0 and d["data"]["total"]>0 and 0<=d["data"]["usedPercent"]<=100, d' "$SMOKE_DIR/mem.json"

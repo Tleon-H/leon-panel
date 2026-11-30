@@ -9,7 +9,7 @@ import (
 	"leon-panel/assets"
 	"math/rand"
 	"os"
-	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -215,7 +215,7 @@ func AssetsTakeFileToPath(assetsPath, targetPath string) error {
 	if err != nil {
 		return err
 	}
-	targetPathPath := path.Dir(targetPath)
+	targetPathPath := filepath.Dir(targetPath)
 	exists, err := PathExists(targetPathPath)
 
 	if err != nil {

@@ -47,8 +47,19 @@ func TestAssetVersionMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Asset(assets/version) failed: %v", err)
 	}
-	if string(bytes.TrimSpace(raw)) != "1|0.4.1" {
-		t.Fatalf("embedded version = %q, want %q", string(raw), "1|0.4.1")
+	diskRaw, err := os.ReadFile("version")
+	if err != nil {
+		t.Fatalf("os.ReadFile(version) failed: %v", err)
+	}
+	if !bytes.Equal(raw, diskRaw) {
+		t.Fatalf("embedded version = %q, want disk version %q", string(raw), string(diskRaw))
+	}
+	code, displayVersion := parseVersionMetadata(t, raw)
+	if code != 1 {
+		t.Fatalf("embedded version code = %d, want 1", code)
+	}
+	if pkgVersion := readPackageVersion(t); displayVersion != pkgVersion {
+		t.Fatalf("embedded display version = %q, want package.json version %q", displayVersion, pkgVersion)
 	}
 }
 

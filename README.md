@@ -96,6 +96,12 @@ docker compose -f docker-compose.leon-test.yml up --build
 
 环境要求：Node.js 22.6+、pnpm 8.15.9、Go 1.27+（内置静态资源通过 Go 标准库 `embed` 自动打包，无需 `go-bindata`）。
 
+> 若从早期包含 `go-bindata` 的本地工作区更新代码，请先清理残留的生成文件再编译，避免符号重复冲突：
+>
+> ```sh
+> rm -f service/assets/bindata.go service/bindata.go
+> ```
+
 ```sh
 pnpm install
 pnpm run version:check

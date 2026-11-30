@@ -34,7 +34,12 @@ RUN go mod download
 
 COPY ./service .
 
-RUN CGO_ENABLED=1 go build -o leon-panel --ldflags="-X leon-panel/global.RUNCODE=release -X leon-panel/global.ISDOCKER=docker" main.go
+RUN for f in bindata.go assets/bindata.go; do \
+        if [ -f "$f" ] && head -n 5 "$f" | grep -q "go-bindata"; then \
+            rm -f "$f"; \
+        fi; \
+    done \
+    && CGO_ENABLED=1 go build -o leon-panel --ldflags="-X leon-panel/global.RUNCODE=release -X leon-panel/global.ISDOCKER=docker" main.go
 
 
 

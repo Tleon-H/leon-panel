@@ -1,10 +1,10 @@
 #!/bin/bash
 
 REPO=$(
-  cd $(dirname $0)
+  cd "$(dirname "${BASH_SOURCE[0]}")"
   pwd
 )
-COMMIT_SHA=$(git rev-parse --short HEAD)
+COMMIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || true)
 # VERSION=$(git describe --tags)
 VERSION="v$(cut -d '|' -f 2 "$REPO/service/assets/version" | tr '+' '-')"
 LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
@@ -28,6 +28,17 @@ buildFrontend() {
 #   npm install pnpm -g
   pnpm install --frozen-lockfile
   pnpm run build
+}
+
+cleanupLegacyBindata() {
+  local serviceDir="${1:-$REPO/service}"
+  local f
+  for f in "$serviceDir/bindata.go" "$serviceDir/assets/bindata.go"; do
+    if [ -f "$f" ] && head -n 5 "$f" | grep -q "go-bindata"; then
+      echo "Removing legacy generated file: $f"
+      rm -f "$f"
+    fi
+  done
 }
 
 # buildBinary() {
@@ -159,44 +170,47 @@ usage() {
   exit 1
 }
 
-while getopts "bfcrd" o; do
-  case "${o}" in
-  b)
-    FRONTEND="true"
-    BINARY="true"
-    ;;
-  f)
-    FRONTEND="true"
-    ;;
-  c)
-    BINARY="true"
-    ;;
-  r)
-    FRONTEND="true"
-    RELEASE="true"
-    ;;
-  d)
-    DEBUG="true"
-    ;;
-  *)
-    usage
-    ;;
-  esac
-done
-shift $((OPTIND - 1))
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  while getopts "bfcrd" o; do
+    case "${o}" in
+    b)
+      FRONTEND="true"
+      BINARY="true"
+      ;;
+    f)
+      FRONTEND="true"
+      ;;
+    c)
+      BINARY="true"
+      ;;
+    r)
+      FRONTEND="true"
+      RELEASE="true"
+      ;;
+    d)
+      DEBUG="true"
+      ;;
+    *)
+      usage
+      ;;
+    esac
+  done
+  shift $((OPTIND - 1))
 
-if [ "$DEBUG" = "true" ]; then
-  debugInfo
-fi
+  if [ "$DEBUG" = "true" ]; then
+    debugInfo
+  fi
 
-if [ "$FRONTEND" = "true" ]; then
-  buildFrontend
-fi
+  if [ "$FRONTEND" = "true" ]; then
+    buildFrontend
+  fi
 
-# if [ "$BINARY" = "true" ]; then
-#   buildBinary
-# fi
+  # if [ "$BINARY" = "true" ]; then
+  #   buildBinary
+  # fi
 
-if [ "$RELEASE" = "true" ]; then
-  release
+  if [ "$RELEASE" = "true" ]; then
+    cleanupLegacyBindata "$REPO/service"
+    release
+  fi
 fi
