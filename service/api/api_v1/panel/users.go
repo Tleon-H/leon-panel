@@ -227,6 +227,9 @@ func deleteUsersInProtectedTx(db *gorm.DB, uniqueIDs []uint) ([]string, error) {
 		if err := tx.Model(&models.User{}).Where("id IN ?", uniqueIDs).Update("token", "").Error; err != nil {
 			return err
 		}
+		if err := models.DeleteUserSessionsByUserIDs(tx, uniqueIDs...); err != nil {
+			return err
+		}
 		return tx.Delete(&models.User{}, uniqueIDs).Error
 	})
 	if err != nil {
@@ -323,6 +326,9 @@ func updateUserInProtectedTx(db *gorm.DB, param userUpdateReq) (updated models.U
 
 		if updErr := tx.Model(&models.User{}).Where("id = ?", existing.ID).Updates(updates).Error; updErr != nil {
 			return updErr
+		}
+		if delErr := models.DeleteUserSessionsByUserIDs(tx, existing.ID); delErr != nil {
+			return delErr
 		}
 		evictedToken = existing.Token
 

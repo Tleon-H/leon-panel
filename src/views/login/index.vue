@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NForm, NFormItem, NInput, NSelect, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NForm, NFormItem, NInput, NSelect, useMessage } from 'naive-ui'
 import { onMounted, ref } from 'vue'
 import { login } from '@/api'
 import { useAppStore, useAuthStore, usePanelState } from '@/store'
@@ -9,6 +9,7 @@ import { t } from '@/locales'
 import { languageOptions } from '@/utils/defaultData'
 import type { Language } from '@/store/modules/app/helper'
 import { type AccountSession, rememberAccount } from '@/utils/account/sessions'
+import { buildLoginPayload, shouldPersistAccountSession } from '@/utils/auth/sessionStorage'
 import { setTitle } from '@/utils/cmn'
 import { loadAccountSessions, saveAccountSessions } from '@/utils/account/storage'
 import brandLogoSvg from '@/assets/logo.svg'
@@ -25,18 +26,22 @@ const appVersion = import.meta.env.VITE_APP_VERSION || '0.4.1'
 const form = ref<Login.LoginReqest>({
   username: '',
   password: '',
+  remember: true,
 })
 
 const loginPost = async () => {
   loading.value = true
   try {
-    const res = await login<Login.LoginResponse>(form.value)
+    const payload = buildLoginPayload(form.value)
+    const res = await login<Login.LoginResponse>(payload)
     if (res.code === 0) {
-      const next = rememberAccount(savedAccounts.value, res.data)
-      saveAccountSessions(next)
-      savedAccounts.value = next
+      if (shouldPersistAccountSession(payload.remember)) {
+        const next = rememberAccount(savedAccounts.value, res.data)
+        saveAccountSessions(next)
+        savedAccounts.value = next
+      }
       panelState.removeState()
-      authStore.setToken(res.data.token)
+      authStore.setToken(res.data.token, payload.remember)
       authStore.setUserInfo(res.data)
 
       setTimeout(() => {
@@ -57,7 +62,7 @@ const loginPost = async () => {
 
 function resume(session: AccountSession) {
   panelState.removeState()
-  authStore.setToken(session.token)
+  authStore.setToken(session.token, true)
   authStore.setUserInfo({
     id: session.id,
     username: session.username,
@@ -137,6 +142,12 @@ onMounted(() => {
               </template>
             </NInput>
           </NFormItem>
+
+          <div class="login-options">
+            <NCheckbox v-model:checked="form.remember">
+              {{ $t('login.rememberLogin') }}
+            </NCheckbox>
+          </div>
 
           <NButton
             type="primary"
@@ -261,8 +272,15 @@ onMounted(() => {
   opacity: 0.58;
 }
 
+.login-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: -2px;
+}
+
 .login-submit {
-  margin-top: 6px;
+  margin-top: 2px;
   height: 42px;
   font-weight: 500;
 }

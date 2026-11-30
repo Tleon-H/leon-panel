@@ -381,3 +381,22 @@ func writeZip(t *testing.T, files map[string][]byte, extra func(*zip.Writer)) []
 	}
 	return buf.Bytes()
 }
+
+func TestRestoreCreatesUserSessionTableForLegacyUserDatabase(t *testing.T) {
+	base, db := restoreFixture(t)
+	if _, err := db.Exec(`create table user(id integer primary key, username text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into user(id, username) values (1, 'admin@leon.local')`); err != nil {
+		t.Fatal(err)
+	}
+	raw := buildPackage(t, base, db, "0.1.0")
+	mutateLive(t, base, db)
+	if err := Restore(context.Background(), restoreOpt(base, db, ""), bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	var tableName string
+	if err := db.QueryRow(`select name from sqlite_master where type = 'table' and name = 'user_session'`).Scan(&tableName); err != nil || tableName != "user_session" {
+		t.Fatalf("expected user_session table after restoring legacy backup, got %q err=%v", tableName, err)
+	}
+}

@@ -66,6 +66,7 @@ func setupPR1AEnv(t *testing.T) *pr1aTestEnv {
 	}
 	if err := db.AutoMigrate(
 		&models.User{},
+		&models.UserSession{},
 		&models.SystemSetting{},
 		&models.ItemIcon{},
 		&models.ItemIconGroup{},

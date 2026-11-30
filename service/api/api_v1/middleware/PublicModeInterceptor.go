@@ -17,25 +17,22 @@ func PublicModeInterceptor(c *gin.Context) {
 	cToken := c.GetHeader("token")
 
 	if cToken != "" && global.CUserToken != nil && global.UserToken != nil && global.Db != nil {
-		token, ok := global.CUserToken.Get(cToken)
-		if ok && token != "" {
-			mUser := models.User{}
-			userInfo, status, err := sessionguard.ResolveTokenUser(
-				global.UserToken,
-				global.CUserToken,
-				cToken,
-				token,
-				mUser.GetUserInfoByToken,
-			)
-			switch status {
-			case sessionguard.TokenResolveActive:
-				c.Set("userInfo", userInfo)
-				return
-			case sessionguard.TokenResolveTransientError:
-				apiReturn.ErrorDatabase(c, err.Error())
-				c.Abort()
-				return
-			}
+		mUser := models.User{}
+		userInfo, status, err := sessionguard.ResolveSession(
+			global.Db,
+			global.UserToken,
+			global.CUserToken,
+			cToken,
+			mUser.GetUserInfoByToken,
+		)
+		switch status {
+		case sessionguard.TokenResolveActive:
+			c.Set("userInfo", userInfo)
+			return
+		case sessionguard.TokenResolveTransientError:
+			apiReturn.ErrorDatabase(c, err.Error())
+			c.Abort()
+			return
 		}
 	}
 

@@ -621,6 +621,7 @@
   "login": {
     "loginButton": "登录",
     "passwordPlaceholder": "密码",
+    "rememberLogin": "记住登录",
     "usernamePlaceholder": "账号",
     "welcomeMessage": "欢迎回来！"
   },

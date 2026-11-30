@@ -23,19 +23,12 @@ func LoginInterceptor(c *gin.Context) {
 		return
 	}
 
-	token, ok := global.CUserToken.Get(cToken)
-	if !ok || token == "" {
-		apiReturn.ErrorByCode(c, 1001)
-		c.Abort()
-		return
-	}
-
 	mUser := models.User{}
-	userInfo, status, err := sessionguard.ResolveTokenUser(
+	userInfo, status, err := sessionguard.ResolveSession(
+		global.Db,
 		global.UserToken,
 		global.CUserToken,
 		cToken,
-		token,
 		mUser.GetUserInfoByToken,
 	)
 	switch status {

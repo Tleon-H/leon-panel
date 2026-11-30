@@ -617,6 +617,7 @@
   "login": {
     "loginButton": "Login",
     "passwordPlaceholder": "Password",
+    "rememberLogin": "Remember login",
     "usernamePlaceholder": "Username",
     "welcomeMessage": "Welcome back!"
   },

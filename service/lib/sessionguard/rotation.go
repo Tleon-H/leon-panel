@@ -20,6 +20,20 @@ const (
 	// while keeping DTO field filtering, bookmark ownership checks, and log redaction active.
 	ConfigDisableStartupSessionRotation = "disable_startup_session_rotation"
 
+	// SessionDefaultTTL is the lifetime of a non-remembered login session (kept in volatile cache only).
+	SessionDefaultTTL = 12 * time.Hour
+
+	// RememberSessionTTL is the persisted lifetime of a "Remember Login" session.
+	RememberSessionTTL = 30 * 24 * time.Hour
+
+	// SessionCacheMaxTTL bounds how long a persisted session stays in hot CUserToken cache
+	// before re-checking DB and opportunistically applying sliding expiration renewal.
+	SessionCacheMaxTTL = 24 * time.Hour
+
+	// RememberSessionRenewWindow triggers sliding expiry extension once remaining lifetime
+	// drops below this threshold (i.e. at least 24h has elapsed since login or last renewal).
+	RememberSessionRenewWindow = 29 * 24 * time.Hour
+
 	revokedTokenFenceTTL   = 10 * time.Minute
 	maxRevokedFenceSize    = 10000
 	revokedTombstoneStatus = -1
@@ -38,18 +52,22 @@ const (
 // TokenGuard encapsulates per-process backfill fencing state while coordinating cross-process
 // revocation via shared-cache tombstones and atomic SetIfAbsent (Redis HSETNX / go-cache Add).
 type TokenGuard struct {
-	mu            sync.Mutex
-	globalEpoch   uint64
-	tokenEpoch    map[string]uint64
-	revokedAt     map[string]time.Time
-	afterDBLookup func(bToken string)
+	mu              sync.Mutex
+	globalEpoch     uint64
+	tokenEpoch      map[string]uint64
+	revokedAt       map[string]time.Time
+	cTokenEpoch     map[string]uint64
+	cTokenRevokedAt map[string]time.Time
+	afterDBLookup   func(bToken string)
 }
 
 // NewTokenGuard constructs an isolated TokenGuard instance (useful for modeling independent processes in tests).
 func NewTokenGuard() *TokenGuard {
 	return &TokenGuard{
-		tokenEpoch: make(map[string]uint64),
-		revokedAt:  make(map[string]time.Time),
+		tokenEpoch:      make(map[string]uint64),
+		revokedAt:       make(map[string]time.Time),
+		cTokenEpoch:     make(map[string]uint64),
+		cTokenRevokedAt: make(map[string]time.Time),
 	}
 }
 
@@ -94,20 +112,54 @@ func SetAfterDBLookupHookForTest(hook func(bToken string)) func() {
 }
 
 func (g *TokenGuard) pruneLocked(now time.Time) {
-	if len(g.revokedAt) == 0 {
-		return
-	}
-	for tok, ts := range g.revokedAt {
-		if now.Sub(ts) > revokedTokenFenceTTL {
-			delete(g.revokedAt, tok)
-			delete(g.tokenEpoch, tok)
+	if len(g.revokedAt) > 0 {
+		for tok, ts := range g.revokedAt {
+			if now.Sub(ts) > revokedTokenFenceTTL {
+				delete(g.revokedAt, tok)
+				delete(g.tokenEpoch, tok)
+			}
+		}
+		if len(g.revokedAt) > maxRevokedFenceSize {
+			g.globalEpoch++
+			g.revokedAt = make(map[string]time.Time)
+			g.tokenEpoch = make(map[string]uint64)
 		}
 	}
-	if len(g.revokedAt) > maxRevokedFenceSize {
-		g.globalEpoch++
-		g.revokedAt = make(map[string]time.Time)
-		g.tokenEpoch = make(map[string]uint64)
+	if len(g.cTokenRevokedAt) > 0 {
+		for tok, ts := range g.cTokenRevokedAt {
+			if now.Sub(ts) > revokedTokenFenceTTL {
+				delete(g.cTokenRevokedAt, tok)
+				delete(g.cTokenEpoch, tok)
+			}
+		}
+		if len(g.cTokenRevokedAt) > maxRevokedFenceSize {
+			g.globalEpoch++
+			g.cTokenRevokedAt = make(map[string]time.Time)
+			g.cTokenEpoch = make(map[string]uint64)
+		}
 	}
+}
+
+func (g *TokenGuard) isCTokenRevokedLocked(cToken string, now time.Time) bool {
+	ts, ok := g.cTokenRevokedAt[cToken]
+	if !ok {
+		return false
+	}
+	if now.Sub(ts) > revokedTokenFenceTTL {
+		delete(g.cTokenRevokedAt, cToken)
+		delete(g.cTokenEpoch, cToken)
+		return false
+	}
+	return true
+}
+
+func (g *TokenGuard) markCTokenRevokedLocalLocked(cToken string, now time.Time) {
+	if cToken == "" {
+		return
+	}
+	g.pruneLocked(now)
+	g.cTokenEpoch[cToken]++
+	g.cTokenRevokedAt[cToken] = now
 }
 
 func (g *TokenGuard) isRevokedLocked(bToken string, now time.Time) bool {
@@ -206,6 +258,25 @@ func EvictUserToken(userTokenCache cache.Cacher[models.User], bToken string) {
 	defaultGuard.RevokeToken(userTokenCache, bToken)
 }
 
+// RevokeClientSession fences a single client cToken locally and deletes it from CUserToken cache.
+func (g *TokenGuard) RevokeClientSession(cUserTokenCache cache.Cacher[string], cToken string) {
+	if cToken == "" {
+		return
+	}
+	now := time.Now()
+	g.mu.Lock()
+	g.markCTokenRevokedLocalLocked(cToken, now)
+	if cUserTokenCache != nil {
+		cUserTokenCache.Delete(cToken)
+	}
+	g.mu.Unlock()
+}
+
+// RevokeClientSession fences and deletes cToken on the default process guard.
+func RevokeClientSession(cUserTokenCache cache.Cacher[string], cToken string) {
+	defaultGuard.RevokeClientSession(cUserTokenCache, cToken)
+}
+
 // EvictSessionMapping records revocation for bToken and deletes the cToken mapping.
 // Must ONLY be called when credential invalidity/revocation is confirmed — never on transient errors.
 func (g *TokenGuard) EvictSessionMapping(
@@ -226,8 +297,11 @@ func (g *TokenGuard) EvictSessionMapping(
 			}
 		}
 	}
-	if cUserTokenCache != nil && cToken != "" {
-		cUserTokenCache.Delete(cToken)
+	if cToken != "" {
+		g.markCTokenRevokedLocalLocked(cToken, now)
+		if cUserTokenCache != nil {
+			cUserTokenCache.Delete(cToken)
+		}
 	}
 	g.mu.Unlock()
 }
@@ -370,7 +444,7 @@ func (g *TokenGuard) ResolveTokenUser(
 		}
 		if inserted {
 			if cToken != "" {
-				cUserTokenCache.SetDefault(cToken, bToken)
+				cUserTokenCache.SetKeepExpiration(cToken, bToken)
 			}
 			g.mu.Unlock()
 			return info, TokenResolveActive, nil
@@ -386,7 +460,7 @@ func (g *TokenGuard) ResolveTokenUser(
 				return models.User{}, TokenResolveInvalid, nil
 			}
 			if cToken != "" {
-				cUserTokenCache.SetDefault(cToken, bToken)
+				cUserTokenCache.SetKeepExpiration(cToken, bToken)
 			}
 			g.mu.Unlock()
 			return existing, TokenResolveActive, nil
@@ -424,6 +498,128 @@ func ResolveTokenUser(
 	loadFromDB func(string) (models.User, error),
 ) (models.User, TokenResolveStatus, error) {
 	return defaultGuard.ResolveTokenUser(userTokenCache, cUserTokenCache, cToken, bToken, loadFromDB)
+}
+
+// ResolveSession resolves a client cToken into an active models.User, falling back to
+// persisted user_session records in db on a cold CUserToken cache miss (e.g. after container restart/upgrade).
+//   - Hot cache hits verify the mapped bToken through ResolveTokenUser.
+//   - Cold misses look up SHA-256(cToken) in user_session, enforce expiry, verify the user's current
+//     active bToken and user ID match, opportunistically slide-renew remembered sessions, and backfill
+//     in-process CUserToken cache under revocation fencing (never backfilling shared Redis CUserToken).
+//   - Transient DB errors always return TokenResolveTransientError without revoking or deleting the session.
+func (g *TokenGuard) ResolveSession(
+	db *gorm.DB,
+	userTokenCache cache.Cacher[models.User],
+	cUserTokenCache cache.Cacher[string],
+	cToken string,
+	loadFromDB func(string) (models.User, error),
+) (models.User, TokenResolveStatus, error) {
+	if cToken == "" || userTokenCache == nil || cUserTokenCache == nil || loadFromDB == nil {
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
+	// Fast path: hot CUserToken cache hit.
+	if bToken, ok := cUserTokenCache.Get(cToken); ok && bToken != "" {
+		if !cUserTokenCache.IsShared() {
+			g.mu.Lock()
+			cRevoked := g.isCTokenRevokedLocked(cToken, time.Now())
+			g.mu.Unlock()
+			if cRevoked {
+				cUserTokenCache.Delete(cToken)
+				return models.User{}, TokenResolveInvalid, nil
+			}
+		}
+		return g.ResolveTokenUser(userTokenCache, cUserTokenCache, cToken, bToken, loadFromDB)
+	}
+
+	// Cold-start / cache-miss path: consult persisted user_session table.
+	if db == nil {
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
+	now := time.Now()
+	g.mu.Lock()
+	if g.isCTokenRevokedLocked(cToken, now) {
+		g.mu.Unlock()
+		return models.User{}, TokenResolveInvalid, nil
+	}
+	startGlobal := g.globalEpoch
+	startCToken := g.cTokenEpoch[cToken]
+	g.mu.Unlock()
+
+	session, err := models.FindUserSessionByToken(db, cToken)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return models.User{}, TokenResolveInvalid, nil
+		}
+		return models.User{}, TokenResolveTransientError, err
+	}
+
+	now = time.Now()
+	if session.BToken == "" || session.UserID == 0 || !session.ExpiresAt.After(now) {
+		_ = models.DeleteUserSessionByToken(db, cToken)
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
+	// Verify the user's current active persistent bToken via ResolveTokenUser.
+	// Pass empty cToken so ResolveSession controls fenced CUserToken backfill with exact TTL.
+	userInfo, status, resolveErr := g.ResolveTokenUser(userTokenCache, cUserTokenCache, "", session.BToken, loadFromDB)
+	if status == TokenResolveTransientError {
+		return models.User{}, TokenResolveTransientError, resolveErr
+	}
+	if status != TokenResolveActive || userInfo.ID != session.UserID || userInfo.Token != session.BToken {
+		_ = models.DeleteUserSessionByToken(db, cToken)
+		cUserTokenCache.Delete(cToken)
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
+	// Sliding expiration renewal for actively used remembered sessions (at most once per 24h).
+	expiresAt := session.ExpiresAt
+	if session.RememberMe && expiresAt.Sub(now) < RememberSessionRenewWindow {
+		extended := now.Add(RememberSessionTTL)
+		if extErr := models.ExtendUserSessionExpiry(db, session.TokenHash, session.UserID, session.BToken, now, extended); extErr == nil {
+			expiresAt = extended
+		}
+	}
+
+	// Fenced backfill for in-process CUserToken cache only.
+	// Under shared Redis, avoid backfilling CUserToken on miss so a concurrent cross-process logout cannot be undone.
+	g.mu.Lock()
+	cRevokedNow := g.isCTokenRevokedLocked(cToken, time.Now())
+	bRevokedNow := g.isRevokedLocked(session.BToken, time.Now())
+	staleEpoch := g.globalEpoch != startGlobal || g.cTokenEpoch[cToken] != startCToken
+	if cRevokedNow || bRevokedNow {
+		cUserTokenCache.Delete(cToken)
+		g.mu.Unlock()
+		return models.User{}, TokenResolveInvalid, nil
+	}
+	if !cUserTokenCache.IsShared() && !staleEpoch {
+		remaining := time.Until(expiresAt)
+		if remaining <= 0 {
+			g.mu.Unlock()
+			_ = models.DeleteUserSessionByToken(db, cToken)
+			return models.User{}, TokenResolveInvalid, nil
+		}
+		cacheTTL := remaining
+		if cacheTTL > SessionCacheMaxTTL {
+			cacheTTL = SessionCacheMaxTTL
+		}
+		cUserTokenCache.Set(cToken, session.BToken, cacheTTL)
+	}
+	g.mu.Unlock()
+
+	return userInfo, TokenResolveActive, nil
+}
+
+// ResolveSession resolves a client cToken using the default process guard.
+func ResolveSession(
+	db *gorm.DB,
+	userTokenCache cache.Cacher[models.User],
+	cUserTokenCache cache.Cacher[string],
+	cToken string,
+	loadFromDB func(string) (models.User, error),
+) (models.User, TokenResolveStatus, error) {
+	return defaultGuard.ResolveSession(db, userTokenCache, cUserTokenCache, cToken, loadFromDB)
 }
 
 // FlushInstanceSessionNamespace clears only the current instance's UserToken and CUserToken caches
@@ -481,10 +677,13 @@ func EnsureLegacySessionRotation(
 		return false, nil
 	}
 
-	// Step 1: Clear persistent bTokens in DB (idempotent across retries).
+	// Step 1: Clear persistent bTokens and persisted sessions in DB (idempotent across retries).
 	if err := db.Model(&models.User{}).
 		Where("token <> '' AND token IS NOT NULL").
 		Update("token", "").Error; err != nil {
+		return false, err
+	}
+	if err := models.DeleteAllUserSessions(db); err != nil {
 		return false, err
 	}
 

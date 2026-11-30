@@ -39,7 +39,7 @@ func setupLoginTestEnv(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
 		t.Fatal(err)
 	}
 

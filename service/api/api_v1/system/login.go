@@ -11,11 +11,10 @@ import (
 	"leon-panel/lib/cmn/systemSetting"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -110,6 +109,7 @@ type LoginLoginVerify struct {
 	Password string `json:"password" validate:"required,max=50"`
 	VCode    string `json:"vcode" validate:"max=6"`
 	Email    string `json:"email"`
+	Remember bool   `json:"remember"`
 }
 
 // @Summary 登录账号
@@ -177,8 +177,28 @@ func (l LoginApi) Login(c *gin.Context) {
 	info = resolvedInfo
 	bToken := info.Token
 
-	cToken := uuid.NewString() + "-" + cmn.Md5(cmn.Md5("userId"+strconv.Itoa(int(info.ID))))
-	global.CUserToken.SetDefault(cToken, bToken)
+	cToken, randErr := cmn.BuildCryptoRandToken(64)
+	if randErr != nil {
+		apiReturn.Error(c, errLoginTokenGenerationFailed.Error())
+		return
+	}
+
+	if param.Remember {
+		session := &models.UserSession{
+			TokenHash:  models.HashSessionToken(cToken),
+			UserID:     info.ID,
+			BToken:     bToken,
+			RememberMe: true,
+			ExpiresAt:  time.Now().Add(sessionguard.RememberSessionTTL),
+		}
+		if err := models.CreateUserSession(db, session); err != nil {
+			apiReturn.ErrorDatabase(c, err.Error())
+			return
+		}
+		global.CUserToken.Set(cToken, bToken, sessionguard.SessionCacheMaxTTL)
+	} else {
+		global.CUserToken.Set(cToken, bToken, sessionguard.SessionDefaultTTL)
+	}
 
 	c.Set("userInfo", info)
 	apiReturn.SuccessData(c, systemApiStructs.ToLoginSuccessResp(info, cToken))
@@ -187,8 +207,16 @@ func (l LoginApi) Login(c *gin.Context) {
 // 安全退出
 func (l *LoginApi) Logout(c *gin.Context) {
 	cToken := c.GetHeader("token")
-	if cToken != "" && global.CUserToken != nil {
-		global.CUserToken.Delete(cToken)
+	if cToken != "" {
+		sessionguard.RevokeClientSession(global.CUserToken, cToken)
+		db := models.Db
+		if db == nil {
+			db = global.Db
+		}
+		if err := models.DeleteUserSessionByToken(db, cToken); err != nil {
+			apiReturn.ErrorDatabase(c, err.Error())
+			return
+		}
 	}
 	apiReturn.Success(c)
 }

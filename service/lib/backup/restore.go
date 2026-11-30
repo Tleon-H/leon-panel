@@ -219,17 +219,81 @@ func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
 	return nil
 }
 
-// migrateExtractedSQLite 给已核对的临时 SQLite 补上可空的 icon_style。
+// migrateExtractedSQLite 给已核对的临时 SQLite 补上可空的 icon_style，并在存在 user 表时确保 user_session 表存在。
 // 旧行保持 NULL。已经是 0、1 或 NULL 的值保持不变。失败时调用方不得覆盖线上数据。
 func migrateExtractedSQLite(ctx context.Context, path string) error {
 	changed, err := migrateGroupIconStyle(ctx, path)
 	if err != nil {
 		return err
 	}
-	if !changed {
+	sessionChanged, err := ensureUserSessionTable(ctx, path)
+	if err != nil {
+		return err
+	}
+	if !changed && !sessionChanged {
 		return nil
 	}
 	return integrityCheckFile(path)
+}
+
+func ensureUserSessionTable(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
+		return false, err
+	}
+	var userTable string
+	err = conn.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user'`).Scan(&userTable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var sessionTable string
+	err = conn.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user_session'`).Scan(&sessionTable)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	ddl := []string{
+		`CREATE TABLE IF NOT EXISTS user_session (
+			id integer PRIMARY KEY AUTOINCREMENT,
+			created_at datetime,
+			updated_at datetime,
+			deleted_at datetime,
+			token_hash varchar(64) NOT NULL,
+			user_id integer NOT NULL,
+			b_token varchar(32) NOT NULL,
+			remember_me numeric NOT NULL DEFAULT false,
+			expires_at datetime NOT NULL
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_user_session_token_hash ON user_session(token_hash)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_session_user_id ON user_session(user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_session_b_token ON user_session(b_token)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_session_expires_at ON user_session(expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_session_deleted_at ON user_session(deleted_at)`,
+	}
+	for _, stmt := range ddl {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func migrateGroupIconStyle(ctx context.Context, path string) (bool, error) {

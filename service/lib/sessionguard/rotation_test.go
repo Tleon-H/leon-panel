@@ -777,3 +777,92 @@ func TestTransientLookupErrorDoesNotPoisonTokenAndRecovers(t *testing.T) {
 		t.Fatalf("expected recovery after transient error, got user=%+v status=%v err=%v", gotUser, statusOK, errOK)
 	}
 }
+
+func TestResolveSessionColdStartAndCrossProcessLogoutWithRedis(t *testing.T) {
+	_, addr := startMiniRESPServer(t)
+
+	dbPath := filepath.Join(t.TempDir(), "redis_remember.db")
+	openDB := func() *gorm.DB {
+		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+			NamingStrategy: schema.NamingStrategy{SingularTable: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		})
+		return db
+	}
+	dbA := openDB()
+	dbB := openDB()
+	if err := dbA.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+
+	rdbA := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	rdbB := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() {
+		_ = rdbA.Close()
+		_ = rdbB.Close()
+	})
+
+	cUserTokenA := cache.NewRedisCache[string](rdbA, "rem_ns:CUserToken", 72*time.Hour, 0)
+	guardA := NewTokenGuard()
+
+	userTokenB := cache.NewRedisCache[models.User](rdbB, "rem_ns:UserToken", time.Minute, 0)
+	cUserTokenB := cache.NewRedisCache[string](rdbB, "rem_ns:CUserToken", 72*time.Hour, 0)
+	guardB := NewTokenGuard()
+
+	loadFrom := func(db *gorm.DB) func(string) (models.User, error) {
+		return func(tok string) (models.User, error) {
+			var u models.User
+			err := db.Where("token = ?", tok).First(&u).Error
+			return u, err
+		}
+	}
+
+	alice := models.User{
+		Username: "alice_redis_rem",
+		Password: "h1",
+		Name:     "Alice Redis",
+		Role:     2,
+		Status:   1,
+		Token:    "redis_rem_btoken_000000000000001",
+	}
+	if err := dbA.Create(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rawCToken := "redis_remembered_ctoken_0123456789abcdef"
+	if err := models.CreateUserSession(dbA, &models.UserSession{
+		TokenHash:  models.HashSessionToken(rawCToken),
+		UserID:     alice.ID,
+		BToken:     alice.Token,
+		RememberMe: true,
+		ExpiresAt:  time.Now().Add(RememberSessionTTL),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Redis cold restart (both UserToken and CUserToken empty): Process B resolves from DB user_session!
+	got, st, err := guardB.ResolveSession(dbB, userTokenB, cUserTokenB, rawCToken, loadFrom(dbB))
+	if err != nil || st != TokenResolveActive || got.ID != alice.ID {
+		t.Fatalf("Process B cold-start Redis ResolveSession failed: got=%+v status=%v err=%v", got, st, err)
+	}
+	// Shared Redis CUserToken must NOT be backfilled on miss (prevents cross-process logout resurrection).
+	if _, hit := cUserTokenA.Get(rawCToken); hit {
+		t.Fatal("shared Redis CUserToken should not be backfilled on cold-start miss")
+	}
+
+	// Process A logs out (revokes cToken + deletes user_session row) -> Process B immediately rejects!
+	guardA.RevokeClientSession(cUserTokenA, rawCToken)
+	if err := models.DeleteUserSessionByToken(dbA, rawCToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, stAfter, errAfter := guardB.ResolveSession(dbB, userTokenB, cUserTokenB, rawCToken, loadFrom(dbB)); errAfter != nil || stAfter != TokenResolveInvalid {
+		t.Fatalf("Process B accepted session after cross-process logout: status=%v err=%v", stAfter, errAfter)
+	}
+}
