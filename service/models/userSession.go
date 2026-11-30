@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // UserSession persists hashed client session tokens (cToken) bound to a user's
@@ -172,40 +174,209 @@ func DeleteAllUserSessions(db *gorm.DB) error {
 	return err
 }
 
-// ExtendUserSessionExpiryCAS atomically extends a remembered session using compare-and-swap on
-// the observed expires_at timestamp while also requiring expires_at > now in both Go and SQL so
-// a delayed request can never extend an already-expired session.
-// Returns (true, nil) ONLY when this call won the CAS write.
+// ExtendUserSessionExpiryCAS atomically extends a remembered session while holding the database
+// write/row lock so the expiry clock check is ALWAYS sampled AFTER acquiring the lock:
+//   - SQLite: opens a BEGIN IMMEDIATE transaction on a pinned connection (acquiring SQLite's write
+//     lock up front), then samples nowFunc(), verifies expires_at > postLockNow, and runs the CAS UPDATE.
+//   - MySQL / other SQL: opens a transaction, locks the target row with SELECT ... FOR UPDATE,
+//     then samples nowFunc(), verifies expires_at == expectedExpiresAt && expires_at > postLockNow,
+//     and runs the CAS UPDATE.
+//
+// Returns (true, newExpiresAt, nil) ONLY when this call won the CAS write.
 func ExtendUserSessionExpiryCAS(
 	db *gorm.DB,
 	tokenHash string,
 	userID uint,
 	bToken string,
 	expectedExpiresAt time.Time,
-	now time.Time,
-	newExpiresAt time.Time,
-) (bool, error) {
-	if db == nil || tokenHash == "" || userID == 0 || bToken == "" {
-		return false, nil
+	nowFunc func() time.Time,
+	extendTTL time.Duration,
+) (bool, time.Time, error) {
+	if db == nil || tokenHash == "" || userID == 0 || bToken == "" || extendTTL <= 0 {
+		return false, time.Time{}, nil
 	}
-	if !expectedExpiresAt.After(now) {
-		return false, nil
+	if nowFunc == nil {
+		nowFunc = time.Now
 	}
-	// Align now to expectedExpiresAt's location so SQLite textual timestamp comparison and MySQL
-	// DATETIME comparison evaluate expires_at > now consistently across UTC and local timezones.
-	nowParam := now.In(expectedExpiresAt.Location())
-	target := NormalizeSessionExpiry(newExpiresAt)
-	res := db.Model(&UserSession{}).
+
+	ctx := db.Statement.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	dialector := ""
+	if db.Dialector != nil {
+		dialector = strings.ToLower(db.Dialector.Name())
+	}
+
+	if dialector == "sqlite" {
+		return extendUserSessionExpiryCASSQLite(ctx, db, tokenHash, userID, bToken, expectedExpiresAt, nowFunc, extendTTL)
+	}
+	return extendUserSessionExpiryCASRowLock(ctx, db, tokenHash, userID, bToken, expectedExpiresAt, nowFunc, extendTTL)
+}
+
+func extendUserSessionExpiryCASSQLite(
+	ctx context.Context,
+	db *gorm.DB,
+	tokenHash string,
+	userID uint,
+	bToken string,
+	expectedExpiresAt time.Time,
+	nowFunc func() time.Time,
+	extendTTL time.Duration,
+) (bool, time.Time, error) {
+	// If already inside a caller transaction, check post-lock clock directly on db.
+	if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		postLockNow := nowFunc()
+		if !expectedExpiresAt.After(postLockNow) {
+			return false, time.Time{}, nil
+		}
+		target := NormalizeSessionExpiry(postLockNow.Add(extendTTL))
+		if !target.After(expectedExpiresAt) {
+			return false, time.Time{}, nil
+		}
+		nowParam := postLockNow.In(expectedExpiresAt.Location())
+		res := db.Model(&UserSession{}).
+			Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ? AND expires_at > ?",
+				tokenHash, userID, bToken, true, expectedExpiresAt, nowParam).
+			Update("expires_at", target)
+		if res.Error != nil {
+			if IsMissingUserSessionTableError(res.Error) {
+				return false, time.Time{}, nil
+			}
+			return false, time.Time{}, res.Error
+		}
+		if res.RowsAffected == 1 {
+			return true, target, nil
+		}
+		return false, time.Time{}, nil
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	defer conn.Close()
+
+	// Ensure SQLite waits for concurrent writers rather than failing immediately with SQLITE_BUSY,
+	// then acquire SQLite's write lock up front via BEGIN IMMEDIATE before sampling the clock.
+	_, _ = conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000")
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return false, time.Time{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	// Sample clock STRICTLY AFTER acquiring SQLite's write lock.
+	postLockNow := nowFunc()
+	if !expectedExpiresAt.After(postLockNow) {
+		return false, time.Time{}, nil
+	}
+	target := NormalizeSessionExpiry(postLockNow.Add(extendTTL))
+	if !target.After(expectedExpiresAt) {
+		return false, time.Time{}, nil
+	}
+	nowParam := postLockNow.In(expectedExpiresAt.Location())
+
+	lockedDB := db.Session(&gorm.Session{
+		NewDB:                  true,
+		SkipDefaultTransaction: true,
+		Context:                ctx,
+	})
+	lockedDB.Config.ConnPool = conn
+	lockedDB.Statement.ConnPool = conn
+
+	res := lockedDB.Model(&UserSession{}).
 		Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ? AND expires_at > ?",
 			tokenHash, userID, bToken, true, expectedExpiresAt, nowParam).
 		Update("expires_at", target)
 	if res.Error != nil {
 		if IsMissingUserSessionTableError(res.Error) {
-			return false, nil
+			return false, time.Time{}, nil
 		}
-		return false, res.Error
+		return false, time.Time{}, res.Error
 	}
-	return res.RowsAffected == 1, nil
+
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return false, time.Time{}, err
+	}
+	committed = true
+	if res.RowsAffected == 1 {
+		return true, target, nil
+	}
+	return false, time.Time{}, nil
+}
+
+func extendUserSessionExpiryCASRowLock(
+	ctx context.Context,
+	db *gorm.DB,
+	tokenHash string,
+	userID uint,
+	bToken string,
+	expectedExpiresAt time.Time,
+	nowFunc func() time.Time,
+	extendTTL time.Duration,
+) (bool, time.Time, error) {
+	var (
+		updated       bool
+		updatedExpiry time.Time
+	)
+
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Acquire InnoDB exclusive row lock BEFORE sampling the clock.
+		var locked UserSession
+		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ?",
+				tokenHash, userID, bToken, true).
+			First(&locked).Error
+		if findErr != nil {
+			if errors.Is(findErr, gorm.ErrRecordNotFound) || IsMissingUserSessionTableError(findErr) {
+				return nil
+			}
+			return findErr
+		}
+
+		// Sample clock STRICTLY AFTER acquiring the row lock.
+		postLockNow := nowFunc()
+		if !locked.ExpiresAt.Equal(expectedExpiresAt) || !locked.ExpiresAt.After(postLockNow) {
+			return nil
+		}
+		target := NormalizeSessionExpiry(postLockNow.Add(extendTTL))
+		if !target.After(locked.ExpiresAt) {
+			return nil
+		}
+		nowParam := postLockNow.In(locked.ExpiresAt.Location())
+		res := tx.Model(&UserSession{}).
+			Where("id = ? AND token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ? AND expires_at > ?",
+				locked.ID, tokenHash, userID, bToken, true, locked.ExpiresAt, nowParam).
+			Update("expires_at", target)
+		if res.Error != nil {
+			if IsMissingUserSessionTableError(res.Error) {
+				return nil
+			}
+			return res.Error
+		}
+		if res.RowsAffected == 1 {
+			updated = true
+			updatedExpiry = target
+		}
+		return nil
+	})
+	if err != nil {
+		if IsMissingUserSessionTableError(err) {
+			return false, time.Time{}, nil
+		}
+		return false, time.Time{}, err
+	}
+	return updated, updatedExpiry, nil
 }
 
 // PruneExpiredUserSessions permanently removes all sessions whose expiration time has passed.

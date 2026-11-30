@@ -12,6 +12,7 @@ import (
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/schema"
 )
 
@@ -85,7 +86,8 @@ func TestUserSessionSlidingRenewalExpiryBoundaryUnderMySQL(t *testing.T) {
 	}
 
 	for _, expiredNow := range []time.Time{loaded.ExpiresAt, loaded.ExpiresAt.Add(2 * time.Second)} {
-		updated, casErr := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, expiredNow, expiredNow.Add(RememberSessionTTL))
+		nowVal := expiredNow
+		updated, _, casErr := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, func() time.Time { return nowVal }, RememberSessionTTL)
 		if casErr != nil {
 			t.Fatalf("unexpected MySQL CAS error: %v", casErr)
 		}
@@ -96,9 +98,9 @@ func TestUserSessionSlidingRenewalExpiryBoundaryUnderMySQL(t *testing.T) {
 
 	// Verify valid pre-expiry CAS succeeds on MySQL and extends to ~30d.
 	extendedTarget := models.NormalizeSessionExpiry(baseNow.Add(RememberSessionTTL))
-	updated, err := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, baseNow, extendedTarget)
-	if err != nil || !updated {
-		t.Fatalf("expected valid MySQL CAS renewal to succeed: updated=%v err=%v", updated, err)
+	updated, newExpiry, err := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, func() time.Time { return baseNow }, RememberSessionTTL)
+	if err != nil || !updated || !newExpiry.Equal(extendedTarget) {
+		t.Fatalf("expected valid MySQL CAS renewal to succeed: updated=%v newExpiry=%v err=%v", updated, newExpiry, err)
 	}
 	afterExtend, err := models.FindUserSessionByToken(db, tok1)
 	if err != nil {
@@ -152,5 +154,102 @@ func TestUserSessionSlidingRenewalExpiryBoundaryUnderMySQL(t *testing.T) {
 	}
 	if _, findErr := models.FindUserSessionByToken(db, tok2); !errors.Is(findErr, gorm.ErrRecordNotFound) {
 		t.Fatalf("expected expired MySQL session row to be deleted without extension, got err=%v", findErr)
+	}
+
+	// 3. Real InnoDB row-lock blocking race on MySQL:
+	// Tx1 acquires SELECT ... FOR UPDATE on the target user_session row while the session is still unexpired.
+	// Renewal goroutine starts while unexpired and genuinely blocks on InnoDB's row lock.
+	// While blocked, clock advances past expires_at, then Tx1 commits.
+	// Unblocked renewal MUST sample the post-lock clock, update 0 rows, NOT extend expires_at, and reject.
+	lockDB, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatalf("failed to open second MySQL connection: %v", err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := lockDB.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	tok3, err := BuildRememberToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockExpiry := baseNow.Add(5 * time.Second)
+	if err := models.CreateUserSession(db, &models.UserSession{
+		TokenHash:  models.HashSessionToken(tok3),
+		UserID:     user.ID,
+		BToken:     user.Token,
+		RememberMe: true,
+		ExpiresAt:  lockExpiry,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded3, err := models.FindUserSessionByToken(db, tok3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx1 := lockDB.Begin()
+	if tx1.Error != nil {
+		t.Fatal(tx1.Error)
+	}
+	var lockedRow models.UserSession
+	if err := tx1.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("token_hash = ?", loaded3.TokenHash).
+		First(&lockedRow).Error; err != nil {
+		tx1.Rollback()
+		t.Fatalf("Tx1 failed to acquire InnoDB FOR UPDATE lock: %v", err)
+	}
+
+	var lockClockMu sync.Mutex
+	lockNow := baseNow // Strictly unexpired when renewal begins!
+	lockNowFn := func() time.Time {
+		lockClockMu.Lock()
+		defer lockClockMu.Unlock()
+		return lockNow
+	}
+
+	type casRes struct {
+		updated bool
+		err     error
+	}
+	casDone := make(chan casRes, 1)
+	go func() {
+		u, _, e := models.ExtendUserSessionExpiryCAS(db, loaded3.TokenHash, user.ID, user.Token, loaded3.ExpiresAt, lockNowFn, RememberSessionTTL)
+		casDone <- casRes{updated: u, err: e}
+	}()
+
+	// Prove the renewal goroutine genuinely blocked waiting on Tx1's InnoDB row lock.
+	select {
+	case r := <-casDone:
+		tx1.Rollback()
+		t.Fatalf("expected MySQL renewal to block on Tx1 FOR UPDATE lock, but completed early: %+v", r)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Advance clock past expiry while renewal is blocked on the row lock, then release Tx1.
+	lockClockMu.Lock()
+	lockNow = lockExpiry.Add(3 * time.Second)
+	lockClockMu.Unlock()
+	if err := tx1.Commit().Error; err != nil {
+		t.Fatalf("Tx1 commit failed: %v", err)
+	}
+
+	res := <-casDone
+	if res.err != nil {
+		t.Fatalf("unexpected MySQL CAS error after lock release: %v", res.err)
+	}
+	if res.updated {
+		t.Fatal("MySQL CAS extended an already-expired session after unblocking from InnoDB row lock")
+	}
+	afterLockRow, err := models.FindUserSessionByToken(db, tok3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterLockRow.ExpiresAt.Equal(loaded3.ExpiresAt) {
+		t.Fatalf("MySQL row expires_at was modified after lock-blocked expiry: got %v, want %v", afterLockRow.ExpiresAt, loaded3.ExpiresAt)
 	}
 }

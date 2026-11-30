@@ -220,6 +220,13 @@ func (l *LoginApi) Logout(c *gin.Context) {
 		return
 	}
 
+	// Reject malformed, crafted, or internal-key strings strictly before touching DB or cache.
+	tokenKind := sessionguard.ClassifyClientToken(cToken)
+	if tokenKind == sessionguard.ClientTokenInvalid {
+		apiReturn.ErrorByCode(c, 1001)
+		return
+	}
+
 	db := models.Db
 	if db == nil {
 		db = global.Db
@@ -228,7 +235,7 @@ func (l *LoginApi) Logout(c *gin.Context) {
 	// Persistent Remember Login tokens: delete the authoritative user_session row FIRST.
 	// If DB deletion fails, do NOT set local/Redis revocation fences so retries on this
 	// same instance can re-attempt authoritative DB deletion without false 1001 responses.
-	if strings.HasPrefix(cToken, sessionguard.RememberTokenPrefix) {
+	if tokenKind == sessionguard.ClientTokenRemember {
 		if err := models.DeleteUserSessionByToken(db, cToken); err != nil {
 			apiReturn.ErrorDatabase(c, err.Error())
 			return
@@ -240,17 +247,32 @@ func (l *LoginApi) Logout(c *gin.Context) {
 		return
 	}
 
-	// Ephemeral or unprefixed sessions: delete any DB row first, then revoke cache.
+	// Ephemeral sessions are never DB-persisted: revoke directly from CUserToken cache.
+	if tokenKind == sessionguard.ClientTokenEphemeral {
+		if cacheErr := sessionguard.RevokeClientSession(global.CUserToken, cToken); cacheErr != nil {
+			if global.Logger != nil {
+				global.Logger.Warnw("Failed to delete ephemeral client session from cache during logout", "error", cacheErr)
+			}
+			// For ephemeral sessions on shared Redis, report cache revocation failure explicitly
+			// (code -1, never 0/1000/1001) so the caller can retry until Redis confirms deletion.
+			if global.CUserToken != nil && global.CUserToken.IsShared() {
+				apiReturn.Error(c, "Failed to revoke session from cache")
+				return
+			}
+		}
+		apiReturn.Success(c)
+		return
+	}
+
+	// Legitimate legacy pre-PR #13 tokens: delete any DB row first, then revoke cache.
 	if err := models.DeleteUserSessionByToken(db, cToken); err != nil {
 		apiReturn.ErrorDatabase(c, err.Error())
 		return
 	}
 	if cacheErr := sessionguard.RevokeClientSession(global.CUserToken, cToken); cacheErr != nil {
 		if global.Logger != nil {
-			global.Logger.Warnw("Failed to delete client session from cache during logout", "error", cacheErr)
+			global.Logger.Warnw("Failed to delete legacy client session from cache during logout", "error", cacheErr)
 		}
-		// For non-DB-backed ephemeral sessions on shared Redis, report cache revocation failure
-		// explicitly (code -1, never 0/1000/1001) so the caller can retry until Redis confirms deletion.
 		if global.CUserToken != nil && global.CUserToken.IsShared() {
 			apiReturn.Error(c, "Failed to revoke session from cache")
 			return

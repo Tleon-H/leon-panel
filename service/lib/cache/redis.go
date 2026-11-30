@@ -3,6 +3,8 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
@@ -71,26 +73,39 @@ func (r *RedisCacheStruct[T]) Set(k string, v T, d time.Duration) {
 }
 
 func (r *RedisCacheStruct[T]) Get(k string) (T, bool) {
+	val, ok, err := r.GetErr(k)
+	if err != nil {
+		var zero T
+		return zero, false
+	}
+	return val, ok
+}
+
+// GetErr fetches a cached entry from the Redis hash and distinguishes authoritative misses
+// (redis.Nil -> false, nil) from transient Redis read/network or JSON parse errors (false, err).
+func (r *RedisCacheStruct[T]) GetErr(k string) (T, bool, error) {
+	var zero T
 	var valueEncode []byte
 	value := RedisValue[T]{}
 	cmd := r.Redis.HGet(r.Ctx, r.HashKey, k)
 	if err := cmd.Scan(&valueEncode); err != nil {
-		// log.Println(err)
-		return r.Result, false
+		if errors.Is(err, redis.Nil) {
+			return zero, false, nil
+		}
+		return zero, false, err
 	}
 
 	if err := json.Unmarshal(valueEncode, &value); err != nil {
-		// log.Println(err)
-		return r.Result, false
+		return zero, false, err
 	}
 
 	// 已过期，清理掉key
 	if value.IsExpiration && time.Now().Unix() > value.ExpirationTimeStamp {
 		r.Delete(k)
-		return r.Result, false
+		return zero, false, nil
 	}
 
-	return value.Value, true
+	return value.Value, true, nil
 }
 
 // 设置cache 无时间参数
@@ -192,6 +207,49 @@ func (r *RedisCacheStruct[T]) SetIfAbsent(k string, v T, d time.Duration) (bool,
 // IsShared Redis 缓存可能被多个进程共享
 func (r *RedisCacheStruct[T]) IsShared() bool {
 	return true
+}
+
+// BootLeaseKey returns a dedicated top-level Redis key completely outside r.HashKey so client
+// session operations (HGET/HDEL/DEL on CUserToken) can never read, modify, or delete boot leases.
+func (r *RedisCacheStruct[T]) BootLeaseKey(bootID string) string {
+	prefix := strings.TrimSuffix(r.HashKey, "CUserToken")
+	if prefix == r.HashKey && prefix != "" && !strings.HasSuffix(prefix, ":") {
+		prefix += ":"
+	}
+	return prefix + "session_boot_lease:" + bootID
+}
+
+// SetBootLease stores or refreshes an instance boot lease as a top-level Redis string key with native Redis TTL.
+func (r *RedisCacheStruct[T]) SetBootLease(bootID string, ttl time.Duration) error {
+	if bootID == "" || ttl <= 0 {
+		return errors.New("invalid boot lease parameters")
+	}
+	return r.Redis.Set(r.Ctx, r.BootLeaseKey(bootID), "1", ttl).Err()
+}
+
+// HasBootLease checks whether bootID's top-level Redis boot lease exists.
+// Authoritative absence/expiry (redis.Nil) returns (false, nil); transient Redis/network errors
+// return (false, err). Never manually deletes keys on read, avoiding races with keepalive refresh.
+func (r *RedisCacheStruct[T]) HasBootLease(bootID string) (bool, error) {
+	if bootID == "" {
+		return false, nil
+	}
+	val, err := r.Redis.Get(r.Ctx, r.BootLeaseKey(bootID)).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return false, nil
+		}
+		return false, err
+	}
+	return val != "", nil
+}
+
+// DeleteBootLease removes bootID's dedicated top-level Redis boot lease on graceful shutdown or boot rotation.
+func (r *RedisCacheStruct[T]) DeleteBootLease(bootID string) error {
+	if bootID == "" {
+		return nil
+	}
+	return r.Redis.Del(r.Ctx, r.BootLeaseKey(bootID)).Err()
 }
 
 // Flush 删除当前实例命名空间对应的 Hash 键，并返回底层 Redis 错误供调用方检测与重试

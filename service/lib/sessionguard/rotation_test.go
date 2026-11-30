@@ -28,8 +28,11 @@ type miniRESPServer struct {
 	mu                sync.Mutex
 	hashes            map[string]map[string]string
 	strings           map[string]string
+	stringExpiry      map[string]time.Time
 	failDelKeys       map[string]string
 	failHashWriteKeys map[string]string
+	failHashReadKeys  map[string]string
+	failGetKeys       map[string]string
 	ln                net.Listener
 }
 
@@ -42,8 +45,11 @@ func startMiniRESPServer(t *testing.T) (*miniRESPServer, string) {
 	srv := &miniRESPServer{
 		hashes:            make(map[string]map[string]string),
 		strings:           make(map[string]string),
+		stringExpiry:      make(map[string]time.Time),
 		failDelKeys:       make(map[string]string),
 		failHashWriteKeys: make(map[string]string),
+		failHashReadKeys:  make(map[string]string),
+		failGetKeys:       make(map[string]string),
 		ln:                ln,
 	}
 	go srv.acceptLoop()
@@ -69,6 +75,26 @@ func (s *miniRESPServer) SetHashWriteError(key string, errMsg string) {
 		return
 	}
 	s.failHashWriteKeys[key] = errMsg
+}
+
+func (s *miniRESPServer) SetHashReadError(key string, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errMsg == "" {
+		delete(s.failHashReadKeys, key)
+		return
+	}
+	s.failHashReadKeys[key] = errMsg
+}
+
+func (s *miniRESPServer) SetGetError(key string, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errMsg == "" {
+		delete(s.failGetKeys, key)
+		return
+	}
+	s.failGetKeys[key] = errMsg
 }
 
 func (s *miniRESPServer) acceptLoop() {
@@ -147,6 +173,11 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 			}
 		case "HGET":
 			if len(args) >= 3 {
+				if msg, fail := s.failHashReadKeys[args[1]]; fail {
+					_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+					s.mu.Unlock()
+					continue
+				}
 				if h, ok := s.hashes[args[1]]; ok {
 					if val, exists := h[args[2]]; exists {
 						_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(val), val)
@@ -207,6 +238,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 				}
 				if _, ok := s.strings[key]; ok {
 					delete(s.strings, key)
+					delete(s.stringExpiry, key)
 					removed++
 				}
 			}
@@ -214,15 +246,79 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 		case "SET":
 			if len(args) >= 3 {
 				s.strings[args[1]] = args[2]
+				delete(s.stringExpiry, args[1])
+				for i := 3; i+1 < len(args); i += 2 {
+					opt := strings.ToUpper(args[i])
+					n, parseErr := strconv.ParseInt(args[i+1], 10, 64)
+					if parseErr == nil && n > 0 {
+						switch opt {
+						case "EX":
+							s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Second)
+						case "PX":
+							s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Millisecond)
+						}
+					}
+				}
 				_, _ = conn.Write([]byte("+OK\r\n"))
+			}
+		case "EXPIRE", "PEXPIRE":
+			if len(args) >= 3 {
+				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !time.Now().Before(exp) {
+					delete(s.strings, args[1])
+					delete(s.stringExpiry, args[1])
+				}
+				if _, ok := s.strings[args[1]]; !ok {
+					_, _ = conn.Write([]byte(":0\r\n"))
+				} else {
+					n, parseErr := strconv.ParseInt(args[2], 10, 64)
+					if parseErr != nil || n <= 0 {
+						delete(s.strings, args[1])
+						delete(s.stringExpiry, args[1])
+					} else if cmd == "EXPIRE" {
+						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Second)
+					} else {
+						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Millisecond)
+					}
+					_, _ = conn.Write([]byte(":1\r\n"))
+				}
 			}
 		case "GET":
 			if len(args) >= 2 {
+				if msg, fail := s.failGetKeys[args[1]]; fail {
+					_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+					s.mu.Unlock()
+					continue
+				}
+				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !time.Now().Before(exp) {
+					delete(s.strings, args[1])
+					delete(s.stringExpiry, args[1])
+				}
 				if val, ok := s.strings[args[1]]; ok {
 					_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(val), val)
 				} else {
 					_, _ = conn.Write([]byte("$-1\r\n"))
 				}
+			}
+		case "EXISTS":
+			if len(args) >= 2 {
+				if msg, fail := s.failGetKeys[args[1]]; fail {
+					_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+					s.mu.Unlock()
+					continue
+				}
+				found := 0
+				for _, k := range args[1:] {
+					if exp, hasExp := s.stringExpiry[k]; hasExp && !time.Now().Before(exp) {
+						delete(s.strings, k)
+						delete(s.stringExpiry, k)
+					}
+					if _, ok := s.strings[k]; ok {
+						found++
+					} else if _, ok := s.hashes[k]; ok {
+						found++
+					}
+				}
+				_, _ = fmt.Fprintf(conn, ":%d\r\n", found)
 			}
 		default:
 			_, _ = fmt.Fprintf(conn, "-ERR unsupported command %s\r\n", cmd)
@@ -836,7 +932,10 @@ func TestResolveSessionColdStartAndCrossProcessLogoutWithRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawCToken := "redis_remembered_ctoken_0123456789abcdef"
+	rawCToken, err := BuildRememberToken()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := models.CreateUserSession(dbA, &models.UserSession{
 		TokenHash:  models.HashSessionToken(rawCToken),
 		UserID:     alice.ID,
@@ -1259,8 +1358,8 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				<-start
-				target := models.NormalizeSessionExpiry(casNow.Add(RememberSessionTTL + time.Duration(idx+1)*time.Minute))
-				wins[idx], errs[idx] = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, oldExpiry, casNow, target)
+				ttl := RememberSessionTTL + time.Duration(idx+1)*time.Minute
+				wins[idx], _, errs[idx] = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, oldExpiry, func() time.Time { return casNow }, ttl)
 			}(i)
 		}
 		close(start)
@@ -1284,7 +1383,9 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 		if err := db.Model(&models.UserSession{}).Where("token_hash = ?", models.HashSessionToken(tok)).Update("expires_at", agedExpiry).Error; err != nil {
 			t.Fatal(err)
 		}
-		authoritativeExpiry := models.NormalizeSessionExpiry(time.Now().Add(20 * 24 * time.Hour))
+		peerNow := models.NormalizeSessionExpiry(time.Now())
+		peerTTL := 20 * 24 * time.Hour
+		authoritativeExpiry := models.NormalizeSessionExpiry(peerNow.Add(peerTTL))
 
 		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
 		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
@@ -1292,7 +1393,7 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 		restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
 			if cToken == tok {
 				// Simulate a peer winning the CAS first with authoritativeExpiry.
-				_, _ = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, agedExpiry, time.Now(), authoritativeExpiry)
+				_, _, _ = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, agedExpiry, func() time.Time { return peerNow }, peerTTL)
 			}
 		})
 		defer restoreHook()
@@ -1560,10 +1661,17 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 		t.Fatalf("live Instance A failed after routing through Instance B: got=%+v status=%v err=%v", got, st, err)
 	}
 
-	// 2. Instance A shuts down gracefully (liveness key removed) -> BOTH Instance B AND restarted Instance A reject epTok!
+	// 2. Instance A shuts down gracefully (isolated top-level lease removed) -> BOTH Instance B AND restarted Instance A reject epTok!
+	// Also verify the boot lease NEVER lived inside CUserToken hash.
+	if _, inHash, err := cCacheB.GetErr(cCacheA.BootLeaseKey(instA.CurrentBootID())); err != nil || inHash {
+		t.Fatalf("boot lease must NEVER be stored inside CUserToken hash: inHash=%v err=%v", inHash, err)
+	}
+	if alive, err := cCacheB.HasBootLease(instA.CurrentBootID()); err != nil || !alive {
+		t.Fatalf("expected Instance A top-level boot lease to be active before shutdown: alive=%v err=%v", alive, err)
+	}
 	stopA()
-	if _, alive := cCacheB.Get(BootLivenessKey(instA.CurrentBootID())); alive {
-		t.Fatal("expected Instance A boot liveness key to be deleted on shutdown")
+	if alive, err := cCacheB.HasBootLease(instA.CurrentBootID()); err != nil || alive {
+		t.Fatalf("expected Instance A top-level boot lease to be deleted on shutdown: alive=%v err=%v", alive, err)
 	}
 	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
 		t.Fatalf("Instance B accepted ephemeral token after Instance A shut down: status=%v err=%v", st, err)
@@ -1581,24 +1689,245 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 		t.Fatalf("restarted Instance A accepted pre-restart ephemeral token: status=%v err=%v", st, err)
 	}
 
-	// 3. Simulated crash (liveness TTL expired without graceful shutdown) -> Instance B rejects stale ephemeral token!
+	// 3. Simulated crash (native Redis TTL expires without graceful shutdown) -> Instance B rejects stale ephemeral token!
 	crashedA := NewTokenGuard()
 	crashedTok, err := crashedA.BuildEphemeralToken()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cCacheA.Set(crashedTok, eva.Token, SessionDefaultTTL)
-	expiredLivenessPayload := fmt.Sprintf(`{"ExpirationTimeStamp":%d,"IsExpiration":true,"Value":"1"}`, time.Now().Add(-time.Minute).Unix())
-	if err := rdbA.HSet(context.Background(), "multi_inst:CUserToken", BootLivenessKey(crashedA.CurrentBootID()), expiredLivenessPayload).Err(); err != nil {
+	if err := cCacheA.SetBootLease(crashedA.CurrentBootID(), 100*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(150 * time.Millisecond)
 	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, crashedTok, loadFromDB); err != nil || st != TokenResolveInvalid {
-		t.Fatalf("Instance B accepted ephemeral token after issuing instance liveness TTL expired: status=%v err=%v", st, err)
+		t.Fatalf("Instance B accepted ephemeral token after issuing instance native Redis lease TTL expired: status=%v err=%v", st, err)
+	}
+}
+
+func TestTokenFormatValidationAndBootLeaseIsolation(t *testing.T) {
+	_, addr := startMiniRESPServer(t)
+
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "token_validation.db")), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := db.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+	userCache := cache.NewRedisCache[models.User](rdb, "iso_ns:UserToken", time.Minute, 0)
+	cCache := cache.NewRedisCache[string](rdb, "iso_ns:CUserToken", 72*time.Hour, 0)
+
+	instA := NewTokenGuard()
+	stopA := instA.StartBootLiveness(cCache, 10*time.Second, 2*time.Second)
+	defer stopA()
+
+	rmTok, err := BuildRememberToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	epTok, err := instA.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTok := "550e8400-e29b-41d4-a716-446655440000-0123456789abcdef0123456789abcdef"
+
+	if ClassifyClientToken(rmTok) != ClientTokenRemember {
+		t.Fatalf("expected valid remember token, got %v", ClassifyClientToken(rmTok))
+	}
+	if ClassifyClientToken(epTok) != ClientTokenEphemeral {
+		t.Fatalf("expected valid ephemeral token, got %v", ClassifyClientToken(epTok))
+	}
+	if ClassifyClientToken(legacyTok) != ClientTokenLegacy {
+		t.Fatalf("expected valid legacy token, got %v", ClassifyClientToken(legacyTok))
+	}
+
+	leaseKey := cCache.BootLeaseKey(instA.CurrentBootID())
+	craftedTokens := []string{
+		"",
+		leaseKey,
+		BootLivenessKey(instA.CurrentBootID()),
+		"session_boot_alive:" + instA.CurrentBootID(),
+		"ep_" + instA.CurrentBootID() + "_short",
+		"ep_NOTHEX0000000000_" + strings.Repeat("a", 48),
+		"rm_short",
+		"rm_" + strings.Repeat("Z", 64),
+		"iso_ns:CUserToken",
+		"btoken_arbitrary_internal_id_0001",
+		models.HashSessionToken(rmTok),
+	}
+
+	user := models.User{Username: "iso_user", Password: "h", Name: "Iso", Role: 2, Status: 1, Token: "0123456789abcdef0123456789abcdef"}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	cCache.Set(epTok, user.Token, SessionDefaultTTL)
+	// Even if a rogue value were manually placed under an arbitrary field in CUserToken, validation rejects it before touching cache!
+	cCache.Set(leaseKey, user.Token, SessionDefaultTTL)
+
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+
+	for _, crafted := range craftedTokens {
+		if ClassifyClientToken(crafted) != ClientTokenInvalid {
+			t.Fatalf("expected crafted token %q to be classified invalid", crafted)
+		}
+		if _, st, err := instA.ResolveSession(db, userCache, cCache, crafted, loadFromDB); err != nil || st != TokenResolveInvalid {
+			t.Fatalf("ResolveSession did not reject crafted token %q: status=%v err=%v", crafted, st, err)
+		}
+		if err := instA.RevokeClientSession(cCache, crafted); err != nil {
+			t.Fatalf("RevokeClientSession returned unexpected error for crafted token %q: %v", crafted, err)
+		}
+	}
+
+	// Boot lease and legitimate ephemeral session MUST remain untouched!
+	if alive, err := cCache.HasBootLease(instA.CurrentBootID()); err != nil || !alive {
+		t.Fatalf("crafted credentials compromised Instance A boot lease: alive=%v err=%v", alive, err)
+	}
+	if got, st, err := instA.ResolveSession(db, userCache, cCache, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != user.ID {
+		t.Fatalf("crafted credentials broke legitimate ephemeral session: got=%+v status=%v err=%v", got, st, err)
+	}
+}
+
+func TestTransientRedisErrorsDoNotDeleteSharedEphemeralSession(t *testing.T) {
+	srv, addr := startMiniRESPServer(t)
+
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "transient_redis.db")), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := db.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+
+	rdbA := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	rdbB := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() {
+		_ = rdbA.Close()
+		_ = rdbB.Close()
+	})
+
+	userCacheA := cache.NewRedisCache[models.User](rdbA, "trans_ns:UserToken", time.Minute, 0)
+	cCacheA := cache.NewRedisCache[string](rdbA, "trans_ns:CUserToken", 72*time.Hour, 0)
+	userCacheB := cache.NewRedisCache[models.User](rdbB, "trans_ns:UserToken", time.Minute, 0)
+	cCacheB := cache.NewRedisCache[string](rdbB, "trans_ns:CUserToken", 72*time.Hour, 0)
+
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+
+	user := models.User{Username: "grace_transient", Password: "h", Name: "Grace", Role: 2, Status: 1, Token: "btoken_grace_transient_000000001"}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	instA := NewTokenGuard()
+	stopA := instA.StartBootLiveness(cCacheA, 180*time.Millisecond, 40*time.Millisecond)
+	defer stopA()
+	instB := NewTokenGuard()
+	stopB := instB.StartBootLiveness(cCacheB, 180*time.Millisecond, 40*time.Millisecond)
+	defer stopB()
+
+	epTok, err := instA.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cCacheA.Set(epTok, user.Token, SessionDefaultTTL)
+
+	// 1. Transient Redis error during peer boot-lease lookup:
+	// Instance B MUST fail closed with TokenResolveTransientError and MUST NOT delete epTok!
+	leaseKeyA := cCacheA.BootLeaseKey(instA.CurrentBootID())
+	srv.SetGetError(leaseKeyA, "LOADING Redis is loading the dataset")
+	if _, st, resErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); resErr == nil || st != TokenResolveTransientError {
+		t.Fatalf("expected TokenResolveTransientError on peer lease read failure, got status=%v err=%v", st, resErr)
+	}
+	srv.SetGetError(leaseKeyA, "")
+
+	// After Redis recovers, the SAME ephemeral session MUST still exist and succeed on BOTH instances!
+	if got, st, resErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); resErr != nil || st != TokenResolveActive || got.ID != user.ID {
+		t.Fatalf("Instance B failed after transient lease read error recovered: got=%+v status=%v err=%v", got, st, resErr)
+	}
+	if got, st, resErr := instA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); resErr != nil || st != TokenResolveActive || got.ID != user.ID {
+		t.Fatalf("Instance A failed after transient lease read error recovered: got=%+v status=%v err=%v", got, st, resErr)
+	}
+
+	// 2. Transient Redis error during CUserToken HGET lookup:
+	// BOTH instances MUST return TokenResolveTransientError and MUST NOT delete epTok!
+	srv.SetHashReadError("trans_ns:CUserToken", "READONLY transient failure")
+	if _, st, resErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); resErr == nil || st != TokenResolveTransientError {
+		t.Fatalf("expected TokenResolveTransientError on CUserToken read failure (B), got status=%v err=%v", st, resErr)
+	}
+	if _, st, resErr := instA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); resErr == nil || st != TokenResolveTransientError {
+		t.Fatalf("expected TokenResolveTransientError on CUserToken read failure (A), got status=%v err=%v", st, resErr)
+	}
+	srv.SetHashReadError("trans_ns:CUserToken", "")
+
+	if got, st, resErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); resErr != nil || st != TokenResolveActive || got.ID != user.ID {
+		t.Fatalf("session did not recover after transient CUserToken HGET error: got=%+v status=%v err=%v", got, st, resErr)
+	}
+
+	// 3. Concurrent keepalive refresh interleaved with peer liveness observation over > 2x TTL:
+	// Native Redis TTL refresh must NEVER race with reads to produce a false expiry/deletion.
+	done := make(chan struct{})
+	errCh := make(chan error, 8)
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					got, st, rErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB)
+					if rErr != nil || st != TokenResolveActive || got.ID != user.ID {
+						select {
+						case errCh <- fmt.Errorf("concurrent keepalive/read race: got=%+v status=%v err=%v", got, st, rErr):
+						default:
+						}
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+		}()
+	}
+	time.Sleep(420 * time.Millisecond)
+	close(done)
+	wg.Wait()
+	select {
+	case raceErr := <-errCh:
+		t.Fatal(raceErr)
+	default:
 	}
 }
 
 func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "cas_expiry_boundary.db")), &gorm.Config{
+	dbPath := filepath.Join(t.TempDir(), "cas_expiry_boundary.db")
+	db, err := gorm.Open(sqlite.Open(dbPath+"?_busy_timeout=5000"), &gorm.Config{
 		NamingStrategy: schema.NamingStrategy{SingularTable: true},
 	})
 	if err != nil {
@@ -1642,7 +1971,8 @@ func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
 
 	// 1. Direct CAS at exact expiry boundary (now == expiresAt) and after expiry (now > expiresAt) MUST NOT update!
 	for _, checkTime := range []time.Time{expiresAt, expiresAt.Add(time.Second)} {
-		updated, err := models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), frank.ID, frank.Token, expiresAt, checkTime, checkTime.Add(RememberSessionTTL))
+		nowVal := checkTime
+		updated, _, err := models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), frank.ID, frank.Token, expiresAt, func() time.Time { return nowVal }, RememberSessionTTL)
 		if err != nil {
 			t.Fatalf("unexpected CAS error: %v", err)
 		}
@@ -1651,8 +1981,83 @@ func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
 		}
 	}
 
-	// 2. Request reads valid session at baseNow (expiresAt = baseNow+5s), then queues past expiresAt before CAS runs ->
-	// CAS rejects, ResolveSession returns TokenResolveInvalid, and expired row is NOT extended (cleaned up).
+	// 2. Real SQLite BEGIN IMMEDIATE write-lock blocking race (direct CAS):
+	// Tx1 holds SQLite's write lock while session is unexpired; renewal goroutine blocks on BEGIN IMMEDIATE;
+	// while blocked, clock advances past expiresAt; Tx1 commits; unblocked CAS samples post-lock clock -> 0 rows updated!
+	lockDB, err := gorm.Open(sqlite.Open(dbPath+"?_busy_timeout=5000"), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := lockDB.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+	lockSQLDB, err := lockDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockConn, err := lockSQLDB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Close()
+	if _, err := lockConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("Tx1 BEGIN IMMEDIATE failed: %v", err)
+	}
+
+	var casClockMu sync.Mutex
+	casNow := baseNow // Strictly unexpired when renewal goroutine starts!
+	casNowFn := func() time.Time {
+		casClockMu.Lock()
+		defer casClockMu.Unlock()
+		return casNow
+	}
+
+	type casRes struct {
+		updated bool
+		err     error
+	}
+	casDone := make(chan casRes, 1)
+	go func() {
+		u, _, e := models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), frank.ID, frank.Token, expiresAt, casNowFn, RememberSessionTTL)
+		casDone <- casRes{updated: u, err: e}
+	}()
+
+	select {
+	case r := <-casDone:
+		_, _ = lockConn.ExecContext(context.Background(), "ROLLBACK")
+		t.Fatalf("expected SQLite CAS to block on Tx1 BEGIN IMMEDIATE write lock, completed early: %+v", r)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Advance clock past expiresAt while CAS is blocked on SQLite's write lock, then release Tx1.
+	casClockMu.Lock()
+	casNow = expiresAt.Add(2 * time.Second)
+	casClockMu.Unlock()
+	if _, err := lockConn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		t.Fatalf("Tx1 COMMIT failed: %v", err)
+	}
+
+	cRes := <-casDone
+	if cRes.err != nil {
+		t.Fatalf("unexpected SQLite CAS error after lock release: %v", cRes.err)
+	}
+	if cRes.updated {
+		t.Fatal("SQLite CAS extended an already-expired session after unblocking from BEGIN IMMEDIATE lock")
+	}
+	stillRow, err := models.FindUserSessionByToken(db, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stillRow.ExpiresAt.Equal(expiresAt) {
+		t.Fatalf("SQLite row expires_at was extended despite expiring while waiting for write lock: got %v, want %v", stillRow.ExpiresAt, expiresAt)
+	}
+
+	// 3. Full ResolveSession blocking on SQLite BEGIN IMMEDIATE write lock while unexpired,
+	// then clock advances past expiresAt before Tx1 commits -> MUST reject & clean up expired row!
 	var clockMu sync.Mutex
 	curTime := baseNow
 	guard := NewTokenGuard()
@@ -1663,11 +2068,13 @@ func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
 	})
 	defer restoreNow()
 
+	enteredRenew := make(chan struct{}, 1)
 	restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
 		if cToken == tok {
-			clockMu.Lock()
-			curTime = expiresAt.Add(2 * time.Second)
-			clockMu.Unlock()
+			if _, err := lockConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+				t.Errorf("Tx2 BEGIN IMMEDIATE failed: %v", err)
+			}
+			enteredRenew <- struct{}{}
 		}
 	})
 	defer restoreHook()
@@ -1675,8 +2082,34 @@ func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
 	userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
 	cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
 
-	if _, st, err := guard.ResolveSession(db, userCache, cCache, tok, loadFromDB); err != nil || st != TokenResolveInvalid {
-		t.Fatalf("expected TokenResolveInvalid when request delayed past expiresAt before CAS, got status=%v err=%v", st, err)
+	type resolveRes struct {
+		st  TokenResolveStatus
+		err error
+	}
+	resolveDone := make(chan resolveRes, 1)
+	go func() {
+		_, st, rErr := guard.ResolveSession(db, userCache, cCache, tok, loadFromDB)
+		resolveDone <- resolveRes{st: st, err: rErr}
+	}()
+
+	<-enteredRenew
+	select {
+	case r := <-resolveDone:
+		_, _ = lockConn.ExecContext(context.Background(), "ROLLBACK")
+		t.Fatalf("expected SQLite ResolveSession to block on BEGIN IMMEDIATE lock, completed early: %+v", r)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	clockMu.Lock()
+	curTime = expiresAt.Add(2 * time.Second)
+	clockMu.Unlock()
+	if _, err := lockConn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		t.Fatalf("Tx2 COMMIT failed: %v", err)
+	}
+
+	rRes := <-resolveDone
+	if rRes.err != nil || rRes.st != TokenResolveInvalid {
+		t.Fatalf("expected TokenResolveInvalid after SQLite lock wait past expiresAt, got status=%v err=%v", rRes.st, rRes.err)
 	}
 	if _, err := models.FindUserSessionByToken(db, tok); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("expected expired session not to be extended and to be cleaned up, got err=%v", err)

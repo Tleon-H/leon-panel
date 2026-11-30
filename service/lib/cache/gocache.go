@@ -34,12 +34,18 @@ func (c *GoCacheStruct[T]) Set(k string, x T, d time.Duration) {
 }
 
 func (c *GoCacheStruct[T]) Get(k string) (T, bool) {
+	val, ok, _ := c.GetErr(k)
+	return val, ok
+}
+
+func (c *GoCacheStruct[T]) GetErr(k string) (T, bool, error) {
 	if v, ok := c.gocahce.Get(k); ok {
 		if value, okv := v.(GoCacheValue[T]); okv {
-			return value.Value, true
+			return value.Value, true, nil
 		}
 	}
-	return c.Result, false
+	var zero T
+	return zero, false, nil
 }
 
 // 设置cache 无时间参数

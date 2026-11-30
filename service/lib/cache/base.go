@@ -17,6 +17,9 @@ type Cacher[T any] interface {
 	// 取值
 	Get(k string) (T, bool)
 
+	// 取值并区分键不存在与底层读取/反序列化错误（仅当底层确认不存在时返回 false, nil）
+	GetErr(k string) (T, bool, error)
+
 	// 设置-过期时间采用默认值
 	SetDefault(k string, v T)
 
@@ -47,4 +50,22 @@ type Cacher[T any] interface {
 
 	// 清空
 	Flush() error
+}
+
+// BootLeaseStore manages dedicated top-level Redis instance boot-lease keys with native Redis TTL,
+// completely isolated from client session hash keyspaces (such as CUserToken).
+type BootLeaseStore interface {
+	// BootLeaseKey returns the isolated top-level Redis key for bootID.
+	BootLeaseKey(bootID string) string
+
+	// SetBootLease creates or refreshes the boot lease using native Redis TTL.
+	SetBootLease(bootID string, ttl time.Duration) error
+
+	// HasBootLease checks whether bootID's lease exists in Redis.
+	// Authoritative absence/expiry returns (false, nil); transient Redis errors return (false, err)
+	// and never delete the lease key on read.
+	HasBootLease(bootID string) (bool, error)
+
+	// DeleteBootLease explicitly removes bootID's lease on graceful shutdown or boot rotation.
+	DeleteBootLease(bootID string) error
 }

@@ -1,11 +1,13 @@
 package router
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"leon-panel/global"
 	"leon-panel/lib/backup"
 	"leon-panel/lib/cache"
@@ -14,15 +16,19 @@ import (
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	redis "github.com/redis/go-redis/v9"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
@@ -619,5 +625,268 @@ func TestLogoutDBFailureDoesNotPoisonRetryAndRevokesAcrossInstances(t *testing.T
 	}
 	if _, st2, err2 := inst2Guard.ResolveSession(env.db, inst2UserCache, inst2CCache, cToken, loadFromDB); err2 != nil || st2 != sessionguard.TokenResolveInvalid {
 		t.Fatalf("Instance 2 accepted token after retry logout: status=%v err=%v", st2, err2)
+	}
+}
+
+func startRouterMiniRESPServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu      sync.Mutex
+		hashes  = make(map[string]map[string]string)
+		stringsM = make(map[string]string)
+		expiry  = make(map[string]time.Time)
+	)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+					if line == "" || line[0] != '*' {
+						return
+					}
+					n, err := strconv.Atoi(line[1:])
+					if err != nil {
+						return
+					}
+					args := make([]string, 0, n)
+					for i := 0; i < n; i++ {
+						hdr, err := r.ReadString('\n')
+						if err != nil {
+							return
+						}
+						hdr = strings.TrimSuffix(strings.TrimSuffix(hdr, "\n"), "\r")
+						sz, err := strconv.Atoi(hdr[1:])
+						if err != nil {
+							return
+						}
+						buf := make([]byte, sz+2)
+						if _, err := io.ReadFull(r, buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:sz]))
+					}
+					if len(args) == 0 {
+						continue
+					}
+					cmd := strings.ToUpper(args[0])
+					mu.Lock()
+					switch cmd {
+					case "HELLO":
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
+					case "PING":
+						_, _ = c.Write([]byte("+PONG\r\n"))
+					case "SELECT", "CLIENT":
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "HSET":
+						h := hashes[args[1]]
+						if h == nil {
+							h = make(map[string]string)
+							hashes[args[1]] = h
+						}
+						h[args[2]] = args[3]
+						_, _ = c.Write([]byte(":1\r\n"))
+					case "HGET":
+						if h, ok := hashes[args[1]]; ok {
+							if v, exists := h[args[2]]; exists {
+								_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", len(v), v)
+								mu.Unlock()
+								continue
+							}
+						}
+						_, _ = c.Write([]byte("$-1\r\n"))
+					case "HDEL":
+						removed := 0
+						if h, ok := hashes[args[1]]; ok {
+							for _, f := range args[2:] {
+								if _, exists := h[f]; exists {
+									delete(h, f)
+									removed++
+								}
+							}
+						}
+						_, _ = fmt.Fprintf(c, ":%d\r\n", removed)
+					case "SET":
+						stringsM[args[1]] = args[2]
+						delete(expiry, args[1])
+						for i := 3; i+1 < len(args); i += 2 {
+							opt := strings.ToUpper(args[i])
+							ttlVal, parseErr := strconv.ParseInt(args[i+1], 10, 64)
+							if parseErr == nil && ttlVal > 0 {
+								if opt == "EX" {
+									expiry[args[1]] = time.Now().Add(time.Duration(ttlVal) * time.Second)
+								} else if opt == "PX" {
+									expiry[args[1]] = time.Now().Add(time.Duration(ttlVal) * time.Millisecond)
+								}
+							}
+						}
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "GET":
+						if exp, ok := expiry[args[1]]; ok && !time.Now().Before(exp) {
+							delete(stringsM, args[1])
+							delete(expiry, args[1])
+						}
+						if v, ok := stringsM[args[1]]; ok {
+							_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", len(v), v)
+						} else {
+							_, _ = c.Write([]byte("$-1\r\n"))
+						}
+					case "DEL":
+						removed := 0
+						for _, k := range args[1:] {
+							if _, ok := hashes[k]; ok {
+								delete(hashes, k)
+								removed++
+							}
+							if _, ok := stringsM[k]; ok {
+								delete(stringsM, k)
+								delete(expiry, k)
+								removed++
+							}
+						}
+						_, _ = fmt.Fprintf(c, ":%d\r\n", removed)
+					default:
+						_, _ = fmt.Fprintf(c, "-ERR unsupported %s\r\n", cmd)
+					}
+					mu.Unlock()
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestCraftedCredentialsCannotDeleteBootLeaseOrOtherSessions(t *testing.T) {
+	env := setupPR1AEnv(t)
+	addr := startRouterMiniRESPServer(t)
+
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	redisUserCache := cache.NewRedisCache[models.User](rdb, "router_sec:UserToken", time.Minute, 0)
+	redisCCache := cache.NewRedisCache[string](rdb, "router_sec:CUserToken", 72*time.Hour, 0)
+	global.UserToken = redisUserCache
+	global.CUserToken = redisCCache
+
+	stopLiveness := sessionguard.StartBootLiveness(global.CUserToken, 10*time.Second, 2*time.Second)
+	defer stopLiveness()
+
+	alice := models.User{
+		Username: "alice_crafted_sec",
+		Password: cmn.PasswordEncryption("alicePass123"),
+		Name:     "Alice Sec",
+		Status:   1,
+		Role:     2,
+	}
+	bob := models.User{
+		Username: "bob_crafted_sec",
+		Password: cmn.PasswordEncryption("bobPass123"),
+		Name:     "Bob Sec",
+		Status:   1,
+		Role:     2,
+	}
+	if err := env.db.Create(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Create(&bob).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice logs in temporarily (ephemeral), Bob logs in with remember=true.
+	_, aliceLogin := env.postJSON(t, "/api/login", "", `{"username":"alice_crafted_sec","password":"alicePass123","remember":false}`)
+	if aliceLogin["code"] != float64(0) {
+		t.Fatalf("alice login failed: %#v", aliceLogin)
+	}
+	aliceEpTok := aliceLogin["data"].(map[string]interface{})["token"].(string)
+	aliceBootID, ok := sessionguard.ExtractEphemeralBootID(aliceEpTok)
+	if !ok {
+		t.Fatalf("expected valid ephemeral token for alice, got %q", aliceEpTok)
+	}
+
+	_, bobLogin := env.postJSON(t, "/api/login", "", `{"username":"bob_crafted_sec","password":"bobPass123","remember":true}`)
+	if bobLogin["code"] != float64(0) {
+		t.Fatalf("bob login failed: %#v", bobLogin)
+	}
+	bobRmTok := bobLogin["data"].(map[string]interface{})["token"].(string)
+
+	// Reload persisted bTokens for crafted attack payloads and legacy token test.
+	if err := env.db.First(&alice, alice.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.First(&bob, bob.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Also seed a real pre-PR #13 legacy token for Alice to verify backward compatibility.
+	legacyTok := "550e8400-e29b-41d4-a716-446655440000-0123456789abcdef0123456789abcdef"
+	redisCCache.Set(legacyTok, alice.Token, sessionguard.SessionDefaultTTL)
+
+	// Crafted credentials an attacker might send to /api/logout or auth endpoints:
+	craftedPayloads := []string{
+		redisCCache.BootLeaseKey(aliceBootID),
+		sessionguard.BootLivenessKey(aliceBootID),
+		"session_boot_alive:" + aliceBootID,
+		"router_sec:CUserToken",
+		bob.Token,                        // Bob's internal 32-char bToken
+		models.HashSessionToken(bobRmTok), // Bob's internal user_session token_hash
+		"ep_" + aliceBootID + "_bad",
+		"rm_not_valid_hex",
+	}
+
+	for _, crafted := range craftedPayloads {
+		if _, logoutResp := env.postJSON(t, "/api/logout", crafted, `{}`); logoutResp["code"] != float64(1001) {
+			t.Fatalf("POST /api/logout did not reject crafted token %q with 1001: %#v", crafted, logoutResp)
+		}
+		if _, authResp := env.postJSON(t, "/api/user/getInfo", crafted, `{}`); authResp["code"] != float64(1001) {
+			t.Fatalf("POST /api/user/getInfo did not reject crafted token %q with 1001: %#v", crafted, authResp)
+		}
+	}
+
+	// Verify instance boot lease is STILL intact in Redis!
+	if alive, err := redisCCache.HasBootLease(aliceBootID); err != nil || !alive {
+		t.Fatalf("crafted logout/auth compromised boot lease for bootID %s: alive=%v err=%v", aliceBootID, alive, err)
+	}
+	// Verify Alice's ephemeral session STILL works on this instance AND a live peer instance!
+	if _, infoResp := env.postJSON(t, "/api/user/getInfo", aliceEpTok, `{}`); infoResp["code"] != float64(0) {
+		t.Fatalf("Alice ephemeral session broke after crafted logout/auth attempts: %#v", infoResp)
+	}
+	peerGuard := sessionguard.NewTokenGuard()
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := env.db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+	if got, st, err := peerGuard.ResolveSession(env.db, redisUserCache, redisCCache, aliceEpTok, loadFromDB); err != nil || st != sessionguard.TokenResolveActive || got.ID != alice.ID {
+		t.Fatalf("peer instance rejected Alice ephemeral session after crafted attempts: got=%+v status=%v err=%v", got, st, err)
+	}
+	// Verify Bob's remembered session STILL works!
+	if _, bobInfo := env.postJSON(t, "/api/user/getInfo", bobRmTok, `{}`); bobInfo["code"] != float64(0) {
+		t.Fatalf("Bob remembered session broke after crafted attempts: %#v", bobInfo)
+	}
+	// Verify legitimate pre-PR #13 legacy token authenticates AND logs out cleanly!
+	if _, legInfo := env.postJSON(t, "/api/user/getInfo", legacyTok, `{}`); legInfo["code"] != float64(0) {
+		t.Fatalf("legitimate pre-PR #13 legacy token failed auth: %#v", legInfo)
+	}
+	if _, legLogout := env.postJSON(t, "/api/logout", legacyTok, `{}`); legLogout["code"] != float64(0) {
+		t.Fatalf("legitimate pre-PR #13 legacy token failed logout: %#v", legLogout)
+	}
+	if _, legAfter := env.postJSON(t, "/api/user/getInfo", legacyTok, `{}`); legAfter["code"] != float64(1001) {
+		t.Fatalf("logged-out legacy token was still accepted: %#v", legAfter)
 	}
 }

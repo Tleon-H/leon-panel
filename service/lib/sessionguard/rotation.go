@@ -29,13 +29,17 @@ const (
 
 	// EphemeralTokenPrefix identifies non-remembered cTokens bound to a server process boot ID
 	// so restarts invalidate them consistently under both memory cache and persistent Redis,
-	// while live peer instances sharing Redis verify liveness via BootLivenessKeyPrefix.
+	// while live peer instances sharing Redis verify liveness via isolated top-level boot-lease keys.
 	EphemeralTokenPrefix = "ep_"
 
-	// BootLivenessKeyPrefix is stored in shared Redis CUserToken hash with a short TTL + keepalive
-	// so live multi-instance peers recognize each other's temporary sessions while dead/restarted
-	// instances' temporary sessions are rejected.
-	BootLivenessKeyPrefix = "session_boot_alive:"
+	// BootLivenessKeyPrefix is the isolated top-level Redis key prefix for instance boot leases.
+	// Boot leases live strictly outside the CUserToken hash and use native Redis TTL.
+	BootLivenessKeyPrefix = "session_boot_lease:"
+
+	rememberTokenHexLen  = 64
+	ephemeralBootIDLen   = 16
+	ephemeralSecretLen   = 48
+	legacyIssuedTokenLen = 69 // "<uuid-36>-<md5-32>"
 
 	// DefaultBootLivenessTTL and DefaultBootLivenessRefresh govern shared Redis peer liveness.
 	DefaultBootLivenessTTL     = 30 * time.Second
@@ -70,12 +74,22 @@ const (
 	TokenResolveTransientError
 )
 
+// ClientTokenKind identifies the validated structural category of an issued client cToken.
+type ClientTokenKind int
+
+const (
+	ClientTokenInvalid ClientTokenKind = iota
+	ClientTokenRemember
+	ClientTokenEphemeral
+	ClientTokenLegacy
+)
+
 // TokenGuard encapsulates per-process backfill fencing state and process boot identity while
 // coordinating cross-process revocation via authoritative DB checks and shared-cache cleanup.
 type TokenGuard struct {
 	mu                  sync.Mutex
 	bootID              string
-	bootLivenessCache   cache.Cacher[string]
+	bootLeaseStore      cache.BootLeaseStore
 	bootLivenessTTL     time.Duration
 	bootLivenessStop    chan struct{}
 	bootLivenessDone    chan struct{}
@@ -146,22 +160,96 @@ func BuildEphemeralToken() (string, error) {
 	return defaultGuard.BuildEphemeralToken()
 }
 
-// BootLivenessKey returns the shared Redis key recording liveness for a given boot ID.
-func BootLivenessKey(bootID string) string {
-	return BootLivenessKeyPrefix + bootID
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
-// ExtractEphemeralBootID parses an ephemeral cToken ("ep_<bootID>_<rand>") and returns its boot ID.
+// IsValidRememberToken validates the exact issued format of a Remember Login cToken: "rm_<64 lower hex>".
+func IsValidRememberToken(cToken string) bool {
+	if len(cToken) != len(RememberTokenPrefix)+rememberTokenHexLen {
+		return false
+	}
+	if !strings.HasPrefix(cToken, RememberTokenPrefix) {
+		return false
+	}
+	return isLowerHex(cToken[len(RememberTokenPrefix):])
+}
+
+// ExtractEphemeralBootID validates an ephemeral cToken ("ep_<16 lower hex bootID>_<48 lower hex>")
+// and returns its boot ID. Malformed or crafted strings are strictly rejected.
 func ExtractEphemeralBootID(cToken string) (string, bool) {
-	if !strings.HasPrefix(cToken, EphemeralTokenPrefix) {
+	expectedLen := len(EphemeralTokenPrefix) + ephemeralBootIDLen + 1 + ephemeralSecretLen
+	if len(cToken) != expectedLen || !strings.HasPrefix(cToken, EphemeralTokenPrefix) {
 		return "", false
 	}
-	rest := strings.TrimPrefix(cToken, EphemeralTokenPrefix)
-	idx := strings.IndexByte(rest, '_')
-	if idx <= 0 || idx+1 >= len(rest) {
+	sepIdx := len(EphemeralTokenPrefix) + ephemeralBootIDLen
+	if cToken[sepIdx] != '_' {
 		return "", false
 	}
-	return rest[:idx], true
+	bootID := cToken[len(EphemeralTokenPrefix):sepIdx]
+	secret := cToken[sepIdx+1:]
+	if !isLowerHex(bootID) || !isLowerHex(secret) {
+		return "", false
+	}
+	return bootID, true
+}
+
+// IsValidEphemeralToken validates the exact issued format of a non-remembered cToken.
+func IsValidEphemeralToken(cToken string) bool {
+	_, ok := ExtractEphemeralBootID(cToken)
+	return ok
+}
+
+// IsValidLegacyToken validates the exact pre-PR #13 issued cToken format:
+// "<uuid-v4-36-chars>-<md5-32-lower-hex>" (total 69 chars).
+func IsValidLegacyToken(cToken string) bool {
+	if len(cToken) != legacyIssuedTokenLen {
+		return false
+	}
+	if cToken[8] != '-' || cToken[13] != '-' || cToken[18] != '-' || cToken[23] != '-' || cToken[36] != '-' {
+		return false
+	}
+	return isLowerHex(cToken[0:8]) &&
+		isLowerHex(cToken[9:13]) &&
+		isLowerHex(cToken[14:18]) &&
+		isLowerHex(cToken[19:23]) &&
+		isLowerHex(cToken[24:36]) &&
+		isLowerHex(cToken[37:69])
+}
+
+// ClassifyClientToken strictly validates cToken against the set of legitimate issued client token formats.
+// Any malformed, arbitrary, or internal key string returns ClientTokenInvalid before touching cache or DB.
+func ClassifyClientToken(cToken string) ClientTokenKind {
+	if IsValidRememberToken(cToken) {
+		return ClientTokenRemember
+	}
+	if IsValidEphemeralToken(cToken) {
+		return ClientTokenEphemeral
+	}
+	if IsValidLegacyToken(cToken) {
+		return ClientTokenLegacy
+	}
+	return ClientTokenInvalid
+}
+
+// IsValidClientToken reports whether cToken matches a legitimate issued client token format.
+func IsValidClientToken(cToken string) bool {
+	return ClassifyClientToken(cToken) != ClientTokenInvalid
+}
+
+// BootLivenessKey returns the unprefixed top-level Redis boot-lease key suffix for bootID.
+// When using a Redis BootLeaseStore, call leaseStore.BootLeaseKey(bootID) for the full prefixed key.
+func BootLivenessKey(bootID string) string {
+	return BootLivenessKeyPrefix + bootID
 }
 
 // CurrentBootID returns this guard's active process boot ID.
@@ -181,9 +269,9 @@ func (g *TokenGuard) IsCurrentBootEphemeralToken(cToken string) bool {
 	return bootID == g.CurrentBootID()
 }
 
-// StartBootLiveness registers this guard's boot ID in a shared cache (Redis) with a short TTL and
-// background keepalive ticker. Calling the returned stop func (or StopBootLiveness) terminates the
-// keepalive cleanly and immediately deletes the liveness key from Redis.
+// StartBootLiveness registers this guard's boot ID in a dedicated isolated Redis boot-lease keyspace
+// with native Redis TTL and a background keepalive ticker. Calling the returned stop func (or
+// StopBootLiveness) terminates the keepalive cleanly and immediately deletes the boot lease key.
 func (g *TokenGuard) StartBootLiveness(
 	cUserTokenCache cache.Cacher[string],
 	ttl time.Duration,
@@ -193,13 +281,17 @@ func (g *TokenGuard) StartBootLiveness(
 	if cUserTokenCache == nil || !cUserTokenCache.IsShared() {
 		return func() {}
 	}
+	leaseStore, ok := cUserTokenCache.(cache.BootLeaseStore)
+	if !ok {
+		return func() {}
+	}
 	if ttl <= 0 {
 		ttl = DefaultBootLivenessTTL
 	}
 	if refreshInterval <= 0 || refreshInterval >= ttl {
 		refreshInterval = ttl / 3
 		if refreshInterval <= 0 {
-			refreshInterval = time.Second
+			refreshInterval = 10 * time.Millisecond
 		}
 	}
 
@@ -208,13 +300,13 @@ func (g *TokenGuard) StartBootLiveness(
 
 	g.mu.Lock()
 	boot := g.bootID
-	g.bootLivenessCache = cUserTokenCache
+	g.bootLeaseStore = leaseStore
 	g.bootLivenessTTL = ttl
 	g.bootLivenessStop = stopCh
 	g.bootLivenessDone = doneCh
 	g.mu.Unlock()
 
-	cUserTokenCache.Set(BootLivenessKey(boot), "1", ttl)
+	_ = leaseStore.SetBootLease(boot, ttl)
 
 	go func() {
 		defer close(doneCh)
@@ -225,7 +317,7 @@ func (g *TokenGuard) StartBootLiveness(
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				cUserTokenCache.Set(BootLivenessKey(g.CurrentBootID()), "1", ttl)
+				_ = leaseStore.SetBootLease(g.CurrentBootID(), ttl)
 			}
 		}
 	}()
@@ -246,18 +338,18 @@ func (g *TokenGuard) stopBootLivenessMatching(expectedStop chan struct{}) {
 	}
 	stopCh := g.bootLivenessStop
 	doneCh := g.bootLivenessDone
-	livenessCache := g.bootLivenessCache
+	leaseStore := g.bootLeaseStore
 	boot := g.bootID
 	g.bootLivenessStop = nil
 	g.bootLivenessDone = nil
-	g.bootLivenessCache = nil
+	g.bootLeaseStore = nil
 	g.bootLivenessTTL = 0
 	g.mu.Unlock()
 
 	close(stopCh)
 	<-doneCh
-	if livenessCache != nil {
-		_ = livenessCache.DeleteErr(BootLivenessKey(boot))
+	if leaseStore != nil {
+		_ = leaseStore.DeleteBootLease(boot)
 	}
 }
 
@@ -284,16 +376,16 @@ func (g *TokenGuard) RotateBootID() {
 		nextBoot = newBootID()
 	}
 	oldBoot := g.bootID
-	livenessCache := g.bootLivenessCache
+	leaseStore := g.bootLeaseStore
 	livenessTTL := g.bootLivenessTTL
 	g.bootID = nextBoot
 	g.globalEpoch++
 	g.mu.Unlock()
 
-	if livenessCache != nil {
-		_ = livenessCache.DeleteErr(BootLivenessKey(oldBoot))
+	if leaseStore != nil {
+		_ = leaseStore.DeleteBootLease(oldBoot)
 		if livenessTTL > 0 {
-			livenessCache.Set(BootLivenessKey(nextBoot), "1", livenessTTL)
+			_ = leaseStore.SetBootLease(nextBoot, livenessTTL)
 		}
 	}
 }
@@ -550,10 +642,11 @@ func EvictUserToken(userTokenCache cache.Cacher[models.User], bToken string) {
 	defaultGuard.RevokeToken(userTokenCache, bToken)
 }
 
-// RevokeClientSession fences a single client cToken locally and deletes it from CUserToken cache,
+// RevokeClientSession fences a single validated client cToken locally and deletes it from CUserToken cache,
 // propagating any underlying cache deletion error (e.g. Redis HDEL failure) to the caller.
+// Malformed or internal-key strings are strictly ignored before touching cache.
 func (g *TokenGuard) RevokeClientSession(cUserTokenCache cache.Cacher[string], cToken string) error {
-	if cToken == "" {
+	if !IsValidClientToken(cToken) {
 		return nil
 	}
 	now := time.Now()
@@ -813,7 +906,11 @@ func (g *TokenGuard) ResolveTokenUser(
 		return models.User{}, TokenResolveInvalid, nil
 	}
 	if cToken != "" {
-		if _, stillPresent := cUserTokenCache.Get(cToken); !stillPresent {
+		_, stillPresent, readErr := cUserTokenCache.GetErr(cToken)
+		if readErr != nil {
+			return models.User{}, TokenResolveTransientError, readErr
+		}
+		if !stillPresent {
 			return models.User{}, TokenResolveInvalid, nil
 		}
 	}
@@ -845,32 +942,47 @@ func (g *TokenGuard) ResolveSession(
 	cToken string,
 	loadFromDB func(string) (models.User, error),
 ) (models.User, TokenResolveStatus, error) {
-	if cToken == "" || userTokenCache == nil || cUserTokenCache == nil || loadFromDB == nil {
+	if userTokenCache == nil || cUserTokenCache == nil || loadFromDB == nil {
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
+	// Strictly validate issued client token format BEFORE touching any cache, lease store, or DB.
+	tokenKind := ClassifyClientToken(cToken)
+	if tokenKind == ClientTokenInvalid {
 		return models.User{}, TokenResolveInvalid, nil
 	}
 
 	// Persistent Remember Login tokens: strictly authoritative DB user_session verification.
-	if strings.HasPrefix(cToken, RememberTokenPrefix) {
+	if tokenKind == ClientTokenRemember {
 		return g.resolvePersistedSession(db, userTokenCache, cUserTokenCache, cToken, loadFromDB)
 	}
 
 	// Ephemeral non-remembered tokens:
 	//   - Under memory-only cache, must match this process's current boot ID.
 	//   - Under shared Redis, either match this process's boot ID OR belong to a live peer whose
-	//     shared boot-liveness key (session_boot_alive:<bootID>) is still present in Redis;
-	//     only if that issuing instance is dead/restarted (liveness key absent) reject & delete.
-	if strings.HasPrefix(cToken, EphemeralTokenPrefix) {
-		tokenBootID, validFormat := ExtractEphemeralBootID(cToken)
-		if !validFormat {
-			cUserTokenCache.Delete(cToken)
-			return models.User{}, TokenResolveInvalid, nil
-		}
+	//     isolated top-level Redis boot lease exists (verified via BootLeaseStore.HasBootLease).
+	//   - Transient Redis read/network errors fail closed for THIS request only (TokenResolveTransientError)
+	//     and NEVER delete the shared temporary session key.
+	//   - Only when Redis authoritatively confirms (err == nil && !peerAlive) that the issuing peer's
+	//     boot lease is absent do we delete the stale temporary session key.
+	if tokenKind == ClientTokenEphemeral {
+		tokenBootID, _ := ExtractEphemeralBootID(cToken)
 		if tokenBootID != g.CurrentBootID() {
 			if !cUserTokenCache.IsShared() {
 				cUserTokenCache.Delete(cToken)
 				return models.User{}, TokenResolveInvalid, nil
 			}
-			if _, peerAlive := cUserTokenCache.Get(BootLivenessKey(tokenBootID)); !peerAlive {
+			leaseStore, ok := cUserTokenCache.(cache.BootLeaseStore)
+			if !ok {
+				return models.User{}, TokenResolveTransientError, errors.New("shared session cache does not support isolated boot leases")
+			}
+			peerAlive, leaseErr := leaseStore.HasBootLease(tokenBootID)
+			if leaseErr != nil {
+				// Transient Redis error: fail closed for this request WITHOUT deleting cToken.
+				return models.User{}, TokenResolveTransientError, leaseErr
+			}
+			if !peerAlive {
+				// Authoritative lease absence: issuing instance shut down, restarted, or lease TTL expired.
 				cUserTokenCache.Delete(cToken)
 				return models.User{}, TokenResolveInvalid, nil
 			}
@@ -883,15 +995,23 @@ func (g *TokenGuard) ResolveSession(
 			cUserTokenCache.Delete(cToken)
 			return models.User{}, TokenResolveInvalid, nil
 		}
-		bToken, ok := cUserTokenCache.Get(cToken)
+		bToken, ok, readErr := cUserTokenCache.GetErr(cToken)
+		if readErr != nil {
+			// Transient Redis read/parse error: fail closed for this request WITHOUT deleting cToken.
+			return models.User{}, TokenResolveTransientError, readErr
+		}
 		if !ok || bToken == "" {
 			return models.User{}, TokenResolveInvalid, nil
 		}
 		return g.ResolveTokenUser(userTokenCache, cUserTokenCache, cToken, bToken, loadFromDB)
 	}
 
-	// Unprefixed legacy/test tokens: hot cache fast path with DB user_session fallback on miss.
-	if bToken, ok := cUserTokenCache.Get(cToken); ok && bToken != "" {
+	// Legitimate pre-PR #13 legacy tokens: hot cache fast path with DB user_session fallback on miss.
+	bToken, ok, readErr := cUserTokenCache.GetErr(cToken)
+	if readErr != nil {
+		return models.User{}, TokenResolveTransientError, readErr
+	}
+	if ok && bToken != "" {
 		if !cUserTokenCache.IsShared() {
 			g.mu.Lock()
 			cRevoked := g.isCTokenRevokedLocked(cToken, time.Now())
@@ -986,6 +1106,8 @@ verifyActiveUser:
 	}
 
 	// Atomic CAS sliding renewal for actively used remembered sessions (at most once per 24h).
+	// The clock (g.now) is sampled STRICTLY AFTER acquiring the DB write/row lock inside
+	// ExtendUserSessionExpiryCAS so a request queued on a lock past expires_at can never extend it.
 	expiresAt := session.ExpiresAt
 	now = g.now()
 	if session.RememberMe && expiresAt.Sub(now) < RememberSessionRenewWindow {
@@ -995,46 +1117,40 @@ verifyActiveUser:
 		if renewHook != nil {
 			renewHook(cToken)
 		}
-		// Re-read current time right before CAS write so a delayed request past expires_at
-		// can never extend an already-expired session (enforced in both Go and SQL WHERE).
-		renewNow := g.now()
-		extended := models.NormalizeSessionExpiry(renewNow.Add(RememberSessionTTL))
-		if extended.After(expiresAt) {
-			updated, extErr := models.ExtendUserSessionExpiryCAS(
-				db,
-				session.TokenHash,
-				session.UserID,
-				session.BToken,
-				session.ExpiresAt,
-				renewNow,
-				extended,
-			)
-			if extErr != nil {
-				// Transient DB write failure: keep the observed authoritative expiresAt rather than guessing.
-				expiresAt = session.ExpiresAt
-			} else if updated {
-				expiresAt = extended
-			} else {
-				// CAS affected 0 rows: re-read the authoritative DB row to distinguish concurrent renewal
-				// from concurrent logout/revocation/expiry.
-				freshSession, reErr := models.FindUserSessionByToken(db, cToken)
-				if errors.Is(reErr, gorm.ErrRecordNotFound) {
-					_ = g.RevokeClientSession(cUserTokenCache, cToken)
-					return models.User{}, TokenResolveInvalid, nil
-				}
-				if reErr != nil {
-					return models.User{}, TokenResolveTransientError, reErr
-				}
-				freshNow := g.now()
-				if freshSession.UserID != session.UserID || freshSession.BToken != session.BToken || !freshNow.Before(freshSession.ExpiresAt) {
-					if !freshNow.Before(freshSession.ExpiresAt) {
-						_, _ = models.DeleteExpiredUserSessionByToken(db, cToken, freshSession.ExpiresAt)
-					}
-					_ = g.RevokeClientSession(cUserTokenCache, cToken)
-					return models.User{}, TokenResolveInvalid, nil
-				}
-				expiresAt = freshSession.ExpiresAt
+		updated, extended, extErr := models.ExtendUserSessionExpiryCAS(
+			db,
+			session.TokenHash,
+			session.UserID,
+			session.BToken,
+			session.ExpiresAt,
+			g.now,
+			RememberSessionTTL,
+		)
+		if extErr != nil {
+			// Transient DB write failure: keep the observed authoritative expiresAt rather than guessing.
+			expiresAt = session.ExpiresAt
+		} else if updated {
+			expiresAt = extended
+		} else {
+			// CAS affected 0 rows: re-read the authoritative DB row to distinguish concurrent renewal
+			// from concurrent logout/revocation/expiry.
+			freshSession, reErr := models.FindUserSessionByToken(db, cToken)
+			if errors.Is(reErr, gorm.ErrRecordNotFound) {
+				_ = g.RevokeClientSession(cUserTokenCache, cToken)
+				return models.User{}, TokenResolveInvalid, nil
 			}
+			if reErr != nil {
+				return models.User{}, TokenResolveTransientError, reErr
+			}
+			freshNow := g.now()
+			if freshSession.UserID != session.UserID || freshSession.BToken != session.BToken || !freshNow.Before(freshSession.ExpiresAt) {
+				if !freshNow.Before(freshSession.ExpiresAt) {
+					_, _ = models.DeleteExpiredUserSessionByToken(db, cToken, freshSession.ExpiresAt)
+				}
+				_ = g.RevokeClientSession(cUserTokenCache, cToken)
+				return models.User{}, TokenResolveInvalid, nil
+			}
+			expiresAt = freshSession.ExpiresAt
 		}
 	}
 
@@ -1120,15 +1236,15 @@ func FlushInstanceSessionNamespace(
 
 	defaultGuard.mu.Lock()
 	defaultGuard.globalEpoch++
-	livenessCache := defaultGuard.bootLivenessCache
+	leaseStore := defaultGuard.bootLeaseStore
 	livenessTTL := defaultGuard.bootLivenessTTL
 	newBoot := defaultGuard.bootID
 	defaultGuard.mu.Unlock()
 
-	// Re-register this live instance's new boot ID after flushing the namespace so future
+	// Re-register this live instance's new boot ID in the isolated lease keyspace so future
 	// ephemeral sessions from this process stay routable across peers.
-	if livenessCache != nil && livenessTTL > 0 {
-		livenessCache.Set(BootLivenessKey(newBoot), "1", livenessTTL)
+	if leaseStore != nil && livenessTTL > 0 {
+		_ = leaseStore.SetBootLease(newBoot, livenessTTL)
 	}
 	return nil
 }
