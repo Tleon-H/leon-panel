@@ -35,8 +35,13 @@ RUN go mod download
 COPY ./service .
 
 RUN for f in bindata.go assets/bindata.go; do \
-        if [ -f "$f" ] && head -n 5 "$f" | grep -q "go-bindata"; then \
-            rm -f "$f"; \
+        if [ -f "$f" ]; then \
+            line1="$(sed -n '1p' "$f" | tr -d '\r')"; \
+            line2="$(sed -n '2p' "$f" | tr -d '\r')"; \
+            if printf '%s\n' "$line1" | grep -Eq '^// Code generated for package [A-Za-z_][A-Za-z0-9_]* by go-bindata DO NOT EDIT\. \(@generated\)$' \
+                && [ "$line2" = "// sources:" ]; then \
+                rm -f "$f"; \
+            fi; \
         fi; \
     done \
     && CGO_ENABLED=1 go build -o leon-panel --ldflags="-X leon-panel/global.RUNCODE=release -X leon-panel/global.ISDOCKER=docker" main.go

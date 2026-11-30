@@ -32,11 +32,16 @@ buildFrontend() {
 
 cleanupLegacyBindata() {
   local serviceDir="${1:-$REPO/service}"
-  local f
+  local f line1 line2
   for f in "$serviceDir/bindata.go" "$serviceDir/assets/bindata.go"; do
-    if [ -f "$f" ] && head -n 5 "$f" | grep -q "go-bindata"; then
-      echo "Removing legacy generated file: $f"
-      rm -f "$f"
+    if [ -f "$f" ]; then
+      line1="$(sed -n '1p' "$f" | tr -d '\r')"
+      line2="$(sed -n '2p' "$f" | tr -d '\r')"
+      if printf '%s\n' "$line1" | grep -Eq '^// Code generated for package [A-Za-z_][A-Za-z0-9_]* by go-bindata DO NOT EDIT\. \(@generated\)$' \
+        && [ "$line2" = "// sources:" ]; then
+        echo "Removing legacy generated file: $f"
+        rm -f "$f"
+      fi
     fi
   done
 }
