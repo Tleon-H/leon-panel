@@ -1451,11 +1451,15 @@ export function resolveCardAppearance(
     ? fallbackPrimary
     : pickReadableTextColor(backgroundColor, theme.canvasFallback, '#0f172a', '#ffffff')
 
+  const isCardModeAdapted = Boolean(colorMode)
+    && !hasCustomBackground
+    && (colorMode === 'light') !== SURFACE_DEFAULTS[theme.cardSurface].isLightCard
+
   let textColor: string
   if (isDefaultWhite) {
     textColor = safePrimary
   }
-  else if (!colorMode && !isPresetTextProtectionActive(rawConfig)) {
+  else if (!isPresetTextProtectionActive(rawConfig) && !isCardModeAdapted) {
     textColor = configuredText
   }
   else {
@@ -1526,7 +1530,10 @@ export function resolveSmallTitleColor(
   if (isDefaultWhite)
     return fallback
 
-  if (!colorMode && !isPresetTextProtectionActive(rawConfig))
+  const hasUnknownCustomWallpaperTone = !isPresetTextProtectionActive(rawConfig)
+    && Boolean(rawConfig.backgroundImageSrc?.trim())
+
+  if (!isPresetTextProtectionActive(rawConfig) && (!colorMode || hasUnknownCustomWallpaperTone))
     return configured
 
   // Bidirectional contrast check against the actual wallpaper tone/canvas:

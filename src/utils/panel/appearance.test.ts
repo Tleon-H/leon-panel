@@ -1057,6 +1057,31 @@ test('custom wallpapers, custom card colors, and per-item colors remain intact a
   assert.equal(perItemCard.hasCustomBackground, true)
   assert.equal(perItemCard.backgroundColor, '#18A058')
   assert.ok(contrastRatio(perItemCard.textColor, '#18A058') >= 3.2)
+
+  // Legacy config with custom bright wallpaper, unknown wallpaperTone, and explicit dark label (#000000)
+  // must preserve #000000 small-icon labels in both Light and Dark modes instead of overwriting them
+  // against an assumed dark canvasFallback.
+  const legacyUnknownToneBrightBg = normalizePanelAppearance({
+    ...legacyConfig(),
+    backgroundImageSrc: '/uploads/my-bright-photo.jpg',
+    iconTextColor: '#000000',
+  })
+  assert.equal(legacyUnknownToneBrightBg.wallpaperTone, undefined)
+  assert.equal(resolveSmallTitleColor(legacyUnknownToneBrightBg, 'light'), '#000000')
+  assert.equal(resolveSmallTitleColor(legacyUnknownToneBrightBg, 'dark'), '#000000')
+  assert.equal(resolveCardAppearance(legacyUnknownToneBrightBg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'light').textColor, '#000000')
+  assert.equal(resolveCardAppearance(legacyUnknownToneBrightBg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'dark').textColor, '#000000')
+
+  // However, if a legacy default card adapts to Light Mode white surface while configured text is pale (#e2e8f0),
+  // card text protection still prevents unreadable light-on-light text.
+  const legacyPaleText = normalizePanelAppearance({
+    ...legacyConfig(),
+    backgroundImageSrc: '/uploads/custom-photo.jpg',
+    iconTextColor: '#e2e8f0',
+  })
+  const adaptedLightCard = resolveCardAppearance(legacyPaleText, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'light')
+  assert.equal(adaptedLightCard.isLightSurface, true)
+  assert.ok(contrastRatio(adaptedLightCard.textColor, adaptedLightCard.backgroundColor) >= 4.5)
 })
 
 test('all presets and default surface satisfy WCAG AA readability in both Dark and Light modes', () => {
