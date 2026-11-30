@@ -7,6 +7,7 @@ import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
   LEGACY_DEFAULT_CARD_BG,
+  PRESET_COUNTERPART_MAP,
   applyAppearancePreset,
   applyCardSurfaceDefaults,
   applyThemePackJson,
@@ -16,6 +17,7 @@ import {
   exportThemePackJson,
   inferWallpaperToneFromSrc,
   isLegacyDefaultCardBackground,
+  isLightColor,
   isPanelStateOwnedByAccount,
   normalizePanelAppearance,
   parseThemePackJson,
@@ -953,4 +955,186 @@ test('bauhaus badge sizing, small icon title ellipsis, mobile dock padding, and 
       `missing local SVG sprite file for AppStarter icon "${rawIcon}": src/assets/svg-icons/${filename}`,
     )
   }
+})
+
+test('built-in dark and light colorMode cleanly adapts light and dark presets without losing preset geometry', () => {
+  const lightPresetIds = APPEARANCE_PRESET_IDS.filter(id => APPEARANCE_PRESETS[id].wallpaper.wallpaperTone === 'light')
+  const darkPresetIds = APPEARANCE_PRESET_IDS.filter(id => APPEARANCE_PRESETS[id].wallpaper.wallpaperTone === 'dark')
+
+  // Switching to Dark Mode while on any light preset must turn canvas, wallpaper, cards, search, and controls dark
+  for (const id of lightPresetIds) {
+    const cfg = applyAppearancePreset(legacyConfig(), id)
+    const darkResolved = resolveHomepageThemeVars(cfg, 'dark')
+    const counterpart = APPEARANCE_PRESETS[PRESET_COUNTERPART_MAP[id]]
+
+    assert.equal(darkResolved.isLightCanvas, false, `${id} should have dark canvas in dark mode`)
+    assert.equal(darkResolved.isLightCard, false, `${id} should have dark cards in dark mode`)
+    assert.equal(darkResolved.wallpaperSrc, counterpart.wallpaper.backgroundImageSrc)
+    assert.equal(isLightColor(darkResolved.searchBackground, darkResolved.canvasFallback), false)
+    assert.equal(isLightColor(darkResolved.controlBackground, darkResolved.canvasFallback), false)
+    // Preset geometry & accent identity preserved
+    assert.equal(darkResolved.card.borderRadius, APPEARANCE_PRESETS[id].cardStyle.cardBorderRadius)
+    assert.equal(darkResolved.card.blur, APPEARANCE_PRESETS[id].cardStyle.cardBlur)
+    assert.equal(darkResolved.card.accentColor, APPEARANCE_PRESETS[id].cardStyle.cardAccentColor)
+
+    const card = resolveCardAppearance(cfg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'dark')
+    assert.equal(card.isLightSurface, false)
+    assert.ok(contrastRatio(card.textColor, card.backgroundColor, darkResolved.canvasFallback) >= 4.5)
+    assert.ok(contrastRatio(card.secondaryTextColor, card.backgroundColor, darkResolved.canvasFallback) >= 4.5)
+  }
+
+  // Switching to Light Mode while on any dark preset (including default obsidian-slate) must turn homepage light
+  for (const id of darkPresetIds) {
+    const cfg = applyAppearancePreset(legacyConfig(), id)
+    const lightResolved = resolveHomepageThemeVars(cfg, 'light')
+    const counterpart = APPEARANCE_PRESETS[PRESET_COUNTERPART_MAP[id]]
+
+    assert.equal(lightResolved.isLightCanvas, true, `${id} should have light canvas in light mode`)
+    assert.equal(lightResolved.isLightCard, true, `${id} should have light cards in light mode`)
+    assert.equal(lightResolved.wallpaperSrc, counterpart.wallpaper.backgroundImageSrc)
+    assert.equal(isLightColor(lightResolved.searchBackground, lightResolved.canvasFallback), true)
+    assert.equal(isLightColor(lightResolved.controlBackground, lightResolved.canvasFallback), true)
+    // Preset geometry & accent identity preserved
+    assert.equal(lightResolved.card.borderRadius, APPEARANCE_PRESETS[id].cardStyle.cardBorderRadius)
+    assert.equal(lightResolved.card.blur, APPEARANCE_PRESETS[id].cardStyle.cardBlur)
+    assert.equal(lightResolved.card.accentColor, APPEARANCE_PRESETS[id].cardStyle.cardAccentColor)
+
+    const card = resolveCardAppearance(cfg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'light')
+    assert.equal(card.isLightSurface, true)
+    assert.ok(contrastRatio(card.textColor, card.backgroundColor, lightResolved.canvasFallback) >= 4.5)
+    assert.ok(contrastRatio(card.secondaryTextColor, card.backgroundColor, lightResolved.canvasFallback) >= 4.5)
+  }
+
+  // Midnight Graphite default mask (0.15) resets to counterpart Mist Paper mask (0) in light mode,
+  // while an explicit user-customized mask (0.5) is preserved.
+  const midnightDefault = applyAppearancePreset(legacyConfig(), 'midnight-graphite')
+  assert.equal(resolveHomepageThemeVars(midnightDefault, 'light').wallpaperMaskColor, 'rgba(0,0,0,0)')
+  const midnightCustomMask = { ...midnightDefault, backgroundMaskNumber: 0.5 }
+  assert.equal(resolveHomepageThemeVars(midnightCustomMask, 'light').wallpaperMaskColor, 'rgba(0,0,0,0.5)')
+})
+
+test('custom wallpapers, custom card colors, and per-item colors remain intact and readable across Dark and Light modes', () => {
+  // Custom bright photo wallpaper in Dark Mode: URL preserved, protective dark scrim added, white chrome text
+  const customBrightPhoto = normalizePanelAppearance({
+    ...applyAppearancePreset(legacyConfig(), 'alabaster-paper'),
+    backgroundImageSrc: '/uploads/bright-beach.webp',
+    backgroundMaskNumber: 0,
+    wallpaperTone: 'light',
+  })
+  const brightInDark = resolveHomepageThemeVars(customBrightPhoto, 'dark')
+  assert.equal(brightInDark.wallpaperSrc, '/uploads/bright-beach.webp')
+  assert.equal(brightInDark.wallpaperMaskColor, 'rgba(9,11,16,0.48)')
+  assert.equal(brightInDark.isLightCanvas, false)
+  assert.equal(brightInDark.isLightCard, false)
+  assert.equal(brightInDark.cssVars['--leon-chrome-text'], '#ffffff')
+
+  // Custom dark photo wallpaper in Light Mode: URL preserved, white chrome text stays readable over dark photo,
+  // while cards, search bar, and controls adapt to Light Mode
+  const customDarkPhoto = normalizePanelAppearance({
+    ...legacyConfig(),
+    backgroundImageSrc: '/uploads/night-sky.webp',
+    wallpaperTone: 'dark',
+  })
+  const darkPhotoInLight = resolveHomepageThemeVars(customDarkPhoto, 'light')
+  assert.equal(darkPhotoInLight.wallpaperSrc, '/uploads/night-sky.webp')
+  assert.equal(darkPhotoInLight.isLightCanvas, false)
+  assert.equal(darkPhotoInLight.isLightCard, true)
+  assert.equal(darkPhotoInLight.cssVars['--leon-chrome-text'], '#ffffff')
+  assert.equal(isLightColor(darkPhotoInLight.searchBackground, darkPhotoInLight.canvasFallback), true)
+  assert.equal(isLightColor(darkPhotoInLight.controlBackground, darkPhotoInLight.canvasFallback), true)
+
+  // Custom translucent light card background preserves alpha when adapted to Dark Mode
+  const customCardAlpha = normalizePanelAppearance({
+    ...applyAppearancePreset(legacyConfig(), 'alabaster-paper'),
+    cardBackgroundColor: 'rgba(255, 240, 245, 0.72)',
+  })
+  const adaptedDark = resolveHomepageThemeVars(customCardAlpha, 'dark')
+  assert.equal(adaptedDark.isLightCard, false)
+  assert.match(adaptedDark.card.backgroundColor, /rgba\([^,]+,\s*[^,]+,\s*[^,]+,\s*0\.72\)/)
+
+  // Per-item custom brand color stays intact while guaranteeing WCAG text contrast
+  const perItemCard = resolveCardAppearance(customBrightPhoto, { backgroundColor: '#18A058' }, 'dark')
+  assert.equal(perItemCard.hasCustomBackground, true)
+  assert.equal(perItemCard.backgroundColor, '#18A058')
+  assert.ok(contrastRatio(perItemCard.textColor, '#18A058') >= 3.2)
+})
+
+test('all presets and default surface satisfy WCAG AA readability in both Dark and Light modes', () => {
+  const modes = ['dark', 'light'] as const
+  const configs: Array<{ label: string; cfg: AppearancePanelConfig }> = [
+    { label: 'default', cfg: normalizePanelAppearance(legacyConfig()) },
+    ...APPEARANCE_PRESET_IDS.map(id => ({
+      label: id,
+      cfg: applyAppearancePreset(legacyConfig(), id),
+    })),
+  ]
+
+  for (const mode of modes) {
+    for (const { label, cfg } of configs) {
+      const theme = resolveHomepageThemeVars(cfg, mode)
+      const card = resolveCardAppearance(cfg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, mode)
+      const smallTitle = resolveSmallTitleColor(cfg, mode)
+      const infoBg = resolveIconBadgeBackgroundColor(cfg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, mode)
+      const infoFg = resolveIconForegroundColor(infoBg, theme.canvasFallback)
+      const smallBg = resolveSmallIconBackgroundColor(cfg, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, undefined, mode)
+      const smallFg = resolveIconForegroundColor(smallBg, theme.canvasFallback)
+
+      assert.ok(
+        contrastRatio(theme.cssVars['--leon-chrome-text'], theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) chrome contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(card.textColor, card.backgroundColor, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) card title contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(card.secondaryTextColor, card.backgroundColor, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) card desc contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(theme.searchTextColor, theme.searchBackground, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) search contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(theme.controlTextColor, theme.controlBackground, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) control contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(smallTitle, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) small title contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(infoFg, infoBg, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) detail icon contrast too low`,
+      )
+      assert.ok(
+        contrastRatio(smallFg, smallBg, theme.canvasFallback) >= 4.5,
+        `${label} (${mode}) small icon contrast too low`,
+      )
+    }
+  }
+})
+
+test('home, AppIcon, SystemMonitor, and Style sandbox wire useThemeMode into theme resolution', () => {
+  const home = source('src/views/home/index.vue')
+  const appIcon = source('src/views/home/components/AppIcon/index.vue')
+  const monitor = source('src/components/deskModule/SystemMonitor/index.vue')
+  const monitorItem = source('src/components/deskModule/SystemMonitor/AppIconSystemMonitor/index.vue')
+  const style = source('src/components/apps/Style/index.vue')
+
+  assert.match(home, /useThemeMode\(/)
+  assert.match(home, /resolveHomepageThemeVars\(activePanelConfig\.value,\s*colorMode\.value\)/)
+  assert.match(home, /homepageTheme\.wallpaperSrc/)
+  assert.match(home, /homepageTheme\.wallpaperMaskColor/)
+  assert.match(appIcon, /useThemeMode\(/)
+  assert.match(appIcon, /resolveCardAppearance\(effectiveConfig\.value,\s*props\.itemInfo\?\.icon,\s*colorMode\.value\)/)
+  assert.match(appIcon, /resolveSmallTitleColor\(effectiveConfig\.value,\s*colorMode\.value\)/)
+  assert.match(monitor, /useThemeMode\(/)
+  assert.match(monitor, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
+  assert.match(monitorItem, /useThemeMode\(/)
+  assert.match(monitorItem, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
+  assert.match(style, /useThemeMode\(/)
+  assert.match(style, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
+  assert.match(style, /activeHomepageTheme\.value\.wallpaperSrc/)
+  assert.match(style, /activeHomepageTheme\.value\.wallpaperMaskColor/)
 })

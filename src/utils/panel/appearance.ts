@@ -13,6 +13,7 @@ export type CardSurfacePresetId = 'default' | AppearancePresetId
 export type IconBadgeStyleId = 'default' | 'precision' | 'bauhaus' | 'glass' | 'soft' | 'outline'
 export type PanelLayoutMode = 'standard' | 'compact' | 'dock'
 export type WallpaperTone = 'dark' | 'light'
+export type ThemeColorMode = 'dark' | 'light'
 
 export interface AppearancePresetScopes {
   wallpaper: boolean
@@ -113,6 +114,8 @@ export interface HomepageThemeResolution {
   isLightCanvas: boolean
   isLightCard: boolean
   canvasFallback: string
+  wallpaperSrc: string
+  wallpaperMaskColor: string
   cardSurface: CardSurfacePresetId
   iconBadgeStyle: IconBadgeStyleId
   iconBadgeBackground: string
@@ -156,6 +159,19 @@ export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
   'mist-paper',
   'midnight-graphite',
 ]
+
+export const PRESET_COUNTERPART_MAP: Record<AppearancePresetId, AppearancePresetId> = {
+  'obsidian-slate': 'alabaster-paper',
+  'alabaster-paper': 'obsidian-slate',
+  'bauhaus-grid': 'mono-ink',
+  'swiss-paper': 'mono-ink',
+  'mono-ink': 'swiss-paper',
+  'blueprint-slate': 'nordic-stone',
+  'nordic-stone': 'blueprint-slate',
+  'ocean-glass': 'mist-paper',
+  'mist-paper': 'midnight-graphite',
+  'midnight-graphite': 'mist-paper',
+}
 
 export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefinition> = {
   'obsidian-slate': {
@@ -739,15 +755,50 @@ export function hasSelectedScope(scopes: AppearancePresetScopes): boolean {
   return scopes.wallpaper || scopes.cardStyle || scopes.iconStyle
 }
 
-export function inferWallpaperToneFromSrc(src?: string | null): WallpaperTone {
+const DEFAULT_LIGHT_SURFACE_TOKENS: CardSurfaceTokens = {
+  surface: 'default',
+  backgroundColor: 'rgba(255, 255, 255, 0.88)',
+  borderColor: 'rgba(15, 23, 42, 0.12)',
+  borderWidth: '1px',
+  blur: 0,
+  borderRadius: 16,
+  accentColor: '#0284c7',
+  shadow: '0 4px 16px rgba(15, 23, 42, 0.08)',
+  hoverShadow: '0 10px 24px rgba(15, 23, 42, 0.14)',
+  hoverBorderColor: 'rgba(15, 23, 42, 0.22)',
+  defaultTextColor: '#0f172a',
+  secondaryTextColor: '#475569',
+  isLightCard: true,
+}
+
+const BUILTIN_CARD_BG_SET = new Set<string>([
+  LEGACY_DEFAULT_CARD_BG.toLowerCase(),
+  DEFAULT_LIGHT_SURFACE_TOKENS.backgroundColor.toLowerCase(),
+  ...Object.values(SURFACE_DEFAULTS).map(item => item.backgroundColor.trim().toLowerCase()),
+])
+
+const BUILTIN_CARD_BORDER_SET = new Set<string>([
+  'transparent',
+  DEFAULT_LIGHT_SURFACE_TOKENS.borderColor.toLowerCase(),
+  ...Object.values(SURFACE_DEFAULTS).map(item => item.borderColor.trim().toLowerCase()),
+])
+
+export function findBuiltinWallpaperPresetId(src?: string | null): AppearancePresetId | null {
   if (!src)
-    return 'dark'
+    return null
   const trimmed = src.trim()
   for (const id of APPEARANCE_PRESET_IDS) {
-    const preset = APPEARANCE_PRESETS[id]
-    if (trimmed === preset.wallpaper.backgroundImageSrc || trimmed.endsWith(preset.wallpaper.backgroundImageSrc))
-      return preset.wallpaper.wallpaperTone
+    const presetSrc = APPEARANCE_PRESETS[id].wallpaper.backgroundImageSrc
+    if (trimmed === presetSrc || trimmed.endsWith(presetSrc))
+      return id
   }
+  return null
+}
+
+export function inferWallpaperToneFromSrc(src?: string | null): WallpaperTone {
+  const presetId = findBuiltinWallpaperPresetId(src)
+  if (presetId)
+    return APPEARANCE_PRESETS[presetId].wallpaper.wallpaperTone
   return 'dark'
 }
 
@@ -995,41 +1046,172 @@ export function resolveIconForegroundColor(
   return pickReadableTextColor(effectiveBg, canvasFallback, '#000000', '#ffffff')
 }
 
-export function resolveHomepageThemeVars(rawConfig: AppearancePanelConfig): HomepageThemeResolution {
+function formatRgbaColor(r: number, g: number, b: number, a: number): string {
+  const cr = Math.max(0, Math.min(255, Math.round(r)))
+  const cg = Math.max(0, Math.min(255, Math.round(g)))
+  const cb = Math.max(0, Math.min(255, Math.round(b)))
+  if (a >= 0.995)
+    return `#${[cr, cg, cb].map(v => v.toString(16).padStart(2, '0')).join('')}`
+  const ca = Number(Math.max(0, Math.min(1, a)).toFixed(3))
+  return `rgba(${cr}, ${cg}, ${cb}, ${ca})`
+}
+
+function adaptCardColorForMode(
+  rawColor: string | undefined,
+  modeBaseColor: string,
+  targetMode: ThemeColorMode,
+  canvasFallback: string,
+): string {
+  const trimmed = rawColor?.trim()
+  if (!trimmed || BUILTIN_CARD_BG_SET.has(trimmed.toLowerCase()))
+    return modeBaseColor
+
+  const wantLight = targetMode === 'light'
+  if (isLightColor(trimmed, canvasFallback) === wantLight)
+    return trimmed
+
+  const parsedCustom = parseCssColor(trimmed)
+  const parsedTarget = parseCssColor(modeBaseColor)
+  if (!parsedCustom || !parsedTarget)
+    return modeBaseColor
+
+  // Blend RGB toward the target mode's surface while preserving user's custom alpha/opacity and subtle hue
+  const blend = 0.84
+  const adapted = formatRgbaColor(
+    parsedCustom.r + (parsedTarget.r - parsedCustom.r) * blend,
+    parsedCustom.g + (parsedTarget.g - parsedCustom.g) * blend,
+    parsedCustom.b + (parsedTarget.b - parsedCustom.b) * blend,
+    parsedCustom.a,
+  )
+  if (isLightColor(adapted, canvasFallback) === wantLight)
+    return adapted
+  return formatRgbaColor(parsedTarget.r, parsedTarget.g, parsedTarget.b, parsedCustom.a)
+}
+
+function resolveCanvasFallbackForSurface(
+  paletteSurface: CardSurfacePresetId,
+  isLightCanvas: boolean,
+  wallpaperPresetId?: AppearancePresetId | null,
+): string {
+  const refSurface: CardSurfacePresetId = (paletteSurface === 'default' && wallpaperPresetId)
+    ? wallpaperPresetId
+    : paletteSurface
+
+  if (isLightCanvas) {
+    if (refSurface === 'alabaster-paper')
+      return '#f4f4f1'
+    if (refSurface === 'bauhaus-grid')
+      return '#f4f1ea'
+    if (refSurface === 'swiss-paper')
+      return '#f5f5f3'
+    if (refSurface === 'nordic-stone')
+      return '#eceef0'
+    return '#eef2f5'
+  }
+  if (refSurface === 'obsidian-slate')
+    return '#0b0d11'
+  if (refSurface === 'mono-ink')
+    return '#09090b'
+  if (refSurface === 'blueprint-slate')
+    return '#0c1220'
+  if (refSurface === 'ocean-glass')
+    return '#071b34'
+  if (refSurface === 'midnight-graphite')
+    return '#0a0d14'
+  return '#363636'
+}
+
+export function resolveHomepageThemeVars(
+  rawConfig: AppearancePanelConfig,
+  colorMode?: ThemeColorMode,
+): HomepageThemeResolution {
   const config = normalizePanelAppearance(rawConfig)
   const surface = config.cardSurface ?? 'default'
   const base = SURFACE_DEFAULTS[surface]
-  const effectiveTone = config.wallpaperTone ?? inferWallpaperToneFromSrc(config.backgroundImageSrc)
-  const isLightCanvas = effectiveTone === 'light'
+  const rawBgSrc = config.backgroundImageSrc?.trim() ?? ''
+  const rawMaskNumber = clampNumber(config.backgroundMaskNumber, 0, 1, 0)
+  const builtinWallpaperId = findBuiltinWallpaperPresetId(rawBgSrc)
+  const configuredTone = config.wallpaperTone ?? inferWallpaperToneFromSrc(rawBgSrc)
+
+  let effectiveWallpaperPresetId: AppearancePresetId | null = builtinWallpaperId
+  let wallpaperSrc = rawBgSrc
+  let wallpaperMaskColor = `rgba(0,0,0,${rawMaskNumber})`
+  let isLightCanvas = configuredTone === 'light'
+
+  if (colorMode) {
+    if (builtinWallpaperId) {
+      const presetWall = APPEARANCE_PRESETS[builtinWallpaperId].wallpaper
+      if (presetWall.wallpaperTone !== colorMode) {
+        const counterpartWallId = PRESET_COUNTERPART_MAP[builtinWallpaperId]
+        const counterpartWall = APPEARANCE_PRESETS[counterpartWallId].wallpaper
+        effectiveWallpaperPresetId = counterpartWallId
+        wallpaperSrc = counterpartWall.backgroundImageSrc
+        const isDefaultMask = Math.abs(rawMaskNumber - presetWall.backgroundMaskNumber) < 0.001
+        const effectiveMask = isDefaultMask ? counterpartWall.backgroundMaskNumber : rawMaskNumber
+        wallpaperMaskColor = `rgba(0,0,0,${effectiveMask})`
+      }
+      isLightCanvas = colorMode === 'light'
+    }
+    else if (!rawBgSrc) {
+      isLightCanvas = colorMode === 'light'
+    }
+    else if (colorMode === 'dark') {
+      isLightCanvas = false
+      if (configuredTone === 'light') {
+        const scrimOpacity = Math.max(rawMaskNumber, 0.48)
+        wallpaperMaskColor = `rgba(9,11,16,${scrimOpacity})`
+      }
+    }
+    else {
+      // Custom photo wallpaper in Light Mode: keep white chrome text over dark photos so text never vanishes
+      isLightCanvas = configuredTone === 'light'
+    }
+  }
+
+  const surfaceMatchesMode = !colorMode || (colorMode === 'light') === base.isLightCard
+  const effectivePaletteSurface: CardSurfacePresetId = surfaceMatchesMode
+    ? surface
+    : surface === 'default'
+      ? 'default'
+      : PRESET_COUNTERPART_MAP[surface]
+  const modeBase: CardSurfaceTokens = surfaceMatchesMode
+    ? base
+    : surface === 'default'
+      ? DEFAULT_LIGHT_SURFACE_TOKENS
+      : SURFACE_DEFAULTS[PRESET_COUNTERPART_MAP[surface]]
+
   const isFlat = isFlatGeometricSurface(surface)
   const isPrecision = isPrecisionSurface(surface)
-  const canvasFallback = isLightCanvas
-    ? surface === 'alabaster-paper'
-      ? '#f4f4f1'
-      : surface === 'bauhaus-grid'
-        ? '#f4f1ea'
-        : surface === 'swiss-paper'
-          ? '#f5f5f3'
-          : surface === 'nordic-stone'
-            ? '#eceef0'
-            : '#eef2f5'
-    : surface === 'obsidian-slate'
-      ? '#0b0d11'
-      : surface === 'mono-ink'
-        ? '#09090b'
-        : surface === 'blueprint-slate'
-          ? '#0c1220'
-          : surface === 'ocean-glass'
-            ? '#071b34'
-            : surface === 'midnight-graphite'
-              ? '#0a0d14'
-              : '#363636'
+  const canvasFallback = resolveCanvasFallbackForSurface(effectivePaletteSurface, isLightCanvas, effectiveWallpaperPresetId)
 
-  const backgroundColor = config.cardBackgroundColor || base.backgroundColor
-  const borderColor = config.cardBorderColor || base.borderColor
   const blur = config.cardBlur ?? base.blur
   const borderRadius = config.cardBorderRadius ?? base.borderRadius
   const accentColor = config.cardAccentColor || base.accentColor
+
+  const backgroundColor = colorMode
+    ? adaptCardColorForMode(config.cardBackgroundColor, modeBase.backgroundColor, colorMode, canvasFallback)
+    : (config.cardBackgroundColor || base.backgroundColor)
+
+  const rawBorder = config.cardBorderColor?.trim()
+  let borderColor: string
+  if (colorMode && (!rawBorder || BUILTIN_CARD_BORDER_SET.has(rawBorder.toLowerCase()))) {
+    borderColor = (colorMode === 'dark' && surface === 'bauhaus-grid')
+      ? '#3f3f46'
+      : modeBase.borderColor
+  }
+  else {
+    borderColor = rawBorder || modeBase.borderColor
+  }
+
+  let hoverShadow = modeBase.hoverShadow
+  let hoverBorderColor = modeBase.hoverBorderColor
+  if (colorMode === 'dark' && !surfaceMatchesMode && isFlat) {
+    hoverBorderColor = accentColor
+    hoverShadow = surface === 'bauhaus-grid'
+      ? `4px 4px 0 0 ${accentColor}`
+      : `3px 3px 0 0 ${accentColor}`
+  }
+
   const isLightCard = isLightColor(backgroundColor, canvasFallback)
 
   const card: CardSurfaceTokens = {
@@ -1040,9 +1222,9 @@ export function resolveHomepageThemeVars(rawConfig: AppearancePanelConfig): Home
     blur,
     borderRadius,
     accentColor,
-    shadow: base.shadow,
-    hoverShadow: base.hoverShadow,
-    hoverBorderColor: base.hoverBorderColor,
+    shadow: modeBase.shadow,
+    hoverShadow,
+    hoverBorderColor,
     defaultTextColor: isLightCard ? '#0f172a' : '#f8fafc',
     secondaryTextColor: isLightCard ? '#475569' : '#94a3b8',
     isLightCard,
@@ -1055,19 +1237,19 @@ export function resolveHomepageThemeVars(rawConfig: AppearancePanelConfig): Home
   const chromeTextShadow = (isLightCanvas || isFlat || isPrecision) ? 'none' : '0 2px 16px rgba(0, 0, 0, 0.55)'
   const smallTitleShadow = (isLightCanvas || isFlat || isPrecision) ? 'none' : '0 1px 3px rgba(0, 0, 0, 0.88)'
 
-  const searchBackground = (surface === 'alabaster-paper' || surface === 'bauhaus-grid' || surface === 'swiss-paper' || surface === 'nordic-stone')
+  const searchBackground = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
-    : surface === 'obsidian-slate'
+    : effectivePaletteSurface === 'obsidian-slate'
       ? '#14171f'
-      : surface === 'mono-ink'
+      : effectivePaletteSurface === 'mono-ink'
         ? '#121215'
-        : surface === 'blueprint-slate'
+        : effectivePaletteSurface === 'blueprint-slate'
           ? '#11192b'
           : isLightCard
-            ? 'rgba(255, 252, 246, 0.94)'
-            : surface === 'ocean-glass'
+            ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.94)')
+            : effectivePaletteSurface === 'ocean-glass'
               ? 'rgba(15, 42, 74, 0.62)'
-              : surface === 'midnight-graphite'
+              : effectivePaletteSurface === 'midnight-graphite'
                 ? 'rgba(17, 21, 28, 0.90)'
                 : isLightCanvas
                   ? 'rgba(255, 252, 246, 0.90)'
@@ -1075,79 +1257,81 @@ export function resolveHomepageThemeVars(rawConfig: AppearancePanelConfig): Home
 
   const searchIsLight = isLightColor(searchBackground, canvasFallback)
   const searchTextColor = searchIsLight ? '#0f172a' : '#f8fafc'
-  const searchBorderColor = surface === 'obsidian-slate'
+  const searchBorderColor = effectivePaletteSurface === 'obsidian-slate'
     ? 'rgba(255, 255, 255, 0.11)'
-    : surface === 'alabaster-paper'
+    : effectivePaletteSurface === 'alabaster-paper'
       ? 'rgba(15, 23, 42, 0.12)'
-      : surface === 'bauhaus-grid'
+      : effectivePaletteSurface === 'bauhaus-grid'
         ? '#18181b'
-        : surface === 'swiss-paper'
+        : effectivePaletteSurface === 'swiss-paper'
           ? '#d4d4d8'
-          : surface === 'nordic-stone'
+          : effectivePaletteSurface === 'nordic-stone'
             ? '#cbd5e1'
-            : surface === 'mono-ink'
-              ? '#27272a'
-              : surface === 'blueprint-slate'
+            : effectivePaletteSurface === 'mono-ink'
+              ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
+              : effectivePaletteSurface === 'blueprint-slate'
                 ? '#23314b'
                 : searchIsLight
-                  ? 'rgba(148, 163, 184, 0.52)'
-                  : surface === 'midnight-graphite'
+                  ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.52)')
+                  : effectivePaletteSurface === 'midnight-graphite'
                     ? 'rgba(56, 189, 248, 0.34)'
-                    : surface === 'ocean-glass'
+                    : effectivePaletteSurface === 'ocean-glass'
                       ? 'rgba(147, 197, 253, 0.36)'
                       : 'rgba(255, 255, 255, 0.42)'
   const searchPlaceholderColor = searchIsLight ? '#64748b' : '#94a3b8'
 
-  const controlBackground = (surface === 'alabaster-paper' || surface === 'bauhaus-grid' || surface === 'swiss-paper' || surface === 'nordic-stone')
+  const useLightControl = isLightCanvas || (colorMode === 'light' && isLightCard)
+  const controlBackground = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
-    : surface === 'obsidian-slate'
+    : effectivePaletteSurface === 'obsidian-slate'
       ? '#14171f'
-      : surface === 'mono-ink'
+      : effectivePaletteSurface === 'mono-ink'
         ? '#121215'
-        : surface === 'blueprint-slate'
+        : effectivePaletteSurface === 'blueprint-slate'
           ? '#11192b'
-          : isLightCanvas
-            ? 'rgba(255, 252, 246, 0.92)'
-            : surface === 'ocean-glass'
+          : useLightControl
+            ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.92)')
+            : effectivePaletteSurface === 'ocean-glass'
               ? 'rgba(15, 42, 74, 0.72)'
-              : surface === 'midnight-graphite'
+              : effectivePaletteSurface === 'midnight-graphite'
                 ? 'rgba(17, 21, 28, 0.88)'
                 : LEGACY_DEFAULT_CARD_BG
-  const controlTextColor = isLightColor(controlBackground, canvasFallback) ? '#09090b' : '#f8fafc'
-  const controlBorderColor = surface === 'obsidian-slate'
+  const controlIsLight = isLightColor(controlBackground, canvasFallback)
+  const controlTextColor = controlIsLight ? '#09090b' : '#f8fafc'
+  const controlBorderColor = effectivePaletteSurface === 'obsidian-slate'
     ? 'rgba(255, 255, 255, 0.11)'
-    : surface === 'alabaster-paper'
+    : effectivePaletteSurface === 'alabaster-paper'
       ? 'rgba(15, 23, 42, 0.11)'
-      : surface === 'bauhaus-grid'
+      : effectivePaletteSurface === 'bauhaus-grid'
         ? '#18181b'
-        : surface === 'swiss-paper'
+        : effectivePaletteSurface === 'swiss-paper'
           ? '#d4d4d8'
-          : surface === 'nordic-stone'
+          : effectivePaletteSurface === 'nordic-stone'
             ? '#cbd5e1'
-            : surface === 'mono-ink'
-              ? '#27272a'
-              : surface === 'blueprint-slate'
+            : effectivePaletteSurface === 'mono-ink'
+              ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
+              : effectivePaletteSurface === 'blueprint-slate'
                 ? '#23314b'
-                : isLightCanvas
-                  ? 'rgba(148, 163, 184, 0.46)'
-                  : surface === 'midnight-graphite'
+                : controlIsLight
+                  ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.46)')
+                  : effectivePaletteSurface === 'midnight-graphite'
                     ? 'rgba(56, 189, 248, 0.32)'
-                    : surface === 'ocean-glass'
+                    : effectivePaletteSurface === 'ocean-glass'
                       ? 'rgba(147, 197, 253, 0.32)'
                       : 'rgba(255, 255, 255, 0.16)'
 
   const iconBadgeStyle = config.iconBadgeStyle ?? 'default'
   const iconBadgeBackground = isLightCard
-    ? surface === 'alabaster-paper'
+    ? effectivePaletteSurface === 'alabaster-paper'
       ? '#f1f3f5'
-      : surface === 'swiss-paper'
+      : effectivePaletteSurface === 'swiss-paper'
         ? '#f4f4f5'
-        : surface === 'nordic-stone'
+        : effectivePaletteSurface === 'nordic-stone'
           ? '#eef0f2'
           : '#f4f1ea'
-    : surface === 'obsidian-slate'
+    : effectivePaletteSurface === 'obsidian-slate'
       ? '#1d222e'
-      : surface === 'mono-ink'
+      : effectivePaletteSurface === 'mono-ink'
         ? '#27272a'
         : '#1e293b'
   const iconBadgeBorder = isLightCard
@@ -1188,6 +1372,8 @@ export function resolveHomepageThemeVars(rawConfig: AppearancePanelConfig): Home
     isLightCanvas,
     isLightCard,
     canvasFallback,
+    wallpaperSrc,
+    wallpaperMaskColor,
     cardSurface: surface,
     iconBadgeStyle,
     iconBadgeBackground,
@@ -1220,17 +1406,27 @@ function resolveBadgeOverlayBackground(
   badgeStyle: IconBadgeStyleId,
   bauhausBackground: string,
   baseBackground: string,
+  isLightSurface = false,
 ): string {
   switch (badgeStyle) {
     case 'precision':
     case 'bauhaus':
       return bauhausBackground
     case 'glass':
-      return compositeColorOver('rgba(255, 255, 255, 0.14)', baseBackground)
+      return compositeColorOver(
+        isLightSurface ? 'rgba(14, 165, 233, 0.09)' : 'rgba(255, 255, 255, 0.14)',
+        baseBackground,
+      )
     case 'soft':
-      return compositeColorOver('rgba(15, 23, 42, 0.055)', baseBackground)
+      return compositeColorOver(
+        isLightSurface ? 'rgba(15, 23, 42, 0.055)' : 'rgba(255, 255, 255, 0.09)',
+        baseBackground,
+      )
     case 'outline':
-      return compositeColorOver('rgba(30, 41, 59, 0.72)', baseBackground)
+      return compositeColorOver(
+        isLightSurface ? 'rgba(15, 23, 42, 0.05)' : 'rgba(30, 41, 59, 0.72)',
+        baseBackground,
+      )
     default:
       return baseBackground
   }
@@ -1239,8 +1435,9 @@ function resolveBadgeOverlayBackground(
 export function resolveCardAppearance(
   rawConfig: AppearancePanelConfig,
   itemIcon?: { backgroundColor?: string } | null,
+  colorMode?: ThemeColorMode,
 ): ResolvedCardAppearance {
-  const theme = resolveHomepageThemeVars(rawConfig)
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const hasCustomBackground = !isLegacyDefaultCardBackground(itemIcon?.backgroundColor)
   const backgroundColor = hasCustomBackground
     ? (itemIcon?.backgroundColor as string)
@@ -1258,7 +1455,7 @@ export function resolveCardAppearance(
   if (isDefaultWhite) {
     textColor = safePrimary
   }
-  else if (!isPresetTextProtectionActive(rawConfig)) {
+  else if (!colorMode && !isPresetTextProtectionActive(rawConfig)) {
     textColor = configuredText
   }
   else {
@@ -1290,33 +1487,38 @@ export function resolveCardAppearance(
 export function resolveIconBadgeBackgroundColor(
   rawConfig: AppearancePanelConfig,
   itemIcon?: { backgroundColor?: string } | null,
+  colorMode?: ThemeColorMode,
 ): string {
-  const theme = resolveHomepageThemeVars(rawConfig)
-  const card = resolveCardAppearance(rawConfig, itemIcon)
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
+  const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
   const effectiveCardBg = compositeColorOver(card.backgroundColor, theme.canvasFallback)
   if (card.hasCustomBackground)
     return effectiveCardBg
-  return resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, effectiveCardBg)
+  return resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, effectiveCardBg, card.isLightSurface)
 }
 
 export function resolveSmallIconBackgroundColor(
   rawConfig: AppearancePanelConfig,
   itemIcon?: { backgroundColor?: string } | null,
   forceBackground?: string | null,
+  colorMode?: ThemeColorMode,
 ): string {
-  const theme = resolveHomepageThemeVars(rawConfig)
-  const card = resolveCardAppearance(rawConfig, itemIcon)
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
+  const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
   const tileBase = card.hasCustomBackground
     ? theme.canvasFallback
-    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, theme.canvasFallback)
+    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, theme.canvasFallback, card.isLightSurface)
   const itemLayer = (forceBackground && forceBackground.trim() !== '')
     ? forceBackground
     : (card.hasCustomBackground ? (itemIcon?.backgroundColor || LEGACY_DEFAULT_CARD_BG) : card.backgroundColor)
   return compositeColorOver(itemLayer, tileBase)
 }
 
-export function resolveSmallTitleColor(rawConfig: AppearancePanelConfig): string {
-  const theme = resolveHomepageThemeVars(rawConfig)
+export function resolveSmallTitleColor(
+  rawConfig: AppearancePanelConfig,
+  colorMode?: ThemeColorMode,
+): string {
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const fallback = theme.isLightCanvas ? '#1e293b' : '#f8fafc'
   const configured = rawConfig.iconTextColor?.trim()
   const isDefaultWhite = !configured || configured.toLowerCase() === '#ffffff' || configured.toLowerCase() === '#fff'
@@ -1324,7 +1526,7 @@ export function resolveSmallTitleColor(rawConfig: AppearancePanelConfig): string
   if (isDefaultWhite)
     return fallback
 
-  if (!isPresetTextProtectionActive(rawConfig))
+  if (!colorMode && !isPresetTextProtectionActive(rawConfig))
     return configured
 
   // Bidirectional contrast check against the actual wallpaper tone/canvas:

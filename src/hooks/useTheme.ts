@@ -2,20 +2,22 @@ import type { GlobalThemeOverrides } from 'naive-ui'
 import { computed, watch } from 'vue'
 import { darkTheme, useOsTheme } from 'naive-ui'
 import { useAppStore, usePanelState } from '@/store'
-import { buildNaiveThemeBundle } from '@/utils/panel/naiveTheme'
+import type { ThemeColorMode } from '@/utils/panel/appearance'
+import { buildNaiveThemeBundle, resolveThemeColorMode, resolveThemeIsDark } from '@/utils/panel/naiveTheme'
 
-export function useTheme() {
+export function useThemeMode() {
   const appStore = useAppStore()
-  const panelState = usePanelState()
-
   const OsTheme = useOsTheme()
 
-  const isDark = computed(() => {
-    if (appStore.theme === 'auto')
-      return OsTheme.value === 'dark'
-    else
-      return appStore.theme === 'dark'
-  })
+  const isDark = computed(() => resolveThemeIsDark(appStore.theme, OsTheme.value))
+  const colorMode = computed<ThemeColorMode>(() => resolveThemeColorMode(appStore.theme, OsTheme.value))
+
+  return { isDark, colorMode }
+}
+
+export function useTheme() {
+  const panelState = usePanelState()
+  const { isDark, colorMode } = useThemeMode()
 
   const theme = computed(() => {
     return isDark.value ? darkTheme : undefined
@@ -32,6 +34,7 @@ export function useTheme() {
         document.documentElement.classList.add('dark')
       else
         document.documentElement.classList.remove('dark')
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
     },
     { immediate: true },
   )
@@ -42,9 +45,12 @@ export function useTheme() {
       const root = document.documentElement
       for (const [key, value] of Object.entries(vars))
         root.style.setProperty(key, value)
+      const themeColorMeta = document.querySelector('meta[name="theme-color"]')
+      if (themeColorMeta)
+        themeColorMeta.setAttribute('content', vars['--leon-ui-canvas'])
     },
     { immediate: true, deep: true },
   )
 
-  return { theme, themeOverrides, isDark }
+  return { theme, themeOverrides, isDark, colorMode }
 }

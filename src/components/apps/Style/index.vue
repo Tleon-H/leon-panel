@@ -21,6 +21,7 @@ import PublicGallery from '@/components/apps/PublicGallery/index.vue'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
+import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import {
   APPEARANCE_PRESETS,
@@ -99,9 +100,10 @@ const isEditable = computed(() => panelState.isCloudConfigReady)
 const canUndo = computed(() => undoStack.value.length > 0)
 const displayedWallpaperTone = computed(() => panelState.panelConfig.wallpaperTone ?? inferWallpaperToneFromSrc(panelState.panelConfig.backgroundImageSrc))
 
+const { colorMode } = useThemeMode()
 const presetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const fontPresetList = computed(() => FONT_PRESET_IDS.map(id => FONT_PRESETS[id]))
-const activeHomepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig))
+const activeHomepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 
 const sectionNavItems = [
   { id: 'presets', icon: 'lucide:palette', labelKey: 'apps.leonStudio.modular.navPresets' },
@@ -113,8 +115,7 @@ const sectionNavItems = [
 ]
 
 const sandboxCanvasStyle = computed(() => {
-  const cfg = panelState.activePanelConfig
-  const bgSrc = cfg.backgroundImageSrc?.trim()
+  const bgSrc = activeHomepageTheme.value.wallpaperSrc.trim()
   return {
     ...activeHomepageTheme.value.cssVars,
     backgroundColor: activeHomepageTheme.value.canvasFallback,
@@ -127,10 +128,9 @@ const sandboxCanvasStyle = computed(() => {
 const sandboxMaskStyle = computed(() => {
   const cfg = panelState.activePanelConfig
   const blur = Math.max(0, Number(cfg.backgroundBlur) || 0)
-  const maskRatio = Math.max(0, Math.min(1, Number(cfg.backgroundMaskNumber) || 0))
   return {
     backdropFilter: blur > 0 ? `blur(${Math.min(14, blur)}px)` : 'none',
-    backgroundColor: maskRatio > 0 ? `rgba(0, 0, 0, ${maskRatio})` : 'transparent',
+    backgroundColor: activeHomepageTheme.value.wallpaperMaskColor,
   }
 })
 

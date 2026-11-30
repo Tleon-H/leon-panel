@@ -6,6 +6,7 @@ import AppIconSystemMonitor from './AppIconSystemMonitor/index.vue'
 import { type CardStyle, type MonitorData, MonitorType } from './typings'
 import Edit from './Edit/index.vue'
 import { deleteByIndex, getAll, saveAll } from './common'
+import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { SvgIcon } from '@/components/common'
@@ -23,8 +24,9 @@ const props = defineProps<{
   showTitle?: boolean
 }>()
 const panelState = usePanelState()
-const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig))
-const monitorSmallTitleColor = computed(() => resolveSmallTitleColor(panelState.activePanelConfig))
+const { colorMode } = useThemeMode()
+const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
+const monitorSmallTitleColor = computed(() => resolveSmallTitleColor(panelState.activePanelConfig, colorMode.value))
 
 const dialog = useDialog()
 const ms = useMessage()

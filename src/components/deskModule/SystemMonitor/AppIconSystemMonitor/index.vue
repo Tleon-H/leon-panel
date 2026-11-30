@@ -8,6 +8,7 @@ import Memory from './Memory.vue'
 import Disk from './Disk.vue'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
+import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { isLegacyDefaultCardBackground, resolveHomepageThemeVars } from '@/utils/panel/appearance'
 
@@ -22,7 +23,8 @@ interface Prop {
 
 const props = withDefaults(defineProps<Prop>(), {})
 const panelState = usePanelState()
-const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig))
+const { colorMode } = useThemeMode()
+const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 
 const usesThemeSurface = computed(() => isLegacyDefaultCardBackground(props.extendParam?.backgroundColor))
 const isDefaultLightInk = computed(() => {

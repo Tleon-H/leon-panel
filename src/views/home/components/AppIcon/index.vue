@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NEllipsis } from 'naive-ui'
 import { ItemIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
+import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { resolveIconImageFit } from '@/utils/icon/localIcons'
 import {
@@ -29,17 +30,18 @@ const props = withDefaults(defineProps<Prop>(), {
 })
 
 const panelState = usePanelState()
+const { colorMode } = useThemeMode()
 
 const effectiveConfig = computed(() => ({
   ...panelState.activePanelConfig,
   iconTextColor: props.iconTextColor ?? panelState.activePanelConfig.iconTextColor,
 }))
 
-const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value))
-const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon))
-const infoIconBackground = computed(() => resolveIconBadgeBackgroundColor(effectiveConfig.value, props.itemInfo?.icon))
+const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value, colorMode.value))
+const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
+const infoIconBackground = computed(() => resolveIconBadgeBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
 const iconForegroundColor = computed(() => resolveIconForegroundColor(infoIconBackground.value, homepageTheme.value.canvasFallback))
-const smallIconBackground = computed(() => resolveSmallIconBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, props.forceBackground))
+const smallIconBackground = computed(() => resolveSmallIconBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, props.forceBackground, colorMode.value))
 const smallIconForegroundColor = computed(() => resolveIconForegroundColor(smallIconBackground.value, homepageTheme.value.canvasFallback))
 
 const isImageIcon = computed(() => props.itemInfo?.icon?.itemType === 2 && Boolean(props.itemInfo?.icon?.src))
@@ -68,7 +70,7 @@ const smallItemForceBackground = computed(() => {
   return cardAppearance.value.hasCustomBackground ? undefined : cardAppearance.value.backgroundColor
 })
 
-const smallTitleColor = computed(() => resolveSmallTitleColor(effectiveConfig.value))
+const smallTitleColor = computed(() => resolveSmallTitleColor(effectiveConfig.value, colorMode.value))
 
 const iconBadgeClass = computed(() => {
   if (cardAppearance.value.hasCustomBackground)
@@ -141,7 +143,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
     <div v-if="style === PanelPanelConfigStyleEnum.icon" class="app-icon-small min-w-0 w-full">
       <div
         class="app-icon-small-icon leon-themed-small-tile flex items-center justify-center overflow-hidden rounded-2xl w-[70px] h-[70px] mx-auto transition-all duration-200"
-        :class="[iconBadgeClass, { 'leon-small-tile-fullbleed': isFullBleedImage }]"
+        :class="[iconBadgeClass, { 'leon-card-light': cardAppearance.isLightSurface, 'leon-small-tile-fullbleed': isFullBleedImage }]"
         :style="smallIconTileStyle"
         :title="itemInfo?.description || itemInfo?.title"
       >

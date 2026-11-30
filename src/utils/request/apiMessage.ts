@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import type { Response } from './index'
 import { t } from '@/locales'
 import { useAppStore } from '@/store'
+import { resolveThemeColorMode } from '@/utils/panel/naiveTheme'
 
 const themeRef = ref<'light' | 'dark'>('light')
 const configProviderPropsRef = computed<ConfigProviderProps>(() => ({
@@ -14,10 +15,7 @@ export const { message } = createDiscreteApi(['message'], { configProviderProps:
 export function apiRespErrMsg(res: Response): boolean {
   const appStore = useAppStore()
   const osTheme = useOsTheme()
-  if (appStore.theme === 'auto')
-    themeRef.value = osTheme.value as 'dark' | 'light'
-  else
-    themeRef.value = appStore.theme as 'dark' | 'light'
+  themeRef.value = resolveThemeColorMode(appStore.theme, osTheme.value)
 
   const apiErrorCodeName = `apiErrorCode.${res.code}`
   const getI18nValue = t(apiErrorCodeName)

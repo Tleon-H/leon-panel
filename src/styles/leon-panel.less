@@ -361,7 +361,19 @@
   border-color: rgba(186, 230, 253, 0.30);
 }
 
+.leon-card-light .leon-icon-badge-glass,
+.leon-card-light.leon-icon-badge-glass {
+  background: rgba(14, 165, 233, 0.09);
+  border-color: rgba(14, 165, 233, 0.26);
+}
+
 .leon-icon-badge-soft {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.leon-card-light .leon-icon-badge-soft,
+.leon-card-light.leon-icon-badge-soft {
   background: rgba(15, 23, 42, 0.055);
   border-color: rgba(148, 163, 184, 0.28);
 }
@@ -369,6 +381,12 @@
 .leon-icon-badge-outline {
   background: rgba(30, 41, 59, 0.72);
   border-color: rgba(34, 211, 238, 0.36);
+}
+
+.leon-card-light .leon-icon-badge-outline,
+.leon-card-light.leon-icon-badge-outline {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(2, 132, 199, 0.34);
 }
 
 /* Full-bleed edge-to-edge image icons: zero padding, no white tray ring */
@@ -715,10 +733,9 @@
   gap: 8px;
 }
 
-.dark .app-icon-info:not(.leon-card-light),
-.dark .item-card-info,
-.dark .item-card-small-icon,
-.dark .search-container {
+.dark .leon-card-surface-default .app-icon-info:not(.leon-card-light),
+.dark .leon-card-surface-default .item-card-info:not(.leon-card-light),
+.dark .leon-card-surface-default .item-card-small-icon:not(.leon-card-light) {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
@@ -728,10 +745,6 @@
 
 .dark .link {
   color: #93c5fd;
-}
-
-.dark .search-container {
-  border-color: var(--leon-search-border, rgba(255, 255, 255, 0.45));
 }
 
 .dark .search-container input::placeholder {

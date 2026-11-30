@@ -2,6 +2,7 @@ import type { GlobalThemeOverrides } from 'naive-ui'
 import {
   type AppearancePanelConfig,
   type CardSurfacePresetId,
+  type ThemeColorMode,
   contrastRatio,
   isFlatGeometricSurface,
   isPrecisionSurface,
@@ -17,6 +18,26 @@ export interface NaiveUiSyncVars {
   '--leon-ui-border': string
   '--leon-ui-surface': string
   '--leon-ui-canvas': string
+  '--leon-ui-text': string
+  '--leon-ui-text-muted': string
+}
+
+export function resolveThemeIsDark(
+  theme: 'light' | 'dark' | 'auto' | string | null | undefined,
+  osTheme?: 'light' | 'dark' | null,
+): boolean {
+  if (theme === 'dark')
+    return true
+  if (theme === 'light')
+    return false
+  return osTheme === 'dark'
+}
+
+export function resolveThemeColorMode(
+  theme: 'light' | 'dark' | 'auto' | string | null | undefined,
+  osTheme?: 'light' | 'dark' | null,
+): ThemeColorMode {
+  return resolveThemeIsDark(theme, osTheme) ? 'dark' : 'light'
 }
 
 const DEFAULT_LIGHT_PRIMARY = '#ff4f00'
@@ -91,7 +112,11 @@ export function buildNaiveThemeBundle(
   const cardBg = isDark ? (isPrecision ? '#14171f' : '#121215') : '#ffffff'
   const popoverBg = isDark ? (isPrecision ? '#191d27' : '#16161a') : '#ffffff'
   const borderColor = isDark
-    ? (isPrecision ? '#262b38' : '#27272a')
+    ? isBauhaus
+      ? '#3f3f46'
+      : isPrecision
+        ? '#262b38'
+        : '#27272a'
     : isBauhaus
       ? '#18181b'
       : isPrecision
@@ -182,6 +207,8 @@ export function buildNaiveThemeBundle(
       '--leon-ui-border': borderColor,
       '--leon-ui-surface': cardBg,
       '--leon-ui-canvas': canvas,
+      '--leon-ui-text': textBase,
+      '--leon-ui-text-muted': textMuted,
     },
   }
 }
