@@ -53,7 +53,7 @@ BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你�
 
 CI（`.github/workflows/ci.yml`）基于 Go 1.27 与 Alpine 3.24（容器镜像基线）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go vet ./...`、`go test -race ./...`（内置静态资源通过 Go 标准库 `embed` 直接嵌入）、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）、真实 Redis 7 认证握手与会话守卫集成测试（`go-redis`，通过 `LEON_TEST_REDIS_ADDR` 启用）及 AMD64/ARM64 Docker 镜像构建与容器冒烟验证。
 
-> 从早期使用 `go-bindata` 的本地工作区拉取更新时，请先执行 `head -n 3 service/assets/bindata.go service/bindata.go` 确认文件首两行为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:`，确认后再执行 `rm -f service/assets/bindata.go service/bindata.go` 清理历史生成文件（`.dockerignore`、`Dockerfile` 与 `build.sh` 亦会严格匹配该首两行生成头，仅清理确认由 `go-bindata` 生成的残留文件）。
+> 从早期使用 `go-bindata` 的本地工作区拉取更新时，可执行 `./build.sh --clean-legacy-bindata` 清理历史生成文件（该命令与 `.dockerignore`、`Dockerfile` 一致，仅在逐文件校验首两行确为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:` 时才删除，不会误删任何手写文件）。
 
 ## 自动发布与镜像构建
 

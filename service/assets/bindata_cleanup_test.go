@@ -40,6 +40,20 @@ func TestDockerignoreAndDockerfileGuardLegacyBindata(t *testing.T) {
 			t.Fatalf("Dockerfile missing strict go-bindata header guard %q", marker)
 		}
 	}
+
+	for _, docRel := range []string{"README.md", filepath.Join("doc", "LEON-PANEL.md")} {
+		docRaw, err := os.ReadFile(filepath.Join(repoRoot, docRel))
+		if err != nil {
+			t.Fatalf("read %s failed: %v", docRel, err)
+		}
+		doc := string(docRaw)
+		if !strings.Contains(doc, "./build.sh --clean-legacy-bindata") {
+			t.Fatalf("%s must document the safe ./build.sh --clean-legacy-bindata command", docRel)
+		}
+		if strings.Contains(doc, "rm -f service/assets/bindata.go") || strings.Contains(doc, "rm -f service/bindata.go") {
+			t.Fatalf("%s must not include an unguarded rm -f bindata.go snippet", docRel)
+		}
+	}
 }
 
 func TestBuildScriptCleanupLegacyBindataOnlyRemovesGeneratedFiles(t *testing.T) {
@@ -140,6 +154,67 @@ func TestBuildScriptCleanupLegacyBindataOnlyRemovesGeneratedFiles(t *testing.T) 
 					if string(got) != tc.content {
 						t.Fatalf("hand-written file %q was modified: got %q, want %q", p, string(got), tc.content)
 					}
+				}
+			})
+		}
+	})
+
+	t.Run("documented --clean-legacy-bindata CLI deletes generated file while preserving hand-written sibling", func(t *testing.T) {
+		authentic := "// Code generated for package assets by go-bindata DO NOT EDIT. (@generated)\n// sources:\n// assets/version\npackage assets\n"
+		handWritten := "// Migration note: replaced go-bindata with Go embed\npackage assets\n"
+
+		mixedCases := []struct {
+			name        string
+			deletePath  string
+			keepPath    string
+			deleteBytes string
+			keepBytes   string
+		}{
+			{
+				name:        "authentic assets/bindata.go + hand-written service/bindata.go",
+				deletePath:  filepath.Join("assets", "bindata.go"),
+				keepPath:    "bindata.go",
+				deleteBytes: authentic,
+				keepBytes:   handWritten,
+			},
+			{
+				name:        "authentic service/bindata.go + hand-written assets/bindata.go",
+				deletePath:  "bindata.go",
+				keepPath:    filepath.Join("assets", "bindata.go"),
+				deleteBytes: authentic,
+				keepBytes:   handWritten,
+			},
+		}
+
+		for _, tc := range mixedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpService := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(tmpService, "assets"), 0755); err != nil {
+					t.Fatalf("mkdir assets failed: %v", err)
+				}
+				toDelete := filepath.Join(tmpService, tc.deletePath)
+				toKeep := filepath.Join(tmpService, tc.keepPath)
+				if err := os.WriteFile(toDelete, []byte(tc.deleteBytes), 0644); err != nil {
+					t.Fatalf("write generated bindata failed: %v", err)
+				}
+				if err := os.WriteFile(toKeep, []byte(tc.keepBytes), 0644); err != nil {
+					t.Fatalf("write hand-written bindata failed: %v", err)
+				}
+
+				cmd := exec.Command(buildScript, "--clean-legacy-bindata", tmpService)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s --clean-legacy-bindata failed: %v\n%s", buildScript, err, string(out))
+				}
+
+				if _, err := os.Stat(toDelete); !os.IsNotExist(err) {
+					t.Fatalf("expected generated file %q to be deleted, stat err = %v", toDelete, err)
+				}
+				got, err := os.ReadFile(toKeep)
+				if err != nil {
+					t.Fatalf("expected hand-written file %q to be preserved, read err = %v", toKeep, err)
+				}
+				if string(got) != tc.keepBytes {
+					t.Fatalf("hand-written file %q changed: got %q, want %q", toKeep, string(got), tc.keepBytes)
 				}
 			})
 		}

@@ -171,11 +171,16 @@ release() {
 
 usage() {
   # echo "Usage: $0 [-f] [-c] [-b] [-r]" 1>&2
-  echo "Usage: $0 [-f]  [-b] [-r]" 1>&2
+  echo "Usage: $0 [-f] [-b] [-r] [--clean-legacy-bindata [service_dir]]" 1>&2
   exit 1
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  if [ "${1:-}" = "--clean-legacy-bindata" ]; then
+    cleanupLegacyBindata "${2:-$REPO/service}"
+    exit 0
+  fi
+
   while getopts "bfcrd" o; do
     case "${o}" in
     b)

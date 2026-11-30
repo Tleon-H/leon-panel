@@ -96,12 +96,10 @@ docker compose -f docker-compose.leon-test.yml up --build
 
 环境要求：Node.js 22.6+、pnpm 8.15.9、Go 1.27+（内置静态资源通过 Go 标准库 `embed` 自动打包，无需 `go-bindata`）。
 
-> 若从早期包含 `go-bindata` 的本地工作区更新代码，请先用 `head -n 3` 确认文件头部为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:` 后，再清理残留生成文件，避免误删手写代码或引发符号重复冲突：
+> 若从早期包含 `go-bindata` 的本地工作区更新代码，请先执行以下命令安全清理残留生成文件（脚本会逐文件校验首两行确为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:` 后才删除，不会误删任何手写文件）：
 >
 > ```sh
-> head -n 3 service/assets/bindata.go service/bindata.go 2>/dev/null || true
-> # 确认头部确为 go-bindata 自动生成后再执行清理：
-> rm -f service/assets/bindata.go service/bindata.go
+> ./build.sh --clean-legacy-bindata
 > ```
 
 ```sh
