@@ -211,7 +211,10 @@ func InArray[T uint | int | int8 | int64 | float32 | float64 | string](arr []T, 
 // 从Assets文件夹中抽取文件保存到路劲
 // AssetsTakeFileToPath("config.ini", targetPath string)
 func AssetsTakeFileToPath(assetsPath, targetPath string) error {
-	bytes, _ := assets.Asset("assets/" + assetsPath)
+	bytes, err := assets.Asset("assets/" + assetsPath)
+	if err != nil {
+		return err
+	}
 	targetPathPath := path.Dir(targetPath)
 	exists, err := PathExists(targetPathPath)
 
@@ -220,7 +223,6 @@ func AssetsTakeFileToPath(assetsPath, targetPath string) error {
 	}
 	if !exists {
 		if err := os.MkdirAll(targetPathPath, 0777); err != nil {
-			fmt.Println(456)
 			return err
 		}
 	}

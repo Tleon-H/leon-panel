@@ -51,7 +51,7 @@ BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你�
 BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你的密码 E2E_MEMBER_PASSWORD=临时普通账号密码 CHROME_PATH=/usr/local/bin/google-chrome node e2e/batch-delete.mjs
 ```
 
-CI（`.github/workflows/ci.yml`）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go test ./...`、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）及 Docker 镜像构建验证。
+CI（`.github/workflows/ci.yml`）基于 Go 1.27 与 Alpine 3.24（容器镜像基线）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go vet ./...`、`go test -race ./...`（内置静态资源通过 Go 标准库 `embed` 直接嵌入）、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）及 Docker 镜像构建验证。
 
 ## 自动发布与镜像构建
 
