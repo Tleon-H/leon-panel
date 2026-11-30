@@ -668,6 +668,7 @@
     "confirmPassword": "Confirm new password",
     "confirmPasswordInconsistentMsg": "Passwords do not match",
     "logout": "Logout",
+    "logoutFailed": "Logout failed because the server could not confirm session revocation. Please try again.",
     "logoutSuccess": "You have safely logged out. Looking forward to seeing you again!",
     "newPassword": "New password",
     "oldPassword": "Old password",

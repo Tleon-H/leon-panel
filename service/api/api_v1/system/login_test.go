@@ -3,6 +3,7 @@ package system
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -454,10 +455,13 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 	}
 
 	setupDB := openPool()
-	if err := setupDB.AutoMigrate(&models.User{}); err != nil {
+	if err := setupDB.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
 		t.Fatalf("MySQL AutoMigrate failed: %v", err)
 	}
 	cleanup := func() {
+		if err := setupDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(&models.UserSession{}).Error; err != nil {
+			t.Fatalf("failed to clean MySQL user_session table: %v", err)
+		}
 		if err := setupDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(&models.User{}).Error; err != nil {
 			t.Fatalf("failed to clean MySQL user table: %v", err)
 		}
@@ -586,6 +590,118 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 			if persisted.Token != "" {
 				t.Fatalf("iter %d old-password login left non-empty token %q after password reset", iter, persisted.Token)
 			}
+		}
+	})
+
+	t.Run("sliding_renewal_cas_expiry_boundary", func(t *testing.T) {
+		cleanup()
+		db := openPool()
+		loadFromDB := func(tok string) (models.User, error) {
+			var u models.User
+			err := db.Where("token = ?", tok).First(&u).Error
+			return u, err
+		}
+
+		user := models.User{
+			Username: "mysql_cas_boundary_sys",
+			Password: cmn.PasswordEncryption("BoundaryPass#1"),
+			Name:     "MySQL Boundary",
+			Role:     2,
+			Status:   1,
+			Token:    "btoken_mysql_cas_sys_00000000001",
+		}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		baseNow := models.NormalizeSessionExpiry(time.Now())
+		expiresAt := baseNow.Add(10 * time.Second)
+		tok1, err := sessionguard.BuildRememberToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := models.CreateUserSession(db, &models.UserSession{
+			TokenHash:  models.HashSessionToken(tok1),
+			UserID:     user.ID,
+			BToken:     user.Token,
+			RememberMe: true,
+			ExpiresAt:  expiresAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loaded, err := models.FindUserSessionByToken(db, tok1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, expiredNow := range []time.Time{loaded.ExpiresAt, loaded.ExpiresAt.Add(2 * time.Second)} {
+			updated, casErr := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, expiredNow, expiredNow.Add(sessionguard.RememberSessionTTL))
+			if casErr != nil {
+				t.Fatalf("unexpected MySQL CAS error: %v", casErr)
+			}
+			if updated {
+				t.Fatalf("MySQL CAS extended an already-expired session at now=%v (expiresAt=%v)", expiredNow, loaded.ExpiresAt)
+			}
+		}
+
+		extendedTarget := models.NormalizeSessionExpiry(baseNow.Add(sessionguard.RememberSessionTTL))
+		updated, err := models.ExtendUserSessionExpiryCAS(db, loaded.TokenHash, user.ID, user.Token, loaded.ExpiresAt, baseNow, extendedTarget)
+		if err != nil || !updated {
+			t.Fatalf("expected valid MySQL CAS renewal to succeed: updated=%v err=%v", updated, err)
+		}
+		afterExtend, err := models.FindUserSessionByToken(db, tok1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !afterExtend.ExpiresAt.Equal(extendedTarget) {
+			t.Fatalf("MySQL CAS did not persist expected expiry %v, got %v", extendedTarget, afterExtend.ExpiresAt)
+		}
+
+		// ResolveSession delayed past expiresAt right before CAS runs on real MySQL:
+		// must reject, never extend, and clean up the expired row.
+		tok2, err := sessionguard.BuildRememberToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shortExpiry := baseNow.Add(5 * time.Second)
+		if err := models.CreateUserSession(db, &models.UserSession{
+			TokenHash:  models.HashSessionToken(tok2),
+			UserID:     user.ID,
+			BToken:     user.Token,
+			RememberMe: true,
+			ExpiresAt:  shortExpiry,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var clockMu sync.Mutex
+		curTime := baseNow
+		guard := sessionguard.NewTokenGuard()
+		restoreNow := guard.SetNowFuncForTest(func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return curTime
+		})
+		defer restoreNow()
+
+		restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
+			if cToken == tok2 {
+				clockMu.Lock()
+				curTime = shortExpiry.Add(3 * time.Second)
+				clockMu.Unlock()
+			}
+		})
+		defer restoreHook()
+
+		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+
+		if _, st, resErr := guard.ResolveSession(db, userCache, cCache, tok2, loadFromDB); resErr != nil || st != sessionguard.TokenResolveInvalid {
+			t.Fatalf("expected MySQL ResolveSession to reject session delayed past expiry, got status=%v err=%v", st, resErr)
+		}
+		if _, findErr := models.FindUserSessionByToken(db, tok2); !errors.Is(findErr, gorm.ErrRecordNotFound) {
+			t.Fatalf("expected expired MySQL session row to be deleted without extension, got err=%v", findErr)
 		}
 	})
 }

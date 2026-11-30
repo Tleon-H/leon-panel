@@ -173,22 +173,31 @@ func DeleteAllUserSessions(db *gorm.DB) error {
 }
 
 // ExtendUserSessionExpiryCAS atomically extends a remembered session using compare-and-swap on
-// the observed expires_at timestamp. Returns (true, nil) ONLY when this call won the CAS write.
+// the observed expires_at timestamp while also requiring expires_at > now in both Go and SQL so
+// a delayed request can never extend an already-expired session.
+// Returns (true, nil) ONLY when this call won the CAS write.
 func ExtendUserSessionExpiryCAS(
 	db *gorm.DB,
 	tokenHash string,
 	userID uint,
 	bToken string,
 	expectedExpiresAt time.Time,
+	now time.Time,
 	newExpiresAt time.Time,
 ) (bool, error) {
 	if db == nil || tokenHash == "" || userID == 0 || bToken == "" {
 		return false, nil
 	}
+	if !expectedExpiresAt.After(now) {
+		return false, nil
+	}
+	// Align now to expectedExpiresAt's location so SQLite textual timestamp comparison and MySQL
+	// DATETIME comparison evaluate expires_at > now consistently across UTC and local timezones.
+	nowParam := now.In(expectedExpiresAt.Location())
 	target := NormalizeSessionExpiry(newExpiresAt)
 	res := db.Model(&UserSession{}).
-		Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ?",
-			tokenHash, userID, bToken, true, expectedExpiresAt).
+		Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ? AND expires_at > ?",
+			tokenHash, userID, bToken, true, expectedExpiresAt, nowParam).
 		Update("expires_at", target)
 	if res.Error != nil {
 		if IsMissingUserSessionTableError(res.Error) {

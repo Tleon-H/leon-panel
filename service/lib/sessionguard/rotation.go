@@ -27,9 +27,19 @@ const (
 	// is always verified against the authoritative user_session table.
 	RememberTokenPrefix = "rm_"
 
-	// EphemeralTokenPrefix identifies non-remembered cTokens bound to a single server process boot ID
-	// so server restarts invalidate them consistently under both memory cache and persistent Redis.
+	// EphemeralTokenPrefix identifies non-remembered cTokens bound to a server process boot ID
+	// so restarts invalidate them consistently under both memory cache and persistent Redis,
+	// while live peer instances sharing Redis verify liveness via BootLivenessKeyPrefix.
 	EphemeralTokenPrefix = "ep_"
+
+	// BootLivenessKeyPrefix is stored in shared Redis CUserToken hash with a short TTL + keepalive
+	// so live multi-instance peers recognize each other's temporary sessions while dead/restarted
+	// instances' temporary sessions are rejected.
+	BootLivenessKeyPrefix = "session_boot_alive:"
+
+	// DefaultBootLivenessTTL and DefaultBootLivenessRefresh govern shared Redis peer liveness.
+	DefaultBootLivenessTTL     = 30 * time.Second
+	DefaultBootLivenessRefresh = 10 * time.Second
 
 	// SessionDefaultTTL is the lifetime of a non-remembered login session.
 	SessionDefaultTTL = 12 * time.Hour
@@ -65,11 +75,16 @@ const (
 type TokenGuard struct {
 	mu                  sync.Mutex
 	bootID              string
+	bootLivenessCache   cache.Cacher[string]
+	bootLivenessTTL     time.Duration
+	bootLivenessStop    chan struct{}
+	bootLivenessDone    chan struct{}
 	globalEpoch         uint64
 	tokenEpoch          map[string]uint64
 	revokedAt           map[string]time.Time
 	cTokenEpoch         map[string]uint64
 	cTokenRevokedAt     map[string]time.Time
+	nowFunc             func() time.Time
 	afterDBLookup       func(bToken string)
 	afterSessionLookup  func(cToken string)
 	beforeSessionRenew  func(cToken string)
@@ -131,15 +146,134 @@ func BuildEphemeralToken() (string, error) {
 	return defaultGuard.BuildEphemeralToken()
 }
 
+// BootLivenessKey returns the shared Redis key recording liveness for a given boot ID.
+func BootLivenessKey(bootID string) string {
+	return BootLivenessKeyPrefix + bootID
+}
+
+// ExtractEphemeralBootID parses an ephemeral cToken ("ep_<bootID>_<rand>") and returns its boot ID.
+func ExtractEphemeralBootID(cToken string) (string, bool) {
+	if !strings.HasPrefix(cToken, EphemeralTokenPrefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(cToken, EphemeralTokenPrefix)
+	idx := strings.IndexByte(rest, '_')
+	if idx <= 0 || idx+1 >= len(rest) {
+		return "", false
+	}
+	return rest[:idx], true
+}
+
+// CurrentBootID returns this guard's active process boot ID.
+func (g *TokenGuard) CurrentBootID() string {
+	g.mu.Lock()
+	boot := g.bootID
+	g.mu.Unlock()
+	return boot
+}
+
 // IsCurrentBootEphemeralToken reports whether cToken is an ephemeral token issued by this guard's current boot.
 func (g *TokenGuard) IsCurrentBootEphemeralToken(cToken string) bool {
-	if !strings.HasPrefix(cToken, EphemeralTokenPrefix) {
+	bootID, ok := ExtractEphemeralBootID(cToken)
+	if !ok {
 		return false
 	}
+	return bootID == g.CurrentBootID()
+}
+
+// StartBootLiveness registers this guard's boot ID in a shared cache (Redis) with a short TTL and
+// background keepalive ticker. Calling the returned stop func (or StopBootLiveness) terminates the
+// keepalive cleanly and immediately deletes the liveness key from Redis.
+func (g *TokenGuard) StartBootLiveness(
+	cUserTokenCache cache.Cacher[string],
+	ttl time.Duration,
+	refreshInterval time.Duration,
+) func() {
+	g.StopBootLiveness()
+	if cUserTokenCache == nil || !cUserTokenCache.IsShared() {
+		return func() {}
+	}
+	if ttl <= 0 {
+		ttl = DefaultBootLivenessTTL
+	}
+	if refreshInterval <= 0 || refreshInterval >= ttl {
+		refreshInterval = ttl / 3
+		if refreshInterval <= 0 {
+			refreshInterval = time.Second
+		}
+	}
+
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+
 	g.mu.Lock()
-	expectedPrefix := EphemeralTokenPrefix + g.bootID + "_"
+	boot := g.bootID
+	g.bootLivenessCache = cUserTokenCache
+	g.bootLivenessTTL = ttl
+	g.bootLivenessStop = stopCh
+	g.bootLivenessDone = doneCh
 	g.mu.Unlock()
-	return len(cToken) > len(expectedPrefix) && strings.HasPrefix(cToken, expectedPrefix)
+
+	cUserTokenCache.Set(BootLivenessKey(boot), "1", ttl)
+
+	go func() {
+		defer close(doneCh)
+		ticker := time.NewTicker(refreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				cUserTokenCache.Set(BootLivenessKey(g.CurrentBootID()), "1", ttl)
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.stopBootLivenessMatching(stopCh)
+		})
+	}
+}
+
+func (g *TokenGuard) stopBootLivenessMatching(expectedStop chan struct{}) {
+	g.mu.Lock()
+	if g.bootLivenessStop == nil || (expectedStop != nil && g.bootLivenessStop != expectedStop) {
+		g.mu.Unlock()
+		return
+	}
+	stopCh := g.bootLivenessStop
+	doneCh := g.bootLivenessDone
+	livenessCache := g.bootLivenessCache
+	boot := g.bootID
+	g.bootLivenessStop = nil
+	g.bootLivenessDone = nil
+	g.bootLivenessCache = nil
+	g.bootLivenessTTL = 0
+	g.mu.Unlock()
+
+	close(stopCh)
+	<-doneCh
+	if livenessCache != nil {
+		_ = livenessCache.DeleteErr(BootLivenessKey(boot))
+	}
+}
+
+// StopBootLiveness stops the active Redis boot-liveness keepalive (if any) and deletes its key.
+func (g *TokenGuard) StopBootLiveness() {
+	g.stopBootLivenessMatching(nil)
+}
+
+// StartBootLiveness starts shared Redis boot liveness on the default process guard.
+func StartBootLiveness(cUserTokenCache cache.Cacher[string], ttl, refreshInterval time.Duration) func() {
+	return defaultGuard.StartBootLiveness(cUserTokenCache, ttl, refreshInterval)
+}
+
+// StopBootLiveness stops shared Redis boot liveness on the default process guard.
+func StopBootLiveness() {
+	defaultGuard.StopBootLiveness()
 }
 
 // RotateBootID assigns a fresh process boot ID and advances globalEpoch, invalidating all prior ephemeral tokens.
@@ -149,14 +283,47 @@ func (g *TokenGuard) RotateBootID() {
 	for nextBoot == g.bootID {
 		nextBoot = newBootID()
 	}
+	oldBoot := g.bootID
+	livenessCache := g.bootLivenessCache
+	livenessTTL := g.bootLivenessTTL
 	g.bootID = nextBoot
 	g.globalEpoch++
 	g.mu.Unlock()
+
+	if livenessCache != nil {
+		_ = livenessCache.DeleteErr(BootLivenessKey(oldBoot))
+		if livenessTTL > 0 {
+			livenessCache.Set(BootLivenessKey(nextBoot), "1", livenessTTL)
+		}
+	}
 }
 
 // RotateBootID rotates the default process guard's boot ID (used on flush/restore and restart simulation tests).
 func RotateBootID() {
 	defaultGuard.RotateBootID()
+}
+
+func (g *TokenGuard) now() time.Time {
+	g.mu.Lock()
+	fn := g.nowFunc
+	g.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+// SetNowFuncForTest overrides the clock used by this guard for deterministic expiry-boundary testing.
+func (g *TokenGuard) SetNowFuncForTest(fn func() time.Time) func() {
+	g.mu.Lock()
+	prev := g.nowFunc
+	g.nowFunc = fn
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		g.nowFunc = prev
+		g.mu.Unlock()
+	}
 }
 
 func revokedTombstoneUser() models.User {
@@ -687,15 +854,30 @@ func (g *TokenGuard) ResolveSession(
 		return g.resolvePersistedSession(db, userTokenCache, cUserTokenCache, cToken, loadFromDB)
 	}
 
-	// Ephemeral non-remembered tokens: bound to this process boot ID (invalidated on restart
-	// consistently under both GoCache and persistent Redis).
+	// Ephemeral non-remembered tokens:
+	//   - Under memory-only cache, must match this process's current boot ID.
+	//   - Under shared Redis, either match this process's boot ID OR belong to a live peer whose
+	//     shared boot-liveness key (session_boot_alive:<bootID>) is still present in Redis;
+	//     only if that issuing instance is dead/restarted (liveness key absent) reject & delete.
 	if strings.HasPrefix(cToken, EphemeralTokenPrefix) {
-		if !g.IsCurrentBootEphemeralToken(cToken) {
+		tokenBootID, validFormat := ExtractEphemeralBootID(cToken)
+		if !validFormat {
 			cUserTokenCache.Delete(cToken)
 			return models.User{}, TokenResolveInvalid, nil
 		}
+		if tokenBootID != g.CurrentBootID() {
+			if !cUserTokenCache.IsShared() {
+				cUserTokenCache.Delete(cToken)
+				return models.User{}, TokenResolveInvalid, nil
+			}
+			if _, peerAlive := cUserTokenCache.Get(BootLivenessKey(tokenBootID)); !peerAlive {
+				cUserTokenCache.Delete(cToken)
+				return models.User{}, TokenResolveInvalid, nil
+			}
+		}
+		checkNow := g.now()
 		g.mu.Lock()
-		cRevoked := g.isCTokenRevokedLocked(cToken, time.Now())
+		cRevoked := g.isCTokenRevokedLocked(cToken, checkNow)
 		g.mu.Unlock()
 		if cRevoked {
 			cUserTokenCache.Delete(cToken)
@@ -736,7 +918,7 @@ func (g *TokenGuard) resolvePersistedSession(
 		return models.User{}, TokenResolveInvalid, nil
 	}
 
-	now := time.Now()
+	now := g.now()
 	g.mu.Lock()
 	if g.isCTokenRevokedLocked(cToken, now) {
 		if !cUserTokenCache.IsShared() {
@@ -768,8 +950,8 @@ func (g *TokenGuard) resolvePersistedSession(
 		lookupHook(cToken)
 	}
 
-	now = models.NormalizeSessionExpiry(time.Now())
-	if session.BToken == "" || session.UserID == 0 || !session.ExpiresAt.After(now) {
+	now = g.now()
+	if session.BToken == "" || session.UserID == 0 || !now.Before(session.ExpiresAt) {
 		g.mu.Lock()
 		expHook := g.beforeExpiredDelete
 		g.mu.Unlock()
@@ -781,7 +963,7 @@ func (g *TokenGuard) resolvePersistedSession(
 		deleted, delErr := models.DeleteExpiredUserSessionByToken(db, cToken, session.ExpiresAt)
 		if delErr == nil && !deleted {
 			// Re-check whether a concurrent goroutine renewed this row before our delete ran.
-			if current, reErr := models.FindUserSessionByToken(db, cToken); reErr == nil && current.ExpiresAt.After(time.Now()) {
+			if current, reErr := models.FindUserSessionByToken(db, cToken); reErr == nil && g.now().Before(current.ExpiresAt) {
 				session = current
 				goto verifyActiveUser
 			}
@@ -805,22 +987,26 @@ verifyActiveUser:
 
 	// Atomic CAS sliding renewal for actively used remembered sessions (at most once per 24h).
 	expiresAt := session.ExpiresAt
-	now = models.NormalizeSessionExpiry(time.Now())
+	now = g.now()
 	if session.RememberMe && expiresAt.Sub(now) < RememberSessionRenewWindow {
-		extended := models.NormalizeSessionExpiry(now.Add(RememberSessionTTL))
+		g.mu.Lock()
+		renewHook := g.beforeSessionRenew
+		g.mu.Unlock()
+		if renewHook != nil {
+			renewHook(cToken)
+		}
+		// Re-read current time right before CAS write so a delayed request past expires_at
+		// can never extend an already-expired session (enforced in both Go and SQL WHERE).
+		renewNow := g.now()
+		extended := models.NormalizeSessionExpiry(renewNow.Add(RememberSessionTTL))
 		if extended.After(expiresAt) {
-			g.mu.Lock()
-			renewHook := g.beforeSessionRenew
-			g.mu.Unlock()
-			if renewHook != nil {
-				renewHook(cToken)
-			}
 			updated, extErr := models.ExtendUserSessionExpiryCAS(
 				db,
 				session.TokenHash,
 				session.UserID,
 				session.BToken,
 				session.ExpiresAt,
+				renewNow,
 				extended,
 			)
 			if extErr != nil {
@@ -839,8 +1025,11 @@ verifyActiveUser:
 				if reErr != nil {
 					return models.User{}, TokenResolveTransientError, reErr
 				}
-				freshNow := models.NormalizeSessionExpiry(time.Now())
-				if freshSession.UserID != session.UserID || freshSession.BToken != session.BToken || !freshSession.ExpiresAt.After(freshNow) {
+				freshNow := g.now()
+				if freshSession.UserID != session.UserID || freshSession.BToken != session.BToken || !freshNow.Before(freshSession.ExpiresAt) {
+					if !freshNow.Before(freshSession.ExpiresAt) {
+						_, _ = models.DeleteExpiredUserSessionByToken(db, cToken, freshSession.ExpiresAt)
+					}
 					_ = g.RevokeClientSession(cUserTokenCache, cToken)
 					return models.User{}, TokenResolveInvalid, nil
 				}
@@ -849,9 +1038,17 @@ verifyActiveUser:
 		}
 	}
 
+	// Unified final expiry check right before authorizing or updating cache.
+	finalNow := g.now()
+	if !finalNow.Before(expiresAt) {
+		_, _ = models.DeleteExpiredUserSessionByToken(db, cToken, expiresAt)
+		cUserTokenCache.Delete(cToken)
+		return models.User{}, TokenResolveInvalid, nil
+	}
+
 	// Fenced update for in-process CUserToken cache only.
 	// Never backfill shared Redis CUserToken so concurrent cross-process logouts are never undone.
-	checkNow := time.Now()
+	checkNow := g.now()
 	g.mu.Lock()
 	cRevokedNow := g.isCTokenRevokedLocked(cToken, checkNow)
 	bRevokedNow := g.isRevokedLocked(session.BToken, checkNow)
@@ -867,7 +1064,7 @@ verifyActiveUser:
 		return models.User{}, TokenResolveInvalid, nil
 	}
 	if !cUserTokenCache.IsShared() && !staleEpoch {
-		remaining := time.Until(expiresAt)
+		remaining := expiresAt.Sub(checkNow)
 		if remaining <= 0 {
 			g.mu.Unlock()
 			_, _ = models.DeleteExpiredUserSessionByToken(db, cToken, expiresAt)
@@ -923,7 +1120,16 @@ func FlushInstanceSessionNamespace(
 
 	defaultGuard.mu.Lock()
 	defaultGuard.globalEpoch++
+	livenessCache := defaultGuard.bootLivenessCache
+	livenessTTL := defaultGuard.bootLivenessTTL
+	newBoot := defaultGuard.bootID
 	defaultGuard.mu.Unlock()
+
+	// Re-register this live instance's new boot ID after flushing the namespace so future
+	// ephemeral sessions from this process stay routable across peers.
+	if livenessCache != nil && livenessTTL > 0 {
+		livenessCache.Set(BootLivenessKey(newBoot), "1", livenessTTL)
+	}
 	return nil
 }
 

@@ -7,6 +7,7 @@ import { languageOptions } from '@/utils/defaultData'
 import type { Language, Theme } from '@/store/modules/app/helper'
 import { logout } from '@/api'
 import { forgetStoredAccountToken } from '@/utils/account/storage'
+import { classifyLogoutTokenResponse } from '@/utils/auth/sessionStorage'
 import { RoundCardModal, SvgIcon } from '@/components/common/'
 import { updateInfo, updatePassword } from '@/api/system/user'
 import { updateLocalUserInfo } from '@/utils/cmn'
@@ -65,7 +66,22 @@ const updatePasswordModalFormRules: FormRules = {
 
 async function logoutApi() {
   const token = authStore.token
-  await logout()
+  try {
+    const res = await logout()
+    const result = classifyLogoutTokenResponse({
+      ok: true,
+      code: res?.code,
+      msg: res?.msg,
+    })
+    if (!result.revoked) {
+      ms.error(result.message || t('settingUserInfo.logoutFailed'))
+      return
+    }
+  }
+  catch {
+    ms.error(t('settingUserInfo.logoutFailed'))
+    return
+  }
   forgetStoredAccountToken(token)
   userStore.resetUserInfo()
   authStore.removeToken()

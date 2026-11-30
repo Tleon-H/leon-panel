@@ -1252,14 +1252,15 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 		start := make(chan struct{})
 		wins := make([]bool, workers)
 		errs := make([]error, workers)
+		casNow := time.Now()
 		var wg sync.WaitGroup
 		for i := 0; i < workers; i++ {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				<-start
-				target := models.NormalizeSessionExpiry(time.Now().Add(RememberSessionTTL + time.Duration(idx+1)*time.Minute))
-				wins[idx], errs[idx] = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, oldExpiry, target)
+				target := models.NormalizeSessionExpiry(casNow.Add(RememberSessionTTL + time.Duration(idx+1)*time.Minute))
+				wins[idx], errs[idx] = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, oldExpiry, casNow, target)
 			}(i)
 		}
 		close(start)
@@ -1291,7 +1292,7 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 		restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
 			if cToken == tok {
 				// Simulate a peer winning the CAS first with authoritativeExpiry.
-				_, _ = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, agedExpiry, authoritativeExpiry)
+				_, _ = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, agedExpiry, time.Now(), authoritativeExpiry)
 			}
 		})
 		defer restoreHook()
@@ -1487,5 +1488,197 @@ func TestNonRememberedRestartInvalidationMatchesAcrossMemoryAndPersistentRedis(t
 	// - remember=true (rememberedTok) MUST stay valid across server restart!
 	if got, st, err := boot2Guard.ResolveSession(db, userCache, cCache, rememberedTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != dave.ID {
 		t.Fatalf("remembered token failed after server restart under persistent Redis: got=%+v status=%v err=%v", got, st, err)
+	}
+}
+
+func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
+	_, addr := startMiniRESPServer(t)
+
+	dbPath := filepath.Join(t.TempDir(), "multi_inst_ephemeral.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := db.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+
+	rdbA := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	rdbB := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() {
+		_ = rdbA.Close()
+		_ = rdbB.Close()
+	})
+
+	userCacheA := cache.NewRedisCache[models.User](rdbA, "multi_inst:UserToken", time.Minute, 0)
+	cCacheA := cache.NewRedisCache[string](rdbA, "multi_inst:CUserToken", 72*time.Hour, 0)
+	userCacheB := cache.NewRedisCache[models.User](rdbB, "multi_inst:UserToken", time.Minute, 0)
+	cCacheB := cache.NewRedisCache[string](rdbB, "multi_inst:CUserToken", 72*time.Hour, 0)
+
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+
+	eva := models.User{Username: "eva_multi_inst", Password: "h", Name: "Eva", Role: 2, Status: 1, Token: "btoken_eva_multi_inst_0000000001"}
+	if err := db.Create(&eva).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Start two live peer instances (A and B) sharing the same Redis namespace.
+	instA := NewTokenGuard()
+	stopA := instA.StartBootLiveness(cCacheA, 10*time.Second, 2*time.Second)
+	defer stopA()
+
+	instB := NewTokenGuard()
+	stopB := instB.StartBootLiveness(cCacheB, 10*time.Second, 2*time.Second)
+	defer stopB()
+
+	epTok, err := instA.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cCacheA.Set(epTok, eva.Token, SessionDefaultTTL)
+
+	// 1. Live routing A -> B -> A MUST succeed on BOTH instances and MUST NOT delete the shared Redis key!
+	if got, st, err := instA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != eva.ID {
+		t.Fatalf("live Instance A rejected its own ephemeral token: got=%+v status=%v err=%v", got, st, err)
+	}
+	if got, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != eva.ID {
+		t.Fatalf("live Instance B rejected live Instance A's ephemeral token: got=%+v status=%v err=%v", got, st, err)
+	}
+	if _, stillInRedis := cCacheA.Get(epTok); !stillInRedis {
+		t.Fatal("live Instance B erroneously deleted Instance A's shared ephemeral key from Redis")
+	}
+	if got, st, err := instA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != eva.ID {
+		t.Fatalf("live Instance A failed after routing through Instance B: got=%+v status=%v err=%v", got, st, err)
+	}
+
+	// 2. Instance A shuts down gracefully (liveness key removed) -> BOTH Instance B AND restarted Instance A reject epTok!
+	stopA()
+	if _, alive := cCacheB.Get(BootLivenessKey(instA.CurrentBootID())); alive {
+		t.Fatal("expected Instance A boot liveness key to be deleted on shutdown")
+	}
+	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("Instance B accepted ephemeral token after Instance A shut down: status=%v err=%v", st, err)
+	}
+	if _, leftInRedis := cCacheB.Get(epTok); leftInRedis {
+		t.Fatal("expected stale ephemeral token to be deleted after issuing instance shut down")
+	}
+
+	// Simulate restarted Instance A (fresh TokenGuard with new boot ID) even if key were still present in Redis.
+	cCacheA.Set(epTok, eva.Token, SessionDefaultTTL)
+	restartedA := NewTokenGuard()
+	stopRestartedA := restartedA.StartBootLiveness(cCacheA, 10*time.Second, 2*time.Second)
+	defer stopRestartedA()
+	if _, st, err := restartedA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("restarted Instance A accepted pre-restart ephemeral token: status=%v err=%v", st, err)
+	}
+
+	// 3. Simulated crash (liveness TTL expired without graceful shutdown) -> Instance B rejects stale ephemeral token!
+	crashedA := NewTokenGuard()
+	crashedTok, err := crashedA.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cCacheA.Set(crashedTok, eva.Token, SessionDefaultTTL)
+	expiredLivenessPayload := fmt.Sprintf(`{"ExpirationTimeStamp":%d,"IsExpiration":true,"Value":"1"}`, time.Now().Add(-time.Minute).Unix())
+	if err := rdbA.HSet(context.Background(), "multi_inst:CUserToken", BootLivenessKey(crashedA.CurrentBootID()), expiredLivenessPayload).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, crashedTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("Instance B accepted ephemeral token after issuing instance liveness TTL expired: status=%v err=%v", st, err)
+	}
+}
+
+func TestSlidingRenewalCASRejectsAlreadyExpiredSession(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "cas_expiry_boundary.db")), &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{SingularTable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := db.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+
+	frank := models.User{Username: "frank_exp_cas", Password: "h", Name: "Frank", Role: 2, Status: 1, Token: "btoken_frank_exp_cas_00000000001"}
+	if err := db.Create(&frank).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	baseNow := models.NormalizeSessionExpiry(time.Now())
+	expiresAt := baseNow.Add(5 * time.Second)
+	tok, err := BuildRememberToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.CreateUserSession(db, &models.UserSession{
+		TokenHash:  models.HashSessionToken(tok),
+		UserID:     frank.ID,
+		BToken:     frank.Token,
+		RememberMe: true,
+		ExpiresAt:  expiresAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Direct CAS at exact expiry boundary (now == expiresAt) and after expiry (now > expiresAt) MUST NOT update!
+	for _, checkTime := range []time.Time{expiresAt, expiresAt.Add(time.Second)} {
+		updated, err := models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), frank.ID, frank.Token, expiresAt, checkTime, checkTime.Add(RememberSessionTTL))
+		if err != nil {
+			t.Fatalf("unexpected CAS error: %v", err)
+		}
+		if updated {
+			t.Fatalf("CAS extended an already-expired session at now=%v (expiresAt=%v)", checkTime, expiresAt)
+		}
+	}
+
+	// 2. Request reads valid session at baseNow (expiresAt = baseNow+5s), then queues past expiresAt before CAS runs ->
+	// CAS rejects, ResolveSession returns TokenResolveInvalid, and expired row is NOT extended (cleaned up).
+	var clockMu sync.Mutex
+	curTime := baseNow
+	guard := NewTokenGuard()
+	restoreNow := guard.SetNowFuncForTest(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	})
+	defer restoreNow()
+
+	restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
+		if cToken == tok {
+			clockMu.Lock()
+			curTime = expiresAt.Add(2 * time.Second)
+			clockMu.Unlock()
+		}
+	})
+	defer restoreHook()
+
+	userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+	cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+
+	if _, st, err := guard.ResolveSession(db, userCache, cCache, tok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("expected TokenResolveInvalid when request delayed past expiresAt before CAS, got status=%v err=%v", st, err)
+	}
+	if _, err := models.FindUserSessionByToken(db, tok); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected expired session not to be extended and to be cleaned up, got err=%v", err)
 	}
 }

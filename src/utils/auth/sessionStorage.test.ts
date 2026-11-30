@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { rememberAccount, sanitizeAccountSession } from '../account/sessions.ts'
+import { forgetAccount, rememberAccount, sanitizeAccountSession } from '../account/sessions.ts'
 import {
   AUTH_STORAGE_KEY,
+  AUTH_TAB_LOGGED_OUT_KEY,
   type StorageLike,
   buildLoginPayload,
   classifyLogoutTokenResponse,
@@ -41,6 +42,7 @@ test('remembered login writes AUTH_TOKEN to localStorage and clears this tab ses
   const local = memoryStorage()
   const session = memoryStorage()
   session.setItem(AUTH_STORAGE_KEY, JSON.stringify({ data: { token: 'stale-temp', remember: false }, expire: null }))
+  session.setItem(AUTH_TAB_LOGGED_OUT_KEY, '1')
 
   writeStoredAuthState({
     token: 'remembered-token',
@@ -50,6 +52,7 @@ test('remembered login writes AUTH_TOKEN to localStorage and clears this tab ses
   }, { local, session })
 
   assert.equal(session.getItem(AUTH_STORAGE_KEY), null)
+  assert.equal(session.getItem(AUTH_TAB_LOGGED_OUT_KEY), null)
   assert.ok(local.getItem(AUTH_STORAGE_KEY)?.includes('remembered-token'))
 
   // Simulate closing and reopening the browser (sessionStorage cleared, localStorage kept).
@@ -63,7 +66,7 @@ test('remembered login writes AUTH_TOKEN to localStorage and clears this tab ses
   })
 })
 
-test('temporary login and temporary clear in Tab 2 stay isolated and preserve Tab 1 remembered localStorage session', () => {
+test('temporary login and logout in Tab 2 stay isolated: Tab 2 stays logged out on refresh while Tab 1 stays remembered', () => {
   const sharedLocal = memoryStorage()
   const tab1Session = memoryStorage()
   const tab2Session = memoryStorage()
@@ -93,12 +96,37 @@ test('temporary login and temporary clear in Tab 2 stay isolated and preserve Ta
   assert.equal(tab2Loaded?.token, 'ep_bob_token')
   assert.equal(tab2Loaded?.remember, false)
 
-  // Clearing Tab 2's temporary session (scope='session') leaves Tab 1's shared localStorage intact!
+  // Tab 2 explicitly logs out of its temporary session (scope='session'):
+  // 1) Tab 1's shared localStorage remembered session stays intact!
+  // 2) Refreshing Tab 2 stays logged out (does NOT auto-rehydrate Tab 1's localStorage account)!
   removeStoredAuthState({ local: sharedLocal, session: tab2Session }, 'session')
   assert.equal(tab2Session.getItem(AUTH_STORAGE_KEY), null)
-  const tab1AfterTab2Clear = readStoredAuthState({ local: sharedLocal, session: tab1Session })
-  assert.equal(tab1AfterTab2Clear?.token, 'rm_alice_token')
-  assert.equal(tab1AfterTab2Clear?.remember, true)
+  assert.equal(tab2Session.getItem(AUTH_TAB_LOGGED_OUT_KEY), '1')
+  assert.equal(readStoredAuthState({ local: sharedLocal, session: tab2Session }), null)
+
+  // Public-mode visitMode updates while Tab 2 has token=null must not clobber shared localStorage or clear Tab 2's marker.
+  writeStoredAuthState({
+    token: null,
+    userInfo: null,
+    visitMode: 1,
+    remember: true,
+  }, { local: sharedLocal, session: tab2Session })
+  assert.equal(readStoredAuthState({ local: sharedLocal, session: tab2Session }), null)
+
+  const tab1AfterTab2Logout = readStoredAuthState({ local: sharedLocal, session: tab1Session })
+  assert.equal(tab1AfterTab2Logout?.token, 'rm_alice_token')
+  assert.equal(tab1AfterTab2Logout?.remember, true)
+
+  // Subsequent login or account switch in Tab 2 clears the tab-logged-out marker cleanly.
+  writeStoredAuthState({
+    token: 'ep_carol_token',
+    userInfo: { id: 3, username: 'carol@leon.local', name: 'Carol', role: 2 },
+    visitMode: 0,
+    remember: false,
+  }, { local: sharedLocal, session: tab2Session })
+  assert.equal(tab2Session.getItem(AUTH_TAB_LOGGED_OUT_KEY), null)
+  assert.equal(readStoredAuthState({ local: sharedLocal, session: tab2Session })?.token, 'ep_carol_token')
+  assert.equal(readStoredAuthState({ local: sharedLocal, session: tab1Session })?.token, 'rm_alice_token')
 })
 
 test('non-remembered login on a fresh browser does not survive closing the browser', () => {
@@ -148,20 +176,67 @@ test('removeStoredAuthState clears according to scope and corrupt/expired envelo
 
   local.setItem(AUTH_STORAGE_KEY, 'a')
   session.setItem(AUTH_STORAGE_KEY, 'b')
+  session.setItem(AUTH_TAB_LOGGED_OUT_KEY, '1')
   removeStoredAuthState({ local, session }, 'all')
   assert.equal(local.getItem(AUTH_STORAGE_KEY), null)
   assert.equal(session.getItem(AUTH_STORAGE_KEY), null)
+  assert.equal(session.getItem(AUTH_TAB_LOGGED_OUT_KEY), null)
 })
 
-test('classifyLogoutTokenResponse treats 0/1000/1001 on HTTP 2xx as revoked and rejects failures', () => {
+test('UserInfo ordinary logout and AccountSwitch forget handle business -1 failure and succeed on retry', () => {
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0 }), { revoked: true, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: true, message: 'Login expired' })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1000 }), { revoked: true, message: undefined })
 
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1200, msg: 'db error' }), { revoked: false, message: 'db error' })
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: -1, msg: 'cache error' }), { revoked: false, message: 'cache error' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: -1, msg: 'Failed to revoke session from cache' }), { revoked: false, message: 'Failed to revoke session from cache' })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: undefined }), { revoked: false, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: false, code: 0 }), { revoked: false, message: undefined })
+
+  // Simulate UserInfo ordinary logout: business -1 error keeps local session intact; retry with code 0 clears it.
+  const local = memoryStorage()
+  const session = memoryStorage()
+  writeStoredAuthState({
+    token: 'ep_user_token',
+    userInfo: { id: 1, username: 'admin@leon.local', name: 'Admin', role: 1 },
+    visitMode: 0,
+    remember: true,
+  }, { local, session })
+
+  const attemptUserInfoLogout = (resp: { code: number; msg?: string }) => {
+    const result = classifyLogoutTokenResponse({ ok: true, code: resp.code, msg: resp.msg })
+    if (!result.revoked)
+      return { cleared: false, error: result.message || 'logoutFailed' }
+    removeStoredAuthState({ local, session }, 'all')
+    return { cleared: true, error: null }
+  }
+
+  const failedOrdinary = attemptUserInfoLogout({ code: -1, msg: 'Failed to revoke session from cache' })
+  assert.equal(failedOrdinary.cleared, false)
+  assert.equal(failedOrdinary.error, 'Failed to revoke session from cache')
+  assert.equal(readStoredAuthState({ local, session })?.token, 'ep_user_token')
+
+  const retriedOrdinary = attemptUserInfoLogout({ code: 0 })
+  assert.equal(retriedOrdinary.cleared, true)
+  assert.equal(readStoredAuthState({ local, session }), null)
+
+  // Simulate AccountSwitch forget: business -1 error keeps saved account; retry with code 0 removes it.
+  let savedList = rememberAccount([], { id: 1, username: 'admin@leon.local', name: 'Admin', role: 1, token: 'rm_admin' })
+  const attemptAccountSwitchForget = (id: number, resp: { code: number; msg?: string }) => {
+    const result = classifyLogoutTokenResponse({ ok: true, code: resp.code, msg: resp.msg })
+    if (!result.revoked)
+      return { forgotten: false, error: result.message || 'forgetFailed' }
+    savedList = forgetAccount(savedList, id)
+    return { forgotten: true, error: null }
+  }
+
+  const failedSwitch = attemptAccountSwitchForget(1, { code: -1, msg: 'cache error' })
+  assert.equal(failedSwitch.forgotten, false)
+  assert.equal(savedList.length, 1)
+
+  const retriedSwitch = attemptAccountSwitchForget(1, { code: 0 })
+  assert.equal(retriedSwitch.forgotten, true)
+  assert.equal(savedList.length, 0)
 })
 
 test('login payload and multi-account persistence honor remember flag without storing passwords', () => {
@@ -186,7 +261,7 @@ test('login payload and multi-account persistence honor remember flag without st
   assert.equal(JSON.stringify(list).includes('secret'), false)
 })
 
-test('login view, auth store, account switcher, api, and locales wire Remember Login and logout checks properly', () => {
+test('login view, auth store, UserInfo, AccountSwitch, api, and locales wire Remember Login and logout checks properly', () => {
   const loginView = source('src/views/login/index.vue')
   assert.match(loginView, /NCheckbox/)
   assert.match(loginView, /v-model:checked="form\.remember"/)
@@ -195,6 +270,15 @@ test('login view, auth store, account switcher, api, and locales wire Remember L
   assert.match(loginView, /shouldPersistAccountSession\(payload\.remember\)/)
   assert.match(loginView, /authStore\.setToken\(res\.data\.token, payload\.remember\)/)
   assert.match(loginView, /authStore\.setToken\(session\.token, true\)/)
+
+  const userInfo = source('src/components/apps/UserInfo/index.vue')
+  assert.match(userInfo, /classifyLogoutTokenResponse/)
+  assert.match(userInfo, /if \(!result\.revoked\)/)
+  assert.match(userInfo, /settingUserInfo\.logoutFailed/)
+  const logoutFn = userInfo.slice(userInfo.indexOf('async function logoutApi()'), userInfo.indexOf('function handleSaveInfo()'))
+  assert.ok(logoutFn.indexOf('if (!result.revoked)') > 0)
+  assert.ok(logoutFn.indexOf('if (!result.revoked)') < logoutFn.indexOf('authStore.removeToken()'))
+  assert.ok(logoutFn.indexOf('if (!result.revoked)') < logoutFn.indexOf('logoutSuccess'))
 
   const accountSwitch = source('src/components/apps/AccountSwitch/index.vue')
   assert.match(accountSwitch, /shouldPersistAccountSession\(authStore\.remember\)/)
@@ -211,10 +295,20 @@ test('login view, auth store, account switcher, api, and locales wire Remember L
   assert.match(authHelper, /writeStoredAuthState/)
   assert.match(authHelper, /removeStoredAuthState\(undefined, remember \? 'all' : 'session'\)/)
 
-  const zh = JSON.parse(source('src/locales/zh-CN.json')) as { login?: { rememberLogin?: string }; apps?: { accountSwitch?: { forgetFailed?: string } } }
-  const en = JSON.parse(source('src/locales/en-US.json')) as { login?: { rememberLogin?: string }; apps?: { accountSwitch?: { forgetFailed?: string } } }
+  const zh = JSON.parse(source('src/locales/zh-CN.json')) as {
+    login?: { rememberLogin?: string }
+    apps?: { accountSwitch?: { forgetFailed?: string } }
+    settingUserInfo?: { logoutFailed?: string }
+  }
+  const en = JSON.parse(source('src/locales/en-US.json')) as {
+    login?: { rememberLogin?: string }
+    apps?: { accountSwitch?: { forgetFailed?: string } }
+    settingUserInfo?: { logoutFailed?: string }
+  }
   assert.ok((zh.login?.rememberLogin?.length ?? 0) > 0)
   assert.ok((en.login?.rememberLogin?.length ?? 0) > 0)
   assert.ok((zh.apps?.accountSwitch?.forgetFailed?.length ?? 0) > 0)
   assert.ok((en.apps?.accountSwitch?.forgetFailed?.length ?? 0) > 0)
+  assert.ok((zh.settingUserInfo?.logoutFailed?.length ?? 0) > 0)
+  assert.ok((en.settingUserInfo?.logoutFailed?.length ?? 0) > 0)
 })

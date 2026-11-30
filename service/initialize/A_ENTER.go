@@ -100,6 +100,9 @@ func InitApp() error {
 	if err := models.PruneExpiredUserSessions(global.Db, time.Now()); err != nil {
 		global.Logger.Warnln("Prune expired user sessions error", err)
 	}
+	if global.CUserToken != nil && global.CUserToken.IsShared() {
+		sessionguard.StartBootLiveness(global.CUserToken, 0, 0)
+	}
 
 	// 其他的初始化
 	global.VerifyCodeCachePool = other.InitVerifyCodeCachePool()

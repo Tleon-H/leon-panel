@@ -1,4 +1,5 @@
 export const AUTH_STORAGE_KEY = 'AUTH_TOKEN'
+export const AUTH_TAB_LOGGED_OUT_KEY = 'AUTH_TAB_LOGGED_OUT'
 
 export type AuthStorageClearScope = 'session' | 'local' | 'all'
 
@@ -97,6 +98,10 @@ export function readStoredAuthState<TUser = unknown>(
         return parsed
       storages.session.removeItem(AUTH_STORAGE_KEY)
     }
+    // If this tab explicitly signed out of a temporary session, keep this tab logged out
+    // across refreshes instead of auto-rehydrating another tab's shared localStorage session.
+    if (storages.session.getItem(AUTH_TAB_LOGGED_OUT_KEY) === '1')
+      return null
   }
   if (storages.local) {
     const localRaw = storages.local.getItem(AUTH_STORAGE_KEY)
@@ -118,6 +123,15 @@ export function writeStoredAuthState<TUser = unknown>(
   storages: AuthStoragePair = browserStorages(),
 ) {
   const remember = state.remember !== false
+  const hasActiveToken = typeof state.token === 'string' && state.token !== ''
+  // While this tab is explicitly logged out and has no active token (e.g. public visitMode update),
+  // do not clear the tab-logged-out marker or overwrite shared localStorage.
+  if (!hasActiveToken && storages.session?.getItem(AUTH_TAB_LOGGED_OUT_KEY) === '1')
+    return
+
+  if (hasActiveToken)
+    storages.session?.removeItem(AUTH_TAB_LOGGED_OUT_KEY)
+
   const payload: StorageEnvelope<StoredAuthState<TUser>> = {
     data: {
       token: state.token,
@@ -137,14 +151,22 @@ export function writeStoredAuthState<TUser = unknown>(
   }
 }
 
-// Clearing a temporary session (scope='session') removes only this tab's sessionStorage
-// without touching shared localStorage used by other tabs.
+// Clearing a temporary session (scope='session') removes only this tab's sessionStorage and
+// marks this tab as logged out so refreshing this tab stays logged out while preserving shared
+// localStorage used by other tabs.
 export function removeStoredAuthState(
   storages: AuthStoragePair = browserStorages(),
   scope: AuthStorageClearScope = 'all',
 ) {
-  if (scope === 'session' || scope === 'all')
+  if (scope === 'session') {
     storages.session?.removeItem(AUTH_STORAGE_KEY)
+    storages.session?.setItem(AUTH_TAB_LOGGED_OUT_KEY, '1')
+    return
+  }
+  if (scope === 'all') {
+    storages.session?.removeItem(AUTH_STORAGE_KEY)
+    storages.session?.removeItem(AUTH_TAB_LOGGED_OUT_KEY)
+  }
   if (scope === 'local' || scope === 'all')
     storages.local?.removeItem(AUTH_STORAGE_KEY)
 }

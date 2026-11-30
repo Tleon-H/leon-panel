@@ -672,6 +672,7 @@
     "confirmPassword": "确认新密码",
     "confirmPasswordInconsistentMsg": "两次密码不一致",
     "logout": "退出登录",
+    "logoutFailed": "退出登录失败，服务端未能确认会话已失效，请重试。",
     "logoutSuccess": "您已经安全退出，期待与你再次相见！",
     "newPassword": "新密码",
     "oldPassword": "旧密码",

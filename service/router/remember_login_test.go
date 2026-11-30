@@ -544,3 +544,80 @@ func TestBackupRestoreRejectsBothPreRestoreLiveAndSnapshotSessions(t *testing.T)
 		})
 	}
 }
+
+func TestLogoutDBFailureDoesNotPoisonRetryAndRevokesAcrossInstances(t *testing.T) {
+	env := setupPR1AEnv(t)
+
+	alice := models.User{
+		Username: "alice_logout_retry",
+		Password: cmn.PasswordEncryption("alicePass123"),
+		Name:     "Alice Retry",
+		Status:   1,
+		Role:     2,
+	}
+	if err := env.db.Create(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, loginResp := env.postJSON(t, "/api/login", "", `{"username":"alice_logout_retry","password":"alicePass123","remember":true}`)
+	if loginResp["code"] != float64(0) {
+		t.Fatalf("login failed: %#v", loginResp)
+	}
+	cToken := loginResp["data"].(map[string]interface{})["token"].(string)
+
+	// Inject a DB deletion error on user_session for the first logout attempt.
+	var failDelete atomic.Bool
+	if err := env.db.Callback().Delete().Before("gorm:delete").Register("test:logout_delete_fail", func(tx *gorm.DB) {
+		if failDelete.Load() {
+			_ = tx.AddError(errors.New("simulated db delete failure during logout"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	failDelete.Store(true)
+	_, firstLogout := env.postJSON(t, "/api/logout", cToken, `{}`)
+	code1 := firstLogout["code"]
+	if code1 == float64(0) || code1 == float64(1000) || code1 == float64(1001) {
+		t.Fatalf("first logout with DB failure must return server error (not 0/1000/1001), got %#v", firstLogout)
+	}
+	// Verify the user_session row is STILL in DB after failed logout.
+	var countAfterFail int64
+	if err := env.db.Model(&models.UserSession{}).Where("token_hash = ?", models.HashSessionToken(cToken)).Count(&countAfterFail).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfterFail != 1 {
+		t.Fatalf("expected user_session row to remain after failed DB delete, count=%d", countAfterFail)
+	}
+
+	// Restore DB and retry /api/logout on the SAME instance:
+	// MUST NOT short-circuit with false 1001; MUST succeed (code 0) and delete the DB row!
+	failDelete.Store(false)
+	_, retryLogout := env.postJSON(t, "/api/logout", cToken, `{}`)
+	if retryLogout["code"] != float64(0) {
+		t.Fatalf("expected retry logout on same instance to succeed with code 0, got %#v", retryLogout)
+	}
+	var countAfterRetry int64
+	if err := env.db.Model(&models.UserSession{}).Where("token_hash = ?", models.HashSessionToken(cToken)).Count(&countAfterRetry).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfterRetry != 0 {
+		t.Fatalf("expected user_session row to be deleted after retry logout, count=%d", countAfterRetry)
+	}
+
+	// Verify BOTH this instance AND an independent second instance reject the revoked token!
+	if _, resp := env.postJSON(t, "/api/user/getInfo", cToken, `{}`); resp["code"] != float64(1001) {
+		t.Fatalf("Instance 1 accepted token after successful retry logout: %#v", resp)
+	}
+	inst2Guard := sessionguard.NewTokenGuard()
+	inst2UserCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+	inst2CCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := env.db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+	if _, st2, err2 := inst2Guard.ResolveSession(env.db, inst2UserCache, inst2CCache, cToken, loadFromDB); err2 != nil || st2 != sessionguard.TokenResolveInvalid {
+		t.Fatalf("Instance 2 accepted token after retry logout: status=%v err=%v", st2, err2)
+	}
+}
