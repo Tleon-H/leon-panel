@@ -54,8 +54,9 @@ export const useAuthStore = defineStore('auth-store', {
     },
 
     removeToken() {
+      const wasRemembered = this.remember
       this.$state = createDefaultState()
-      hRemoveToken()
+      hRemoveToken(wasRemembered)
     },
   },
 

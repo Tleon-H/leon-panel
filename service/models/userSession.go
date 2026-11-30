@@ -21,6 +21,12 @@ type UserSession struct {
 	ExpiresAt  time.Time `gorm:"index;not null" json:"-"`
 }
 
+// NormalizeSessionExpiry normalizes session timestamps to UTC second precision so
+// compare-and-swap predicates (`WHERE expires_at = ?`) match identically on SQLite and MySQL.
+func NormalizeSessionExpiry(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Second)
+}
+
 // HashSessionToken returns the SHA-256 hex digest of a raw client cToken.
 func HashSessionToken(cToken string) string {
 	if cToken == "" {
@@ -55,7 +61,8 @@ func CreateUserSession(db *gorm.DB, session *UserSession) error {
 	if session == nil || session.TokenHash == "" || session.UserID == 0 || session.BToken == "" {
 		return errors.New("invalid user session")
 	}
-	_ = db.Unscoped().Where("user_id = ? AND expires_at <= ?", session.UserID, time.Now()).Delete(&UserSession{}).Error
+	session.ExpiresAt = NormalizeSessionExpiry(session.ExpiresAt)
+	_ = db.Unscoped().Where("user_id = ? AND expires_at <= ?", session.UserID, NormalizeSessionExpiry(time.Now())).Delete(&UserSession{}).Error
 	return db.Create(session).Error
 }
 
@@ -79,7 +86,7 @@ func FindUserSessionByToken(db *gorm.DB, cToken string) (UserSession, error) {
 	return session, nil
 }
 
-// DeleteUserSessionByToken permanently deletes a single persisted session by raw cToken.
+// DeleteUserSessionByToken permanently deletes a single persisted session by raw cToken (explicit logout).
 func DeleteUserSessionByToken(db *gorm.DB, cToken string) error {
 	if db == nil {
 		return nil
@@ -93,6 +100,52 @@ func DeleteUserSessionByToken(db *gorm.DB, cToken string) error {
 		return nil
 	}
 	return err
+}
+
+// DeleteExpiredUserSessionByToken conditionally deletes a persisted session ONLY if its
+// expires_at still equals the observed expired timestamp, preventing an expired reader from
+// deleting a row that another goroutine concurrently renewed (and avoiding SQLite timezone
+// string-ordering mismatches).
+func DeleteExpiredUserSessionByToken(db *gorm.DB, cToken string, expectedExpiresAt time.Time) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	tokenHash := HashSessionToken(cToken)
+	if tokenHash == "" {
+		return false, nil
+	}
+	res := db.Unscoped().
+		Where("token_hash = ? AND expires_at = ?", tokenHash, expectedExpiresAt).
+		Delete(&UserSession{})
+	if res.Error != nil {
+		if IsMissingUserSessionTableError(res.Error) {
+			return false, nil
+		}
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// DeleteMismatchedUserSessionByToken conditionally deletes a persisted session row matching
+// the observed stale b_token (preventing accidental deletion of a concurrently replaced row).
+func DeleteMismatchedUserSessionByToken(db *gorm.DB, cToken string, observedBToken string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	tokenHash := HashSessionToken(cToken)
+	if tokenHash == "" {
+		return false, nil
+	}
+	res := db.Unscoped().
+		Where("token_hash = ? AND b_token = ?", tokenHash, observedBToken).
+		Delete(&UserSession{})
+	if res.Error != nil {
+		if IsMissingUserSessionTableError(res.Error) {
+			return false, nil
+		}
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 // DeleteUserSessionsByUserIDs permanently deletes all persisted sessions for the specified users.
@@ -119,20 +172,31 @@ func DeleteAllUserSessions(db *gorm.DB) error {
 	return err
 }
 
-// ExtendUserSessionExpiry conditionally extends a remembered session's expiration timestamp.
-// The WHERE clause ensures a revoked, expired, or non-remembered session is never extended.
-func ExtendUserSessionExpiry(db *gorm.DB, tokenHash string, userID uint, bToken string, now, newExpiresAt time.Time) error {
+// ExtendUserSessionExpiryCAS atomically extends a remembered session using compare-and-swap on
+// the observed expires_at timestamp. Returns (true, nil) ONLY when this call won the CAS write.
+func ExtendUserSessionExpiryCAS(
+	db *gorm.DB,
+	tokenHash string,
+	userID uint,
+	bToken string,
+	expectedExpiresAt time.Time,
+	newExpiresAt time.Time,
+) (bool, error) {
 	if db == nil || tokenHash == "" || userID == 0 || bToken == "" {
-		return nil
+		return false, nil
 	}
-	err := db.Model(&UserSession{}).
-		Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at > ? AND expires_at < ?",
-			tokenHash, userID, bToken, true, now, newExpiresAt).
-		Update("expires_at", newExpiresAt).Error
-	if IsMissingUserSessionTableError(err) {
-		return nil
+	target := NormalizeSessionExpiry(newExpiresAt)
+	res := db.Model(&UserSession{}).
+		Where("token_hash = ? AND user_id = ? AND b_token = ? AND remember_me = ? AND expires_at = ?",
+			tokenHash, userID, bToken, true, expectedExpiresAt).
+		Update("expires_at", target)
+	if res.Error != nil {
+		if IsMissingUserSessionTableError(res.Error) {
+			return false, nil
+		}
+		return false, res.Error
 	}
-	return err
+	return res.RowsAffected == 1, nil
 }
 
 // PruneExpiredUserSessions permanently removes all sessions whose expiration time has passed.
@@ -140,7 +204,7 @@ func PruneExpiredUserSessions(db *gorm.DB, now time.Time) error {
 	if db == nil {
 		return nil
 	}
-	err := db.Unscoped().Where("expires_at <= ?", now).Delete(&UserSession{}).Error
+	err := db.Unscoped().Where("expires_at <= ?", NormalizeSessionExpiry(now)).Delete(&UserSession{}).Error
 	if IsMissingUserSessionTableError(err) {
 		return nil
 	}

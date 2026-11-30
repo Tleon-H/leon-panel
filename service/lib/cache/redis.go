@@ -98,42 +98,46 @@ func (r *RedisCacheStruct[T]) SetDefault(k string, v T) {
 	r.Set(k, v, r.DefaultExpiration)
 }
 
-// 设置并保持原始的过期时间
-func (r *RedisCacheStruct[T]) SetKeepExpiration(k string, v T) {
+// 仅在键存在且未过期时更新值并保持原过期时间，绝不重建已删除或已过期的键
+func (r *RedisCacheStruct[T]) ReplaceKeepExpiration(k string, v T) bool {
 	var valueEncode []byte
 	value := RedisValue[T]{}
 	cmd := r.Redis.HGet(r.Ctx, r.HashKey, k)
 	if err := cmd.Scan(&valueEncode); err != nil {
-		// fmt.Println("使用默认的过期时间")
-		r.SetDefault(k, v)
-		return
+		return false
 	}
 
 	if err := json.Unmarshal(valueEncode, &value); err != nil {
-		// fmt.Println("使用默认的过期时间")
-		r.SetDefault(k, v)
-		return
+		return false
 	}
 
-	now := time.Now()
-	timeDiffer := value.ExpirationTimeStamp - now.Unix()
-
-	// 如果设置了过期时间并且过期时间大于现在将保留原始的过期时间
-	if value.IsExpiration && timeDiffer > 0 {
-		// fmt.Println("重新计算过期时间")
-		// fmt.Println("旧的过期时间", value.ExpirationTimeStamp)
-		// fmt.Println("时间限制差", timeDiffer)
-		// fmt.Println("新的过期时间", now.Unix()+timeDiffer)
+	if value.IsExpiration {
+		timeDiffer := value.ExpirationTimeStamp - time.Now().Unix()
+		if timeDiffer <= 0 {
+			r.Delete(k)
+			return false
+		}
 		r.Set(k, v, time.Second*time.Duration(timeDiffer))
-	} else {
-		// fmt.Println("使用默认的过期时间")
-		r.SetDefault(k, v)
+		return true
 	}
+
+	r.Set(k, v, 0)
+	return true
+}
+
+// 仅在键存在且未过期时更新值并保持原始过期时间（不会重建已删除键）
+func (r *RedisCacheStruct[T]) SetKeepExpiration(k string, v T) {
+	_ = r.ReplaceKeepExpiration(k, v)
 }
 
 // 删除 cache
 func (r *RedisCacheStruct[T]) Delete(k string) {
-	r.Redis.HDel(r.Ctx, r.HashKey, k)
+	_ = r.DeleteErr(k)
+}
+
+// DeleteErr 删除 cache 并返回底层 Redis 错误
+func (r *RedisCacheStruct[T]) DeleteErr(k string) error {
+	return r.Redis.HDel(r.Ctx, r.HashKey, k).Err()
 }
 
 // Add() 加入缓存

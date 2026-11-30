@@ -858,11 +858,634 @@ func TestResolveSessionColdStartAndCrossProcessLogoutWithRedis(t *testing.T) {
 	}
 
 	// Process A logs out (revokes cToken + deletes user_session row) -> Process B immediately rejects!
-	guardA.RevokeClientSession(cUserTokenA, rawCToken)
+	_ = guardA.RevokeClientSession(cUserTokenA, rawCToken)
 	if err := models.DeleteUserSessionByToken(dbA, rawCToken); err != nil {
 		t.Fatal(err)
 	}
 	if _, stAfter, errAfter := guardB.ResolveSession(dbB, userTokenB, cUserTokenB, rawCToken, loadFrom(dbB)); errAfter != nil || stAfter != TokenResolveInvalid {
 		t.Fatalf("Process B accepted session after cross-process logout: status=%v err=%v", stAfter, errAfter)
+	}
+}
+
+func TestLogoutFailsClosedUnderRedisDeleteErrorTwoProcessCachesAndInFlightRead(t *testing.T) {
+	loadFrom := func(db *gorm.DB) func(string) (models.User, error) {
+		return func(tok string) (models.User, error) {
+			var u models.User
+			err := db.Where("token = ?", tok).First(&u).Error
+			return u, err
+		}
+	}
+
+	// Subtest 1: Redis Delete error during logout -> error is propagated (never silently discarded),
+	// revoked rm_ session 1 is STILL rejected across processes even with stale Redis entry,
+	// while the same user's other device rm_ session 2 remains valid!
+	t.Run("RedisDeleteErrorDuringLogout_StillRejectsDevice1WhileDevice2StaysValid", func(t *testing.T) {
+		srv, addr := startMiniRESPServer(t)
+		dbPath := filepath.Join(t.TempDir(), "redis_logout_err.db")
+		dbA, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if s, err := dbA.DB(); err == nil {
+				_ = s.Close()
+			}
+			if s, err := dbB.DB(); err == nil {
+				_ = s.Close()
+			}
+		})
+		if err := dbA.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+			t.Fatal(err)
+		}
+
+		rdbA := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+		rdbB := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+		t.Cleanup(func() {
+			_ = rdbA.Close()
+			_ = rdbB.Close()
+		})
+
+		userTokenA := cache.NewRedisCache[models.User](rdbA, "logout_err_ns:UserToken", time.Minute, 0)
+		cUserTokenA := cache.NewRedisCache[string](rdbA, "logout_err_ns:CUserToken", 72*time.Hour, 0)
+		guardA := NewTokenGuard()
+
+		userTokenB := cache.NewRedisCache[models.User](rdbB, "logout_err_ns:UserToken", time.Minute, 0)
+		cUserTokenB := cache.NewRedisCache[string](rdbB, "logout_err_ns:CUserToken", 72*time.Hour, 0)
+		guardB := NewTokenGuard()
+
+		alice := models.User{Username: "alice_redis_logout", Password: "h", Name: "Alice", Role: 2, Status: 1, Token: "btoken_redis_logout_000000000001"}
+		if err := dbA.Create(&alice).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		tok1, err := BuildRememberToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok2, err := BuildRememberToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tok := range []string{tok1, tok2} {
+			if err := models.CreateUserSession(dbA, &models.UserSession{
+				TokenHash:  models.HashSessionToken(tok),
+				UserID:     alice.ID,
+				BToken:     alice.Token,
+				RememberMe: true,
+				ExpiresAt:  time.Now().Add(RememberSessionTTL),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cUserTokenA.Set(tok, alice.Token, SessionCacheMaxTTL)
+		}
+
+		// Inject Redis write/HDEL failure on CUserToken so HDEL fails during logout!
+		srv.SetHashWriteError("logout_err_ns:CUserToken", "READONLY cannot delete key")
+		defer srv.SetHashWriteError("logout_err_ns:CUserToken", "")
+
+		// Process A logs out tok1: DB deletion succeeds, Redis HDEL returns explicit error.
+		if err := models.DeleteUserSessionByToken(dbA, tok1); err != nil {
+			t.Fatal(err)
+		}
+		if delErr := guardA.RevokeClientSession(cUserTokenA, tok1); delErr == nil {
+			t.Fatal("expected Redis Delete error to be propagated by RevokeClientSession, got nil")
+		}
+
+		// Confirm stale tok1 entry is STILL present in Redis due to READONLY failure.
+		if _, stillInRedis := cUserTokenB.Get(tok1); !stillInRedis {
+			t.Fatal("expected stale tok1 to remain in Redis under injected HDEL failure")
+		}
+
+		// BOTH Process A and independent Process B MUST reject tok1 immediately!
+		if _, stA, errA := guardA.ResolveSession(dbA, userTokenA, cUserTokenA, tok1, loadFrom(dbA)); errA != nil || stA != TokenResolveInvalid {
+			t.Fatalf("Process A accepted logged-out tok1 under Redis Delete failure: status=%v err=%v", stA, errA)
+		}
+		if _, stB, errB := guardB.ResolveSession(dbB, userTokenB, cUserTokenB, tok1, loadFrom(dbB)); errB != nil || stB != TokenResolveInvalid {
+			t.Fatalf("Process B accepted logged-out tok1 under Redis Delete failure: status=%v err=%v", stB, errB)
+		}
+
+		// User's separate device tok2 MUST remain valid on BOTH processes!
+		if gotA, stA, errA := guardA.ResolveSession(dbA, userTokenA, cUserTokenA, tok2, loadFrom(dbA)); errA != nil || stA != TokenResolveActive || gotA.ID != alice.ID {
+			t.Fatalf("Process A rejected separate device tok2: got=%+v status=%v err=%v", gotA, stA, errA)
+		}
+		if gotB, stB, errB := guardB.ResolveSession(dbB, userTokenB, cUserTokenB, tok2, loadFrom(dbB)); errB != nil || stB != TokenResolveActive || gotB.ID != alice.ID {
+			t.Fatalf("Process B rejected separate device tok2: got=%+v status=%v err=%v", gotB, stB, errB)
+		}
+	})
+
+	// Subtest 2: Two processes with warmed separate GoCaches -> Process A logs out tok1,
+	// Process B immediately rejects tok1 while tok2 (other device) stays valid!
+	t.Run("TwoProcessesWarmedGoCaches_ProcessBImmediatelyRejectsLoggedOutToken1", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "two_proc_gocache.db")
+		dbA, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if s, err := dbA.DB(); err == nil {
+				_ = s.Close()
+			}
+			if s, err := dbB.DB(); err == nil {
+				_ = s.Close()
+			}
+		})
+		if err := dbA.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+			t.Fatal(err)
+		}
+
+		userCacheA := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCacheA := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guardA := NewTokenGuard()
+
+		userCacheB := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCacheB := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guardB := NewTokenGuard()
+
+		bob := models.User{Username: "bob_two_proc", Password: "h", Name: "Bob", Role: 2, Status: 1, Token: "btoken_two_proc_0000000000000001"}
+		if err := dbA.Create(&bob).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		tok1, _ := BuildRememberToken()
+		tok2, _ := BuildRememberToken()
+		for _, tok := range []string{tok1, tok2} {
+			if err := models.CreateUserSession(dbA, &models.UserSession{
+				TokenHash:  models.HashSessionToken(tok),
+				UserID:     bob.ID,
+				BToken:     bob.Token,
+				RememberMe: true,
+				ExpiresAt:  time.Now().Add(RememberSessionTTL),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Warm BOTH independent processes' GoCaches!
+			if _, st, err := guardA.ResolveSession(dbA, userCacheA, cCacheA, tok, loadFrom(dbA)); err != nil || st != TokenResolveActive {
+				t.Fatalf("warm Process A failed: status=%v err=%v", st, err)
+			}
+			if _, st, err := guardB.ResolveSession(dbB, userCacheB, cCacheB, tok, loadFrom(dbB)); err != nil || st != TokenResolveActive {
+				t.Fatalf("warm Process B failed: status=%v err=%v", st, err)
+			}
+		}
+
+		// Process A logs out tok1 (DB delete + local cache revoke only).
+		if err := models.DeleteUserSessionByToken(dbA, tok1); err != nil {
+			t.Fatal(err)
+		}
+		_ = guardA.RevokeClientSession(cCacheA, tok1)
+
+		// Process B still had tok1 warmed in its separate memory cache, yet MUST reject tok1 immediately!
+		if _, stB1, errB1 := guardB.ResolveSession(dbB, userCacheB, cCacheB, tok1, loadFrom(dbB)); errB1 != nil || stB1 != TokenResolveInvalid {
+			t.Fatalf("Process B with warmed GoCache accepted logged-out tok1: status=%v err=%v", stB1, errB1)
+		}
+		if _, cachedAfter := cCacheB.Get(tok1); cachedAfter {
+			t.Fatal("expected Process B to evict logged-out tok1 from its local GoCache")
+		}
+		// tok2 stays valid on both processes!
+		if gotB2, stB2, errB2 := guardB.ResolveSession(dbB, userCacheB, cCacheB, tok2, loadFrom(dbB)); errB2 != nil || stB2 != TokenResolveActive || gotB2.ID != bob.ID {
+			t.Fatalf("Process B rejected other device tok2: got=%+v status=%v err=%v", gotB2, stB2, errB2)
+		}
+	})
+
+	// Subtest 3: In-flight read interleaved with logout (both ephemeral GoCache path and remembered DB path) ->
+	// deleted GoCache key is NEVER recreated and tok1 stays permanently rejected while tok2 stays valid!
+	t.Run("InFlightReadInterleavedWithLogout_NeverRecreatesDeletedCacheKey", func(t *testing.T) {
+		// Direct unit check on GoCache SetKeepExpiration / ReplaceKeepExpiration: never recreate deleted key!
+		directCache := cache.NewGoCache[string](72*time.Hour, time.Hour)
+		directCache.Set("k1", "v1", time.Hour)
+		directCache.Delete("k1")
+		if directCache.ReplaceKeepExpiration("k1", "v1") {
+			t.Fatal("ReplaceKeepExpiration must return false for deleted key")
+		}
+		directCache.SetKeepExpiration("k1", "v1")
+		if _, exists := directCache.Get("k1"); exists {
+			t.Fatal("SetKeepExpiration recreated a deleted key in GoCache")
+		}
+
+		dbPath := filepath.Join(t.TempDir(), "inflight_logout.db")
+		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if s, err := db.DB(); err == nil {
+				_ = s.Close()
+			}
+		})
+		if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+			t.Fatal(err)
+		}
+
+		carol := models.User{Username: "carol_inflight", Password: "h", Name: "Carol", Role: 2, Status: 1, Token: "btoken_carol_inflight_0000000001"}
+		if err := db.Create(&carol).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// Case A: Ephemeral (non-remembered) in-flight DB user lookup interleaved with logout!
+		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guard := NewTokenGuard()
+
+		epTok1, _ := guard.BuildEphemeralToken()
+		epTok2, _ := guard.BuildEphemeralToken()
+		cCache.Set(epTok1, carol.Token, SessionDefaultTTL)
+		cCache.Set(epTok2, carol.Token, SessionDefaultTTL)
+
+		dbLoaded := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		restoreDBHook := guard.SetAfterDBLookupHookForTest(func(bToken string) {
+			if bToken == carol.Token {
+				once.Do(func() { close(dbLoaded) })
+				<-release
+			}
+		})
+
+		resCh := make(chan TokenResolveStatus, 1)
+		go func() {
+			_, st, _ := guard.ResolveSession(db, userCache, cCache, epTok1, loadFrom(db))
+			resCh <- st
+		}()
+		<-dbLoaded
+
+		// Logout epTok1 while Request 1 is paused before cache backfill.
+		_ = guard.RevokeClientSession(cCache, epTok1)
+		close(release)
+		restoreDBHook()
+
+		if st := <-resCh; st != TokenResolveInvalid {
+			t.Fatalf("expected paused ephemeral read to fail with TokenResolveInvalid after logout, got %v", st)
+		}
+		if _, resurrected := cCache.Get(epTok1); resurrected {
+			t.Fatal("in-flight read recreated deleted epTok1 in GoCache")
+		}
+		// Even if local fence were later pruned, key is absent from GoCache so epTok1 stays permanently dead!
+		guard.mu.Lock()
+		delete(guard.cTokenRevokedAt, epTok1)
+		guard.mu.Unlock()
+		if _, stAfter, _ := guard.ResolveSession(db, userCache, cCache, epTok1, loadFrom(db)); stAfter != TokenResolveInvalid {
+			t.Fatalf("epTok1 resurrected after local fence cleared: status=%v", stAfter)
+		}
+		// epTok2 (other device) stays valid!
+		if got2, st2, err2 := guard.ResolveSession(db, userCache, cCache, epTok2, loadFrom(db)); err2 != nil || st2 != TokenResolveActive || got2.ID != carol.ID {
+			t.Fatalf("epTok2 broke after epTok1 logout: got=%+v status=%v err=%v", got2, st2, err2)
+		}
+
+		// Case B: Remembered (rm_) in-flight session lookup interleaved with logout!
+		rmTok1, _ := BuildRememberToken()
+		rmTok2, _ := BuildRememberToken()
+		for _, tok := range []string{rmTok1, rmTok2} {
+			if err := models.CreateUserSession(db, &models.UserSession{
+				TokenHash:  models.HashSessionToken(tok),
+				UserID:     carol.ID,
+				BToken:     carol.Token,
+				RememberMe: true,
+				ExpiresAt:  time.Now().Add(RememberSessionTTL),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cCache.Set(tok, carol.Token, SessionCacheMaxTTL)
+		}
+
+		sessLoaded := make(chan struct{})
+		releaseSess := make(chan struct{})
+		var sessOnce sync.Once
+		restoreSessHook := guard.SetAfterSessionLookupHookForTest(func(cToken string) {
+			if cToken == rmTok1 {
+				sessOnce.Do(func() { close(sessLoaded) })
+				<-releaseSess
+			}
+		})
+
+		rmResCh := make(chan TokenResolveStatus, 1)
+		go func() {
+			_, st, _ := guard.ResolveSession(db, userCache, cCache, rmTok1, loadFrom(db))
+			rmResCh <- st
+		}()
+		<-sessLoaded
+
+		if err := models.DeleteUserSessionByToken(db, rmTok1); err != nil {
+			t.Fatal(err)
+		}
+		_ = guard.RevokeClientSession(cCache, rmTok1)
+		close(releaseSess)
+		restoreSessHook()
+
+		if st := <-rmResCh; st != TokenResolveInvalid {
+			t.Fatalf("expected paused remembered read to reject after logout, got %v", st)
+		}
+		if _, resurrected := cCache.Get(rmTok1); resurrected {
+			t.Fatal("in-flight remembered read recreated deleted rmTok1 in GoCache")
+		}
+		// Clear local fence and re-verify: authoritative DB has no row so rmTok1 stays permanently rejected!
+		guard.mu.Lock()
+		delete(guard.cTokenRevokedAt, rmTok1)
+		guard.mu.Unlock()
+		if _, stAfter, _ := guard.ResolveSession(db, userCache, cCache, rmTok1, loadFrom(db)); stAfter != TokenResolveInvalid {
+			t.Fatalf("rmTok1 resurrected after local fence cleared: status=%v", stAfter)
+		}
+		if got2, st2, err2 := guard.ResolveSession(db, userCache, cCache, rmTok2, loadFrom(db)); err2 != nil || st2 != TokenResolveActive || got2.ID != carol.ID {
+			t.Fatalf("rmTok2 broke after rmTok1 logout: got=%+v status=%v err=%v", got2, st2, err2)
+		}
+	})
+}
+
+func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
+	loadFrom := func(db *gorm.DB) func(string) (models.User, error) {
+		return func(tok string) (models.User, error) {
+			var u models.User
+			err := db.Where("token = ?", tok).First(&u).Error
+			return u, err
+		}
+	}
+
+	openSQLite := func(t *testing.T, name string) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), name)), &gorm.Config{
+			NamingStrategy: schema.NamingStrategy{SingularTable: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+			t.Fatal(err)
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		return db
+	}
+
+	// Subtest 1: Concurrent simultaneous CAS renewals -> exactly one CAS succeeds,
+	// losers re-read authoritative DB expires_at and never fail or overwrite with a stale guess.
+	t.Run("ConcurrentSimultaneousRenewals_SingleCASWriteAndAuthoritativeExpiry", func(t *testing.T) {
+		db := openSQLite(t, "cas_concurrent.db")
+		alice := models.User{Username: "alice_cas", Password: "h", Name: "Alice CAS", Role: 2, Status: 1, Token: "btoken_cas_000000000000000000001"}
+		if err := db.Create(&alice).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		oldExpiry := models.NormalizeSessionExpiry(time.Now().Add(10 * 24 * time.Hour))
+		tok, _ := BuildRememberToken()
+		if err := models.CreateUserSession(db, &models.UserSession{
+			TokenHash:  models.HashSessionToken(tok),
+			UserID:     alice.ID,
+			BToken:     alice.Token,
+			RememberMe: true,
+			ExpiresAt:  oldExpiry,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Direct CAS concurrency check: 6 goroutines race ExtendUserSessionExpiryCAS with the same expected oldExpiry.
+		const workers = 6
+		start := make(chan struct{})
+		wins := make([]bool, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				target := models.NormalizeSessionExpiry(time.Now().Add(RememberSessionTTL + time.Duration(idx+1)*time.Minute))
+				wins[idx], errs[idx] = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, oldExpiry, target)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		winCount := 0
+		for i := 0; i < workers; i++ {
+			if errs[i] != nil {
+				t.Fatalf("worker %d CAS error: %v", i, errs[i])
+			}
+			if wins[i] {
+				winCount++
+			}
+		}
+		if winCount != 1 {
+			t.Fatalf("expected exactly 1 CAS winner across %d concurrent renewals, got %d", workers, winCount)
+		}
+
+		// Now test ResolveSession when a concurrent renewal happens right before CAS (RowsAffected == 0 -> re-read authoritative expires_at!).
+		agedExpiry := models.NormalizeSessionExpiry(time.Now().Add(5 * 24 * time.Hour))
+		if err := db.Model(&models.UserSession{}).Where("token_hash = ?", models.HashSessionToken(tok)).Update("expires_at", agedExpiry).Error; err != nil {
+			t.Fatal(err)
+		}
+		authoritativeExpiry := models.NormalizeSessionExpiry(time.Now().Add(20 * 24 * time.Hour))
+
+		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guard := NewTokenGuard()
+		restoreHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
+			if cToken == tok {
+				// Simulate a peer winning the CAS first with authoritativeExpiry.
+				_, _ = models.ExtendUserSessionExpiryCAS(db, models.HashSessionToken(tok), alice.ID, alice.Token, agedExpiry, authoritativeExpiry)
+			}
+		})
+		defer restoreHook()
+
+		got, st, err := guard.ResolveSession(db, userCache, cCache, tok, loadFrom(db))
+		if err != nil || st != TokenResolveActive || got.ID != alice.ID {
+			t.Fatalf("ResolveSession after concurrent peer renewal failed: got=%+v status=%v err=%v", got, st, err)
+		}
+		persisted, err := models.FindUserSessionByToken(db, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !persisted.ExpiresAt.Equal(authoritativeExpiry) {
+			t.Fatalf("losing CAS overwrote peer's authoritative expiry %v with %v", authoritativeExpiry, persisted.ExpiresAt)
+		}
+	})
+
+	// Subtest 2: Expiry-vs-renewal interleaving -> an expired reader running conditional delete
+	// MUST NEVER delete a row that another goroutine concurrently renewed!
+	t.Run("ExpiryVsRenewalInterleaving_ConditionalDeletePreservesRenewedRow", func(t *testing.T) {
+		db := openSQLite(t, "expiry_vs_renewal.db")
+		bob := models.User{Username: "bob_exp_race", Password: "h", Name: "Bob Exp", Role: 2, Status: 1, Token: "btoken_bob_exp_race_000000000001"}
+		if err := db.Create(&bob).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		expiredAt := models.NormalizeSessionExpiry(time.Now().Add(-5 * time.Second))
+		renewedAt := models.NormalizeSessionExpiry(time.Now().Add(RememberSessionTTL))
+		tok, _ := BuildRememberToken()
+		if err := models.CreateUserSession(db, &models.UserSession{
+			TokenHash:  models.HashSessionToken(tok),
+			UserID:     bob.ID,
+			BToken:     bob.Token,
+			RememberMe: true,
+			ExpiresAt:  expiredAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guard := NewTokenGuard()
+
+		restoreExpHook := guard.SetBeforeExpiredDeleteHookForTest(func(cToken string) {
+			if cToken == tok {
+				// Simulate a concurrent renewal updating expires_at into the future right before expired cleanup runs!
+				if err := db.Model(&models.UserSession{}).
+					Where("token_hash = ?", models.HashSessionToken(tok)).
+					Update("expires_at", renewedAt).Error; err != nil {
+					t.Errorf("concurrent renewal update failed: %v", err)
+				}
+			}
+		})
+		defer restoreExpHook()
+
+		got, st, err := guard.ResolveSession(db, userCache, cCache, tok, loadFrom(db))
+		if err != nil || st != TokenResolveActive || got.ID != bob.ID {
+			t.Fatalf("expected renewed session to survive expiry-vs-renewal race, got user=%+v status=%v err=%v", got, st, err)
+		}
+		persisted, err := models.FindUserSessionByToken(db, tok)
+		if err != nil {
+			t.Fatalf("conditional expiry delete wiped concurrently renewed row: %v", err)
+		}
+		if !persisted.ExpiresAt.Equal(renewedAt) {
+			t.Fatalf("expected renewed expiry %v, got %v", renewedAt, persisted.ExpiresAt)
+		}
+	})
+
+	// Subtest 3: Renewal-vs-revocation interleaving -> logout deletes the row right before CAS runs ->
+	// CAS affects 0 rows -> re-read finds ErrRecordNotFound -> request is REJECTED and fenced!
+	t.Run("RenewalVsRevocationInterleaving_RejectsAndFencesWhenRowDeleted", func(t *testing.T) {
+		db := openSQLite(t, "renewal_vs_revoke.db")
+		carol := models.User{Username: "carol_ren_rev", Password: "h", Name: "Carol", Role: 2, Status: 1, Token: "btoken_carol_ren_rev_00000000001"}
+		if err := db.Create(&carol).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		agedExpiry := models.NormalizeSessionExpiry(time.Now().Add(10 * 24 * time.Hour))
+		tok, _ := BuildRememberToken()
+		if err := models.CreateUserSession(db, &models.UserSession{
+			TokenHash:  models.HashSessionToken(tok),
+			UserID:     carol.ID,
+			BToken:     carol.Token,
+			RememberMe: true,
+			ExpiresAt:  agedExpiry,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		userCache := cache.NewGoCache[models.User](time.Minute, time.Hour)
+		cCache := cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
+		guard := NewTokenGuard()
+
+		restoreRenewHook := guard.SetBeforeSessionRenewHookForTest(func(cToken string) {
+			if cToken == tok {
+				// Simulate concurrent logout on another process deleting the user_session row right before CAS!
+				if err := models.DeleteUserSessionByToken(db, tok); err != nil {
+					t.Errorf("concurrent logout delete failed: %v", err)
+				}
+			}
+		})
+		defer restoreRenewHook()
+
+		_, st, err := guard.ResolveSession(db, userCache, cCache, tok, loadFrom(db))
+		if err != nil || st != TokenResolveInvalid {
+			t.Fatalf("expected TokenResolveInvalid when session was revoked before CAS renewal, got status=%v err=%v", st, err)
+		}
+		if _, cached := cCache.Get(tok); cached {
+			t.Fatal("revoked token must not be cached after CAS renewal lost to revocation")
+		}
+	})
+}
+
+func TestNonRememberedRestartInvalidationMatchesAcrossMemoryAndPersistentRedis(t *testing.T) {
+	_, addr := startMiniRESPServer(t)
+
+	dbPath := filepath.Join(t.TempDir(), "redis_restart_semantics.db")
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s, err := db.DB(); err == nil {
+			_ = s.Close()
+		}
+	})
+	if err := db.AutoMigrate(&models.User{}, &models.UserSession{}); err != nil {
+		t.Fatal(err)
+	}
+
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	userCache := cache.NewRedisCache[models.User](rdb, "restart_sem:UserToken", time.Minute, 0)
+	cCache := cache.NewRedisCache[string](rdb, "restart_sem:CUserToken", 72*time.Hour, 0)
+
+	loadFromDB := func(tok string) (models.User, error) {
+		var u models.User
+		err := db.Where("token = ?", tok).First(&u).Error
+		return u, err
+	}
+
+	dave := models.User{Username: "dave_redis_restart", Password: "h", Name: "Dave", Role: 2, Status: 1, Token: "btoken_dave_redis_restart_000001"}
+	if err := db.Create(&dave).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Process Boot 1 issues both an ephemeral (remember=false) token and a remembered (remember=true) token.
+	boot1Guard := NewTokenGuard()
+	ephemeralTok, err := boot1Guard.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rememberedTok, err := BuildRememberToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cCache.Set(ephemeralTok, dave.Token, SessionDefaultTTL)
+	if err := models.CreateUserSession(db, &models.UserSession{
+		TokenHash:  models.HashSessionToken(rememberedTok),
+		UserID:     dave.ID,
+		BToken:     dave.Token,
+		RememberMe: true,
+		ExpiresAt:  time.Now().Add(RememberSessionTTL),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cCache.Set(rememberedTok, dave.Token, SessionCacheMaxTTL)
+
+	// Before restart: BOTH tokens are valid on Boot 1.
+	if got, st, err := boot1Guard.ResolveSession(db, userCache, cCache, ephemeralTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != dave.ID {
+		t.Fatalf("Boot 1 rejected valid ephemeral token: got=%+v status=%v err=%v", got, st, err)
+	}
+	if got, st, err := boot1Guard.ResolveSession(db, userCache, cCache, rememberedTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != dave.ID {
+		t.Fatalf("Boot 1 rejected valid remembered token: got=%+v status=%v err=%v", got, st, err)
+	}
+
+	// Simulate server restart while Redis PERSISTS all keys intact (new TokenGuard = new bootID).
+	boot2Guard := NewTokenGuard()
+	if _, stillInRedis := cCache.Get(ephemeralTok); !stillInRedis {
+		t.Fatal("precondition: expected persistent Redis to still hold ephemeral token across server restart")
+	}
+
+	// After restart on Boot 2:
+	// - remember=false (ephemeralTok) MUST be rejected despite surviving in persistent Redis!
+	if _, st, err := boot2Guard.ResolveSession(db, userCache, cCache, ephemeralTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("non-remembered ephemeral token survived server restart under persistent Redis: status=%v err=%v", st, err)
+	}
+	if _, leftInRedis := cCache.Get(ephemeralTok); leftInRedis {
+		t.Fatal("expected Boot 2 to evict stale pre-restart ephemeral token from Redis")
+	}
+	// - remember=true (rememberedTok) MUST stay valid across server restart!
+	if got, st, err := boot2Guard.ResolveSession(db, userCache, cCache, rememberedTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != dave.ID {
+		t.Fatalf("remembered token failed after server restart under persistent Redis: got=%+v status=%v err=%v", got, st, err)
 	}
 }

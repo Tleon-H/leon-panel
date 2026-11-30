@@ -8,6 +8,7 @@ import {
   AUTH_STORAGE_KEY,
   type StorageLike,
   buildLoginPayload,
+  classifyLogoutTokenResponse,
   readStoredAuthState,
   removeStoredAuthState,
   shouldPersistAccountSession,
@@ -36,7 +37,7 @@ function memoryStorage(): StorageLike & { data: Map<string, string> } {
   }
 }
 
-test('remembered login writes AUTH_TOKEN to localStorage and clears sessionStorage', () => {
+test('remembered login writes AUTH_TOKEN to localStorage and clears this tab sessionStorage', () => {
   const local = memoryStorage()
   const session = memoryStorage()
   session.setItem(AUTH_STORAGE_KEY, JSON.stringify({ data: { token: 'stale-temp', remember: false }, expire: null }))
@@ -62,10 +63,47 @@ test('remembered login writes AUTH_TOKEN to localStorage and clears sessionStora
   })
 })
 
-test('non-remembered login writes AUTH_TOKEN to sessionStorage and clears localStorage', () => {
+test('temporary login and temporary clear in Tab 2 stay isolated and preserve Tab 1 remembered localStorage session', () => {
+  const sharedLocal = memoryStorage()
+  const tab1Session = memoryStorage()
+  const tab2Session = memoryStorage()
+
+  // Tab 1 signs in as Alice with remember=true (stored in shared localStorage).
+  writeStoredAuthState({
+    token: 'rm_alice_token',
+    userInfo: { id: 1, username: 'alice@leon.local', name: 'Alice', role: 1 },
+    visitMode: 0,
+    remember: true,
+  }, { local: sharedLocal, session: tab1Session })
+
+  // Tab 2 signs in temporarily as Bob with remember=false (isolated to tab2Session).
+  writeStoredAuthState({
+    token: 'ep_bob_token',
+    userInfo: { id: 2, username: 'bob@leon.local', name: 'Bob', role: 2 },
+    visitMode: 0,
+    remember: false,
+  }, { local: sharedLocal, session: tab2Session })
+
+  // Tab 1 refresh still sees Alice's remembered session; Tab 2 refresh sees Bob's temporary session.
+  const tab1Loaded = readStoredAuthState({ local: sharedLocal, session: tab1Session })
+  assert.equal(tab1Loaded?.token, 'rm_alice_token')
+  assert.equal(tab1Loaded?.remember, true)
+
+  const tab2Loaded = readStoredAuthState({ local: sharedLocal, session: tab2Session })
+  assert.equal(tab2Loaded?.token, 'ep_bob_token')
+  assert.equal(tab2Loaded?.remember, false)
+
+  // Clearing Tab 2's temporary session (scope='session') leaves Tab 1's shared localStorage intact!
+  removeStoredAuthState({ local: sharedLocal, session: tab2Session }, 'session')
+  assert.equal(tab2Session.getItem(AUTH_STORAGE_KEY), null)
+  const tab1AfterTab2Clear = readStoredAuthState({ local: sharedLocal, session: tab1Session })
+  assert.equal(tab1AfterTab2Clear?.token, 'rm_alice_token')
+  assert.equal(tab1AfterTab2Clear?.remember, true)
+})
+
+test('non-remembered login on a fresh browser does not survive closing the browser', () => {
   const local = memoryStorage()
   const session = memoryStorage()
-  local.setItem(AUTH_STORAGE_KEY, JSON.stringify({ data: { token: 'old-local', remember: true }, expire: null }))
 
   writeStoredAuthState({
     token: 'session-only-token',
@@ -77,11 +115,6 @@ test('non-remembered login writes AUTH_TOKEN to sessionStorage and clears localS
   assert.equal(local.getItem(AUTH_STORAGE_KEY), null)
   assert.ok(session.getItem(AUTH_STORAGE_KEY)?.includes('session-only-token'))
 
-  const active = readStoredAuthState({ local, session })
-  assert.equal(active?.token, 'session-only-token')
-  assert.equal(active?.remember, false)
-
-  // Closing the browser clears sessionStorage, so no session remains.
   const closedSession = memoryStorage()
   assert.equal(readStoredAuthState({ local, session: closedSession }), null)
 })
@@ -103,7 +136,7 @@ test('legacy localStorage AUTH_TOKEN without remember flag loads as remembered',
   assert.equal(loaded?.remember, true)
 })
 
-test('removeStoredAuthState clears both localStorage and sessionStorage and corrupt data is dropped', () => {
+test('removeStoredAuthState clears according to scope and corrupt/expired envelopes are dropped', () => {
   const local = memoryStorage()
   const session = memoryStorage()
   local.setItem(AUTH_STORAGE_KEY, 'not-json')
@@ -115,9 +148,20 @@ test('removeStoredAuthState clears both localStorage and sessionStorage and corr
 
   local.setItem(AUTH_STORAGE_KEY, 'a')
   session.setItem(AUTH_STORAGE_KEY, 'b')
-  removeStoredAuthState({ local, session })
+  removeStoredAuthState({ local, session }, 'all')
   assert.equal(local.getItem(AUTH_STORAGE_KEY), null)
   assert.equal(session.getItem(AUTH_STORAGE_KEY), null)
+})
+
+test('classifyLogoutTokenResponse treats 0/1000/1001 on HTTP 2xx as revoked and rejects failures', () => {
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0 }), { revoked: true, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: true, message: 'Login expired' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1000 }), { revoked: true, message: undefined })
+
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1200, msg: 'db error' }), { revoked: false, message: 'db error' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: -1, msg: 'cache error' }), { revoked: false, message: 'cache error' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: undefined }), { revoked: false, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: false, code: 0 }), { revoked: false, message: undefined })
 })
 
 test('login payload and multi-account persistence honor remember flag without storing passwords', () => {
@@ -142,7 +186,7 @@ test('login payload and multi-account persistence honor remember flag without st
   assert.equal(JSON.stringify(list).includes('secret'), false)
 })
 
-test('login view, auth store, account switcher, and locales wire Remember Login properly', () => {
+test('login view, auth store, account switcher, api, and locales wire Remember Login and logout checks properly', () => {
   const loginView = source('src/views/login/index.vue')
   assert.match(loginView, /NCheckbox/)
   assert.match(loginView, /v-model:checked="form\.remember"/)
@@ -155,16 +199,22 @@ test('login view, auth store, account switcher, and locales wire Remember Login 
   const accountSwitch = source('src/components/apps/AccountSwitch/index.vue')
   assert.match(accountSwitch, /shouldPersistAccountSession\(authStore\.remember\)/)
   assert.match(accountSwitch, /remember: true/)
+  assert.match(accountSwitch, /const result = await logoutToken\(session\.token\)/)
+  assert.match(accountSwitch, /if \(!result\.revoked\)/)
+  assert.match(accountSwitch, /apps\.accountSwitch\.forgetFailed/)
+
+  const apiIndex = source('src/api/index.ts')
+  assert.match(apiIndex, /classifyLogoutTokenResponse/)
 
   const authHelper = source('src/store/modules/auth/helper.ts')
   assert.match(authHelper, /readStoredAuthState/)
   assert.match(authHelper, /writeStoredAuthState/)
-  assert.match(authHelper, /removeStoredAuthState/)
+  assert.match(authHelper, /removeStoredAuthState\(undefined, remember \? 'all' : 'session'\)/)
 
-  const zh = JSON.parse(source('src/locales/zh-CN.json')) as { login?: { rememberLogin?: string } }
-  const en = JSON.parse(source('src/locales/en-US.json')) as { login?: { rememberLogin?: string } }
-  assert.equal(typeof zh.login?.rememberLogin, 'string')
-  assert.equal(typeof en.login?.rememberLogin, 'string')
+  const zh = JSON.parse(source('src/locales/zh-CN.json')) as { login?: { rememberLogin?: string }; apps?: { accountSwitch?: { forgetFailed?: string } } }
+  const en = JSON.parse(source('src/locales/en-US.json')) as { login?: { rememberLogin?: string }; apps?: { accountSwitch?: { forgetFailed?: string } } }
   assert.ok((zh.login?.rememberLogin?.length ?? 0) > 0)
   assert.ok((en.login?.rememberLogin?.length ?? 0) > 0)
+  assert.ok((zh.apps?.accountSwitch?.forgetFailed?.length ?? 0) > 0)
+  assert.ok((en.apps?.accountSwitch?.forgetFailed?.length ?? 0) > 0)
 })

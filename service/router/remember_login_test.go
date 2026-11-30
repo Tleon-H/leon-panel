@@ -1,24 +1,38 @@
 package router
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"leon-panel/global"
+	"leon-panel/lib/backup"
 	"leon-panel/lib/cache"
 	"leon-panel/lib/cmn"
+	"leon-panel/lib/iniConfig"
+	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func simulateColdProcessRestart(t *testing.T, env *pr1aTestEnv) {
 	t.Helper()
-	// Replace in-memory token caches with brand-new empty instances and rebuild the router,
-	// modeling a container recreation / image upgrade where RAM is wiped while ./database persists.
+	// Replace in-memory token caches with brand-new empty instances, rotate the process boot ID,
+	// and rebuild the router to model a container recreation / image upgrade.
+	sessionguard.RotateBootID()
 	global.UserToken = cache.NewGoCache[models.User](time.Minute, time.Hour)
 	global.CUserToken = cache.NewGoCache[string](72*time.Hour, 48*time.Hour)
 	webPath, uploadPath := siteFixture(t)
@@ -345,5 +359,188 @@ func TestRememberLoginColdStartTransientDBErrorDoesNotRevokeSession(t *testing.T
 	_, recovered := env.postJSON(t, "/api/user/getInfo", cToken, `{}`)
 	if recovered["code"] != float64(0) {
 		t.Fatalf("remembered session failed to recover after transient cold-start DB outage: %#v", recovered)
+	}
+}
+
+func TestBackupRestoreRejectsBothPreRestoreLiveAndSnapshotSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		legacyBackup bool
+	}{
+		{name: "new_backup_with_user_session", legacyBackup: false},
+		{name: "legacy_backup_without_user_session", legacyBackup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupPR1AEnv(t)
+
+			baseDir := t.TempDir()
+			for _, dir := range []string{"uploads", "conf", filepath.Join("web", "custom"), "database"} {
+				if err := os.MkdirAll(filepath.Join(baseDir, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			confContent := "[base]\ndatabase_drive=sqlite\nsource_path=./uploads\n[sqlite]\nfile_path=./database/database.db\n"
+			confPath := filepath.Join(baseDir, "conf", "conf.ini")
+			if err := os.WriteFile(confPath, []byte(confContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(baseDir, "database", "database.db")
+			liveDB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+				NamingStrategy: schema.NamingStrategy{SingularTable: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := liveDB.AutoMigrate(&models.User{}, &models.UserSession{}, &models.SystemSetting{}); err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, err := liveDB.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			prevWD, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(baseDir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(prevWD) })
+
+			prevCfg := global.Config
+			global.Config = iniConfig.NewIniConfig(confPath)
+			t.Cleanup(func() { global.Config = prevCfg })
+
+			global.Db = liveDB
+			models.Db = liveDB
+			env.db = liveDB
+
+			admin := models.User{
+				Username: "admin_restore",
+				Password: cmn.PasswordEncryption("adminPass123"),
+				Name:     "Admin Restore",
+				Status:   1,
+				Role:     1,
+			}
+			alice := models.User{
+				Username: "alice_restore",
+				Password: cmn.PasswordEncryption("alicePass123"),
+				Name:     "Alice Restore",
+				Status:   1,
+				Role:     2,
+			}
+			if err := liveDB.Create(&admin).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := liveDB.Create(&alice).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			login := func(username, password string, remember bool) string {
+				t.Helper()
+				_, resp := env.postJSON(t, "/api/login", "", fmt.Sprintf(`{"username":%q,"password":%q,"remember":%v}`, username, password, remember))
+				if resp["code"] != float64(0) {
+					t.Fatalf("login %s failed: %#v", username, resp)
+				}
+				return resp["data"].(map[string]interface{})["token"].(string)
+			}
+
+			// 1. Create active snapshot sessions before taking the backup.
+			snapshotAdminToken := login("admin_restore", "adminPass123", true)
+			snapshotAliceToken := login("alice_restore", "alicePass123", true)
+
+			// Export backup archive (optionally dropping user_session first to model a legacy v0.4.1 backup).
+			if tc.legacyBackup {
+				if err := liveDB.Exec(`DROP TABLE user_session`).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			ver := cmn.GetSysVersionInfo()
+			exported, err := backup.Build(context.Background(), backup.Options{
+				BaseDir:       baseDir,
+				DatabaseDrive: "sqlite",
+				UploadsPath:   "./uploads",
+				ConfFile:      "conf/conf.ini",
+				CustomDir:     "web/custom",
+				SQLitePath:    "./database/database.db",
+				Version:       ver.Version,
+				VersionCode:   ver.Version_code,
+				DB:            sqlDB,
+				TempParent:    t.TempDir(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(exported.Dir) })
+			archiveBytes, err := os.ReadFile(exported.ZipPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacyBackup {
+				if err := liveDB.AutoMigrate(&models.UserSession{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// 2. Post-backup activity: Alice logs out, Admin creates a fresh pre-restore live remembered & ephemeral session,
+			// and warms them in the live hot caches.
+			_, _ = env.postJSON(t, "/api/logout", snapshotAliceToken, `{}`)
+			liveAdminRemember := login("admin_restore", "adminPass123", true)
+			liveAdminEphemeral := login("admin_restore", "adminPass123", false)
+			for _, tok := range []string{liveAdminRemember, liveAdminEphemeral} {
+				if _, resp := env.postJSON(t, "/api/user/getInfo", tok, `{}`); resp["code"] != float64(0) {
+					t.Fatalf("pre-restore warm check failed: %#v", resp)
+				}
+			}
+
+			// 3. Perform real HTTP /api/backup/restore using liveAdminRemember.
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			_ = mw.WriteField("confirm", backup.ConfirmOverwrite)
+			part, err := mw.CreateFormFile("file", "leon-panel-backup.zip")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write(archiveBytes); err != nil {
+				t.Fatal(err)
+			}
+			_ = mw.Close()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/backup/restore", &body)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("token", liveAdminRemember)
+			rec := httptest.NewRecorder()
+			env.engine.ServeHTTP(rec, req)
+			var restoreResp map[string]interface{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &restoreResp); err != nil {
+				t.Fatalf("invalid restore response %q: %v", rec.Body.String(), err)
+			}
+			if restoreResp["code"] != float64(0) {
+				t.Fatalf("backup restore failed: %#v", restoreResp)
+			}
+
+			// 4. ALL pre-restore live sessions AND ALL snapshot sessions MUST be immediately rejected!
+			for label, tok := range map[string]string{
+				"snapshotAdmin":      snapshotAdminToken,
+				"snapshotAlice":      snapshotAliceToken,
+				"liveAdminRemember":  liveAdminRemember,
+				"liveAdminEphemeral": liveAdminEphemeral,
+			} {
+				_, resp := env.postJSON(t, "/api/user/getInfo", tok, `{}`)
+				if resp["code"] != float64(1001) {
+					t.Fatalf("%s session survived backup restore: %#v", label, resp)
+				}
+			}
+
+			// 5. Fresh login after restore works cleanly (including Remember Login on a restored legacy backup!).
+			postRestoreToken := login("admin_restore", "adminPass123", true)
+			simulateColdProcessRestart(t, env)
+			if _, resp := env.postJSON(t, "/api/user/getInfo", postRestoreToken, `{}`); resp["code"] != float64(0) {
+				t.Fatalf("fresh remembered login after restore did not survive restart: %#v", resp)
+			}
+		})
 	}
 }

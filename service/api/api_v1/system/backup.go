@@ -12,6 +12,7 @@ import (
 	"leon-panel/global"
 	"leon-panel/lib/backup"
 	"leon-panel/lib/cmn"
+	"leon-panel/lib/sessionguard"
 
 	"github.com/gin-gonic/gin"
 )
@@ -187,6 +188,11 @@ func (a *BackupApi) restoreAt(c *gin.Context, baseDir, version string, versionCo
 	if err != nil {
 		apiReturn.Error(c, restoreMessage(err))
 		return
+	}
+	// Flush live session caches and advance backfill fences + ephemeral boot ID so
+	// neither pre-restore live hot-cache sessions nor snapshot sessions can authorize.
+	if flushErr := sessionguard.FlushInstanceSessionNamespace(global.UserToken, global.CUserToken); flushErr != nil && global.Logger != nil {
+		global.Logger.Warnw("Backup restore succeeded but session cache flush reported an error", "error", flushErr)
 	}
 	apiReturn.Success(c)
 }

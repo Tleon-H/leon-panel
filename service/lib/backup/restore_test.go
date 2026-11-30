@@ -384,10 +384,10 @@ func writeZip(t *testing.T, files map[string][]byte, extra func(*zip.Writer)) []
 
 func TestRestoreCreatesUserSessionTableForLegacyUserDatabase(t *testing.T) {
 	base, db := restoreFixture(t)
-	if _, err := db.Exec(`create table user(id integer primary key, username text)`); err != nil {
+	if _, err := db.Exec(`create table user(id integer primary key, username text, token text)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`insert into user(id, username) values (1, 'admin@leon.local')`); err != nil {
+	if _, err := db.Exec(`insert into user(id, username, token) values (1, 'admin@leon.local', 'legacy_snapshot_btoken_000000001')`); err != nil {
 		t.Fatal(err)
 	}
 	raw := buildPackage(t, base, db, "0.1.0")
@@ -398,5 +398,47 @@ func TestRestoreCreatesUserSessionTableForLegacyUserDatabase(t *testing.T) {
 	var tableName string
 	if err := db.QueryRow(`select name from sqlite_master where type = 'table' and name = 'user_session'`).Scan(&tableName); err != nil || tableName != "user_session" {
 		t.Fatalf("expected user_session table after restoring legacy backup, got %q err=%v", tableName, err)
+	}
+	var token string
+	if err := db.QueryRow(`select token from user where id = 1`).Scan(&token); err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		t.Fatalf("expected legacy snapshot user.token to be cleared on restore, got %q", token)
+	}
+	var sessionCount int
+	if err := db.QueryRow(`select count(*) from user_session`).Scan(&sessionCount); err != nil || sessionCount != 0 {
+		t.Fatalf("expected 0 user_session rows after legacy restore, count=%d err=%v", sessionCount, err)
+	}
+}
+
+func TestRestoreScrubsSnapshotUserSessionsAndBTokens(t *testing.T) {
+	base, db := restoreFixture(t)
+	if _, err := db.Exec(`create table user(id integer primary key, username text, token text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`create table user_session(id integer primary key autoincrement, created_at datetime, updated_at datetime, deleted_at datetime, token_hash varchar(64) not null, user_id integer not null, b_token varchar(32) not null, remember_me numeric not null default false, expires_at datetime not null)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into user(id, username, token) values (1, 'admin@leon.local', 'snapshot_btoken_admin_0000000001'), (2, 'alice', 'snapshot_btoken_alice_0000000002')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into user_session(token_hash, user_id, b_token, remember_me, expires_at) values ('hash_admin', 1, 'snapshot_btoken_admin_0000000001', 1, '2099-01-01 00:00:00'), ('hash_alice', 2, 'snapshot_btoken_alice_0000000002', 1, '2099-01-01 00:00:00')`); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := buildPackage(t, base, db, "0.1.0")
+	mutateLive(t, base, db)
+	if err := Restore(context.Background(), restoreOpt(base, db, ""), bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+
+	var sessionCount int
+	if err := db.QueryRow(`select count(*) from user_session`).Scan(&sessionCount); err != nil || sessionCount != 0 {
+		t.Fatalf("expected all snapshot user_session rows to be scrubbed on restore, count=%d err=%v", sessionCount, err)
+	}
+	var nonEmptyTokens int
+	if err := db.QueryRow(`select count(*) from user where token is not null and token <> ''`).Scan(&nonEmptyTokens); err != nil || nonEmptyTokens != 0 {
+		t.Fatalf("expected all snapshot user.token values to be cleared on restore, count=%d err=%v", nonEmptyTokens, err)
 	}
 }

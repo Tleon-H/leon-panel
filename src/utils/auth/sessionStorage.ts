@@ -1,5 +1,7 @@
 export const AUTH_STORAGE_KEY = 'AUTH_TOKEN'
 
+export type AuthStorageClearScope = 'session' | 'local' | 'all'
+
 export interface StorageLike {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
@@ -16,6 +18,25 @@ export interface StoredAuthState<TUser = unknown> {
   userInfo: TUser | null
   visitMode: number
   remember: boolean
+}
+
+export interface LoginPayloadInput {
+  username: string
+  password: string
+  vcode?: string
+  remember?: boolean
+}
+
+export interface LoginPayload {
+  username: string
+  password: string
+  vcode?: string
+  remember: boolean
+}
+
+export interface LogoutTokenResult {
+  revoked: boolean
+  message?: string
 }
 
 interface StorageEnvelope<T> {
@@ -89,6 +110,9 @@ export function readStoredAuthState<TUser = unknown>(
   return null
 }
 
+// Remembered sessions persist in localStorage and clear this tab's sessionStorage override.
+// Temporary (remember=false) sessions stay strictly isolated in this tab's sessionStorage so
+// another open tab's remembered localStorage login is never destroyed.
 export function writeStoredAuthState<TUser = unknown>(
   state: StoredAuthState<TUser>,
   storages: AuthStoragePair = browserStorages(),
@@ -110,27 +134,19 @@ export function writeStoredAuthState<TUser = unknown>(
   }
   else {
     storages.session?.setItem(AUTH_STORAGE_KEY, encoded)
-    storages.local?.removeItem(AUTH_STORAGE_KEY)
   }
 }
 
-export function removeStoredAuthState(storages: AuthStoragePair = browserStorages()) {
-  storages.local?.removeItem(AUTH_STORAGE_KEY)
-  storages.session?.removeItem(AUTH_STORAGE_KEY)
-}
-
-export interface LoginPayloadInput {
-  username: string
-  password: string
-  vcode?: string
-  remember?: boolean
-}
-
-export interface LoginPayload {
-  username: string
-  password: string
-  vcode?: string
-  remember: boolean
+// Clearing a temporary session (scope='session') removes only this tab's sessionStorage
+// without touching shared localStorage used by other tabs.
+export function removeStoredAuthState(
+  storages: AuthStoragePair = browserStorages(),
+  scope: AuthStorageClearScope = 'all',
+) {
+  if (scope === 'session' || scope === 'all')
+    storages.session?.removeItem(AUTH_STORAGE_KEY)
+  if (scope === 'local' || scope === 'all')
+    storages.local?.removeItem(AUTH_STORAGE_KEY)
 }
 
 export function buildLoginPayload(input: LoginPayloadInput): LoginPayload {
@@ -146,4 +162,20 @@ export function buildLoginPayload(input: LoginPayloadInput): LoginPayload {
 
 export function shouldPersistAccountSession(remember: boolean | undefined): boolean {
   return remember !== false
+}
+
+// Treat HTTP 2xx with code 0 (revoked), 1001 (already expired/revoked), or 1000 (missing/invalid)
+// as safely revoked on the server. Network failures, HTTP errors, and backend DB/cache errors (e.g. 1200)
+// return false so callers never silently drop a saved account while its server session may still be active.
+export function classifyLogoutTokenResponse(input: {
+  ok: boolean
+  code?: unknown
+  msg?: unknown
+}): LogoutTokenResult {
+  const message = (typeof input.msg === 'string' && input.msg.trim() !== '') ? input.msg.trim() : undefined
+  if (!input.ok)
+    return { revoked: false, message }
+  if (input.code === 0 || input.code === 1001 || input.code === 1000)
+    return { revoked: true, message }
+  return { revoked: false, message }
 }

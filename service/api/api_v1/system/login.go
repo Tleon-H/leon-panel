@@ -177,7 +177,15 @@ func (l LoginApi) Login(c *gin.Context) {
 	info = resolvedInfo
 	bToken := info.Token
 
-	cToken, randErr := cmn.BuildCryptoRandToken(64)
+	var (
+		cToken  string
+		randErr error
+	)
+	if param.Remember {
+		cToken, randErr = sessionguard.BuildRememberToken()
+	} else {
+		cToken, randErr = sessionguard.BuildEphemeralToken()
+	}
 	if randErr != nil {
 		apiReturn.Error(c, errLoginTokenGenerationFailed.Error())
 		return
@@ -189,7 +197,7 @@ func (l LoginApi) Login(c *gin.Context) {
 			UserID:     info.ID,
 			BToken:     bToken,
 			RememberMe: true,
-			ExpiresAt:  time.Now().Add(sessionguard.RememberSessionTTL),
+			ExpiresAt:  models.NormalizeSessionExpiry(time.Now().Add(sessionguard.RememberSessionTTL)),
 		}
 		if err := models.CreateUserSession(db, session); err != nil {
 			apiReturn.ErrorDatabase(c, err.Error())
@@ -208,14 +216,25 @@ func (l LoginApi) Login(c *gin.Context) {
 func (l *LoginApi) Logout(c *gin.Context) {
 	cToken := c.GetHeader("token")
 	if cToken != "" {
-		sessionguard.RevokeClientSession(global.CUserToken, cToken)
 		db := models.Db
 		if db == nil {
 			db = global.Db
 		}
-		if err := models.DeleteUserSessionByToken(db, cToken); err != nil {
-			apiReturn.ErrorDatabase(c, err.Error())
+		dbErr := models.DeleteUserSessionByToken(db, cToken)
+		cacheErr := sessionguard.RevokeClientSession(global.CUserToken, cToken)
+		if dbErr != nil {
+			apiReturn.ErrorDatabase(c, dbErr.Error())
 			return
+		}
+		if cacheErr != nil {
+			if global.Logger != nil {
+				global.Logger.Warnw("Failed to delete client session from cache during logout", "error", cacheErr)
+			}
+			// For non-DB-backed ephemeral sessions on shared Redis, report cache revocation failure explicitly.
+			if global.CUserToken != nil && global.CUserToken.IsShared() && !strings.HasPrefix(cToken, sessionguard.RememberTokenPrefix) {
+				apiReturn.Error(c, "Failed to revoke session from cache")
+				return
+			}
 		}
 	}
 	apiReturn.Success(c)

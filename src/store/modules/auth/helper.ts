@@ -9,6 +9,6 @@ export function getStorage(): AuthState | null {
   return readStoredAuthState<User.Info>() as AuthState | null
 }
 
-export function removeToken() {
-  return removeStoredAuthState()
+export function removeToken(remember = true) {
+  return removeStoredAuthState(undefined, remember ? 'all' : 'session')
 }

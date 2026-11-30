@@ -51,6 +51,7 @@
       "add": "Sign in to another account",
       "loginFailed": "Sign-in failed. Check the account and password.",
       "forget": "Forget {name}",
+      "forgetFailed": "Failed to sign out this account on the server. Please try again.",
       "savedOnThisBrowser": "Accounts remembered on this browser"
     },
     "backup": {

@@ -79,7 +79,11 @@ async function addAccount() {
 }
 
 async function forget(session: AccountSession) {
-  await logoutToken(session.token)
+  const result = await logoutToken(session.token)
+  if (!result.revoked) {
+    ms.error(result.message || t('apps.accountSwitch.forgetFailed'))
+    return
+  }
   const next = forgetAccount(sessions.value, session.id)
   saveAccountSessions(next)
   sessions.value = next

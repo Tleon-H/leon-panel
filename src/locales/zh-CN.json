@@ -55,6 +55,7 @@
       "add": "登录另一个账号",
       "loginFailed": "登录失败，请检查账号和密码。",
       "forget": "忘记 {name}",
+      "forgetFailed": "退出该账号失败，服务端未能确认会话已失效，请稍后重试。",
       "savedOnThisBrowser": "这台浏览器记住的账号"
     },
     "backup": {
