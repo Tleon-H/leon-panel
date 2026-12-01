@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { register } from 'node:module'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
@@ -471,5 +474,79 @@ test('defineRecoverableAsyncModal preserves in-flight stylesheet links during ov
       delete (globalThis as { document?: unknown }).document
     else
       (globalThis as { document?: unknown }).document = originalDocument
+  }
+})
+
+test('AppLoader uses defineRecoverableAsyncModal with targetName cacheKey and notifyAsyncModalLoadError', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const appLoaderSource = readFileSync(join(root, 'src/components/common/AppLoader/index.vue'), 'utf8')
+  const styleSource = readFileSync(join(root, 'src/components/apps/Style/index.vue'), 'utf8')
+  const iconEditorSource = readFileSync(join(root, 'src/views/home/components/EditItem/IconEditor.vue'), 'utf8')
+
+  assert.doesNotMatch(appLoaderSource, /\bdefineAsyncComponent\b/)
+  assert.match(appLoaderSource, /defineRecoverableAsyncModal\s*\(\s*\{[\s\S]*?cacheKey:\s*targetName\b/)
+  assert.match(appLoaderSource, /notifyAsyncModalLoadError\s*\(/)
+  assert.match(styleSource, /cacheKey:\s*'PublicGallery'/)
+  assert.match(iconEditorSource, /cacheKey:\s*'PublicGallery'/)
+})
+
+test('shared PublicGallery cacheKey recovers CSS bidirectionally between sidebar AppLoader and IconEditor callers', async () => {
+  const scenarios = [
+    { name: 'AppLoader -> IconEditor', cacheKey: 'PublicGallery-bidir-a', cssHref: '/assets/PublicGallery-bidir-a.css' },
+    { name: 'IconEditor -> AppLoader', cacheKey: 'PublicGallery-bidir-b', cssHref: '/assets/PublicGallery-bidir-b.css' },
+  ]
+
+  for (const scenario of scenarios) {
+    const failHrefs = new Set([scenario.cssHref])
+    const dom = createDomStub(failHrefs)
+    const originalDocument = (globalThis as { document?: unknown }).document
+    ;(globalThis as { document?: unknown }).document = dom.documentStub
+
+    try {
+      const firstErrors: Error[] = []
+      const secondErrors: Error[] = []
+
+      const FirstEntry = defineRecoverableAsyncModal({
+        cacheKey: scenario.cacheKey,
+        loader: async () => {
+          const deadLink = dom.makeLink(scenario.cssHref)
+          deadLink.rel = 'stylesheet'
+          deadLink.sheet = { cssRules: [] }
+          dom.headLinks.push(deadLink)
+          throw new Error(`Unable to preload CSS for ${scenario.cssHref}`)
+        },
+        onLoadError: err => firstErrors.push(err),
+      })
+
+      const SecondEntry = defineRecoverableAsyncModal({
+        cacheKey: scenario.cacheKey,
+        loader: async () => {
+          const loaded = dom.headLinks.find(link => link.href === scenario.cssHref && link.sheet != null)
+          assert.ok(loaded, `${scenario.name}: second entry must preload CSS before resolving`)
+          return defineComponent({
+            render: () => h('div', { 'data-bidir-ok': scenario.name }, 'recovered'),
+          })
+        },
+        onLoadError: err => secondErrors.push(err),
+      })
+
+      const failHtml = await renderToString(createSSRApp({ render: () => h(FirstEntry) }))
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(failHtml, '<!---->')
+      assert.equal(firstErrors.length, 1)
+      assert.deepEqual(dom.removedHrefs, [scenario.cssHref])
+
+      failHrefs.delete(scenario.cssHref)
+      const okHtml = await renderToString(createSSRApp({ render: () => h(SecondEntry) }))
+      assert.equal(secondErrors.length, 0)
+      assert.deepEqual(dom.insertedHrefs, [scenario.cssHref])
+      assert.match(okHtml, /data-bidir-ok/)
+    }
+    finally {
+      if (originalDocument === undefined)
+        delete (globalThis as { document?: unknown }).document
+      else
+        (globalThis as { document?: unknown }).document = originalDocument
+    }
   }
 })
