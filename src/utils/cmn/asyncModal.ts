@@ -4,6 +4,7 @@ import { type MessageApi, NButton } from 'naive-ui'
 export interface RecoverableAsyncModalOptions {
   loader: AsyncComponentLoader<Component>
   onLoadError: (error: Error) => void
+  onLoadSettled?: () => void
   cacheKey?: string
 }
 
@@ -160,66 +161,71 @@ export function notifyAsyncModalLoadError(
  * clean up Vite's dead stylesheet <link> elements for same-page CSS recovery,
  * and allow subsequent opens to retry.
  */
-export function defineRecoverableAsyncModal({ loader, onLoadError, cacheKey }: RecoverableAsyncModalOptions) {
+export function defineRecoverableAsyncModal({ loader, onLoadError, onLoadSettled, cacheKey }: RecoverableAsyncModalOptions) {
   const failedCssHrefs = resolveFailedCssSet(cacheKey)
 
-  const recoverableLoader: AsyncComponentLoader<Component> = () => {
-    if (cacheKey) {
-      const inFlight = inFlightLoaderByKey.get(cacheKey)
-      if (inFlight)
-        return inFlight
-    }
+  const recoverableLoader: AsyncComponentLoader<Component> = async () => {
+    let activePromise = cacheKey ? inFlightLoaderByKey.get(cacheKey) : undefined
 
-    const loadPromise: ReturnType<AsyncComponentLoader<Component>> = (async () => {
-      if (failedCssHrefs.size > 0)
-        await Promise.all([...failedCssHrefs].map(href => loadStylesheet(href, failedCssHrefs)))
+    if (!activePromise) {
+      const loadPromise: ReturnType<AsyncComponentLoader<Component>> = (async () => {
+        if (failedCssHrefs.size > 0)
+          await Promise.all([...failedCssHrefs].map(href => loadStylesheet(href, failedCssHrefs)))
 
-      const hasDom = typeof document !== 'undefined'
+        const hasDom = typeof document !== 'undefined'
 
-      try {
-        return await loader()
-      }
-      catch (error) {
-        if (hasDom) {
-          const message = error instanceof Error ? error.message : String(error)
-          const match = PRELOAD_CSS_ERROR_RE.exec(message)
-          const failedHrefFromError = match?.[1]?.trim() || ''
-
-          if (failedHrefFromError) {
-            let matchedErrorHrefInDom = false
-
-            for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
-              if (!isSameStylesheetHref(link, failedHrefFromError))
-                continue
-
-              matchedErrorHrefInDom = true
-              if (inFlightCssLinks.has(link) || isStylesheetLinkLoaded(link))
-                continue
-
-              const href = getLinkHref(link) || failedHrefFromError
-              failedCssHrefs.add(href)
-              link.remove()
-            }
-
-            if (!matchedErrorHrefInDom)
-              failedCssHrefs.add(failedHrefFromError)
-          }
+        try {
+          return await loader()
         }
+        catch (error) {
+          if (hasDom) {
+            const message = error instanceof Error ? error.message : String(error)
+            const match = PRELOAD_CSS_ERROR_RE.exec(message)
+            const failedHrefFromError = match?.[1]?.trim() || ''
 
-        throw error
-      }
-    })()
+            if (failedHrefFromError) {
+              let matchedErrorHrefInDom = false
 
-    if (cacheKey) {
-      inFlightLoaderByKey.set(cacheKey, loadPromise)
-      const clearInFlight = () => {
-        if (inFlightLoaderByKey.get(cacheKey) === loadPromise)
-          inFlightLoaderByKey.delete(cacheKey)
+              for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
+                if (!isSameStylesheetHref(link, failedHrefFromError))
+                  continue
+
+                matchedErrorHrefInDom = true
+                if (inFlightCssLinks.has(link) || isStylesheetLinkLoaded(link))
+                  continue
+
+                const href = getLinkHref(link) || failedHrefFromError
+                failedCssHrefs.add(href)
+                link.remove()
+              }
+
+              if (!matchedErrorHrefInDom)
+                failedCssHrefs.add(failedHrefFromError)
+            }
+          }
+
+          throw error
+        }
+      })()
+
+      if (cacheKey) {
+        inFlightLoaderByKey.set(cacheKey, loadPromise)
+        const clearInFlight = () => {
+          if (inFlightLoaderByKey.get(cacheKey) === loadPromise)
+            inFlightLoaderByKey.delete(cacheKey)
+        }
+        loadPromise.then(clearInFlight, clearInFlight)
       }
-      loadPromise.then(clearInFlight, clearInFlight)
+
+      activePromise = loadPromise
     }
 
-    return loadPromise
+    try {
+      return await activePromise
+    }
+    finally {
+      onLoadSettled?.()
+    }
   }
 
   return defineAsyncComponent({

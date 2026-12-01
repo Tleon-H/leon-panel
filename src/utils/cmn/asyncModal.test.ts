@@ -485,6 +485,7 @@ test('AppLoader uses defineRecoverableAsyncModal with targetName cacheKey and no
 
   assert.doesNotMatch(appLoaderSource, /\bdefineAsyncComponent\b/)
   assert.match(appLoaderSource, /defineRecoverableAsyncModal\s*\(\s*\{[\s\S]*?cacheKey:\s*targetName\b/)
+  assert.match(appLoaderSource, /onLoadSettled:\s*\(\)\s*=>\s*\{[\s\S]*?loading\.value\s*=\s*false/)
   assert.match(appLoaderSource, /notifyAsyncModalLoadError\s*\(/)
   assert.match(styleSource, /cacheKey:\s*'PublicGallery'/)
   assert.match(iconEditorSource, /cacheKey:\s*'PublicGallery'/)
@@ -630,4 +631,73 @@ test('shared cacheKey deduplicates in-flight initial loads so delayed CSS 503 fa
     else
       (globalThis as { document?: unknown }).document = originalDocument
   }
+})
+
+test('shared cacheKey invokes onLoadSettled on secondary callers reusing an in-flight successful load', async () => {
+  let resolveEntryA!: (comp: ReturnType<typeof defineComponent>) => void
+  const entryAPending = new Promise<ReturnType<typeof defineComponent>>((resolve) => {
+    resolveEntryA = resolve
+  })
+
+  let entryACalls = 0
+  let entryBCalls = 0
+  let entryALoading = true
+  let entryBLoading = true
+  let entryASettledCalls = 0
+  let entryBSettledCalls = 0
+  const errors: Error[] = []
+
+  const IconEditorEntry = defineRecoverableAsyncModal({
+    cacheKey: 'PublicGallery-settled-test',
+    loader: async () => {
+      entryACalls += 1
+      return await entryAPending
+    },
+    onLoadSettled: () => {
+      entryASettledCalls += 1
+      entryALoading = false
+    },
+    onLoadError: err => errors.push(err),
+  })
+
+  const AppLoaderEntry = defineRecoverableAsyncModal({
+    cacheKey: 'PublicGallery-settled-test',
+    loader: async () => {
+      entryBCalls += 1
+      return defineComponent({
+        render: () => h('div', 'should-not-run'),
+      })
+    },
+    onLoadSettled: () => {
+      entryBSettledCalls += 1
+      entryBLoading = false
+    },
+    onLoadError: err => errors.push(err),
+  })
+
+  const iconEditorPromise = renderToString(createSSRApp({ render: () => h(IconEditorEntry) }))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(entryACalls, 1)
+  assert.equal(entryALoading, true)
+
+  // Secondary caller (AppLoader) mounts while EntryA is still pending -> skips own loader
+  const appLoaderPromise = renderToString(createSSRApp({ render: () => h(AppLoaderEntry) }))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(entryBCalls, 0)
+  assert.equal(entryBLoading, true)
+  assert.equal(entryBSettledCalls, 0)
+
+  // Resolve shared load -> BOTH onLoadSettled callbacks run and clear loading state
+  resolveEntryA(defineComponent({
+    render: () => h('div', { 'data-shared-settled': 'true' }, 'gallery-ready'),
+  }))
+  const [htmlA, htmlB] = await Promise.all([iconEditorPromise, appLoaderPromise])
+  assert.match(htmlA, /data-shared-settled="true"/)
+  assert.match(htmlB, /data-shared-settled="true"/)
+  assert.equal(entryBCalls, 0)
+  assert.equal(entryALoading, false)
+  assert.equal(entryBLoading, false)
+  assert.equal(entryASettledCalls, 1)
+  assert.equal(entryBSettledCalls, 1)
+  assert.equal(errors.length, 0)
 })

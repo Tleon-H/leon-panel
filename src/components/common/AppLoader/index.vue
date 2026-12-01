@@ -25,11 +25,11 @@ function updateComponent() {
   loading.value = true
   dynamicComponent.value = defineRecoverableAsyncModal({
     cacheKey: targetName,
-    loader: () => import(`../../apps/${targetName}/index.vue`)
-      .finally(() => {
-        if (props.componentName === targetName)
-          loading.value = false
-      }),
+    loader: () => import(`../../apps/${targetName}/index.vue`),
+    onLoadSettled: () => {
+      if (props.componentName === targetName)
+        loading.value = false
+    },
     onLoadError: () => {
       if (props.componentName === targetName) {
         loading.value = false
