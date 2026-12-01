@@ -40,6 +40,7 @@ watch(
     if (visible && initial)
       componentName.value = initial
   },
+  { immediate: true },
 )
 
 const apps = ref<App[]>([

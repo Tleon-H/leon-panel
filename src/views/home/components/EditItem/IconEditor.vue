@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { NButton, NColorPicker, NInput, NModal, NRadio, NSwitch, NUpload } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
-import { computed, defineProps, ref } from 'vue'
-import OwnGallery from '@/components/apps/OwnGallery/index.vue'
-import PublicGallery from '@/components/apps/PublicGallery/index.vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { useAuthStore } from '@/store'
 import { type HomelabIconPreset, filterHomelabPresets } from '@/utils/icon/localIcons'
@@ -15,6 +13,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:itemIcon', visible: Panel.ItemIcon): void // 定义修改父组件（prop内）的值的事件
 }>()
+const OwnGallery = defineAsyncComponent(() => import('@/components/apps/OwnGallery/index.vue'))
+const PublicGallery = defineAsyncComponent(() => import('@/components/apps/PublicGallery/index.vue'))
 const authStore = useAuthStore()
 const showPublicIcons = ref(false)
 const showOwnIcons = ref(false)
@@ -246,10 +246,10 @@ function useOwnIcon(src: string) {
               <span class="opacity-65">{{ $t('iconItem.imageFitContainTip') }}</span>
             </div>
             <NModal v-model:show="showOwnIcons" preset="card" :title="$t('apps.ownGallery.title')" style="width: min(760px, 96vw);">
-              <OwnGallery selectable @select="useOwnIcon" />
+              <OwnGallery v-if="showOwnIcons" selectable @select="useOwnIcon" />
             </NModal>
             <NModal v-model:show="showPublicIcons" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(860px, 96vw);">
-              <PublicGallery locked-category="icon" selectable @select="usePublicIcon" />
+              <PublicGallery v-if="showPublicIcons" locked-category="icon" selectable @select="usePublicIcon" />
             </NModal>
           </div>
         </div>

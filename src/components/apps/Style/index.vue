@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { UploadFileInfo } from 'naive-ui'
 import {
   NAlert,
@@ -16,8 +16,6 @@ import {
   NUpload,
   useMessage,
 } from 'naive-ui'
-import OwnGallery from '@/components/apps/OwnGallery/index.vue'
-import PublicGallery from '@/components/apps/PublicGallery/index.vue'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
@@ -71,6 +69,9 @@ const panelState = usePanelState()
 const studioStore = useStudioStore()
 const ms = useMessage()
 const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwitchStarterApp', undefined)
+
+const OwnGallery = defineAsyncComponent(() => import('@/components/apps/OwnGallery/index.vue'))
+const PublicGallery = defineAsyncComponent(() => import('@/components/apps/PublicGallery/index.vue'))
 
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
@@ -1028,10 +1029,10 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
           </div>
 
           <NModal v-model:show="showOwnWallpapers" preset="card" :title="$t('apps.ownGallery.title')" style="width: min(720px, 96vw);">
-            <OwnGallery selectable @select="useOwnWallpaper" />
+            <OwnGallery v-if="showOwnWallpapers" selectable @select="useOwnWallpaper" />
           </NModal>
           <NModal v-model:show="showPublicWallpapers" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(720px, 96vw);">
-            <PublicGallery locked-category="wallpaper" selectable @select="usePublicWallpaper" />
+            <PublicGallery v-if="showPublicWallpapers" locked-category="wallpaper" selectable @select="usePublicWallpaper" />
           </NModal>
         </NCard>
 

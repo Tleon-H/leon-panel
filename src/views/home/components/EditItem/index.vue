@@ -156,7 +156,7 @@ watch(() => props.visible, (newValue) => {
       model.value.itemIconGroupId = props.itemGroupId
     getGroupListOptions()
   }
-})
+}, { immediate: true })
 
 function getGroupListOptions() {
   if (props.draftMode && Array.isArray(props.draftGroups)) {
