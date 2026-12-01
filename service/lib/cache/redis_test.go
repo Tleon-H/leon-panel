@@ -22,6 +22,7 @@ type testRESPServer struct {
 	stringExpiry map[string]time.Time
 	failGetKey   map[string]string
 	failHGetHash map[string]string
+	afterGet     func(string) // Called with mu held.
 	ln           net.Listener
 }
 
@@ -131,6 +132,10 @@ func (s *testRESPServer) handleConn(conn net.Conn) {
 			}
 			_, _ = fmt.Fprintf(conn, ":%d\r\n", removed)
 		case "SET":
+			if _, exists := s.strings[args[1]]; exists && len(args) == 4 && strings.EqualFold(args[3], "NX") {
+				_, _ = conn.Write([]byte("$-1\r\n"))
+				break
+			}
 			s.strings[args[1]] = args[2]
 			delete(s.stringExpiry, args[1])
 			for i := 3; i+1 < len(args); i += 2 {
@@ -160,6 +165,9 @@ func (s *testRESPServer) handleConn(conn net.Conn) {
 				_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(v), v)
 			} else {
 				_, _ = conn.Write([]byte("$-1\r\n"))
+			}
+			if s.afterGet != nil {
+				s.afterGet(args[1])
 			}
 		case "DEL":
 			removed := 0
@@ -223,6 +231,9 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	if leaseKey != "app:session_boot_lease:"+bootID+":active" {
 		t.Fatalf("unexpected boot lease key %q", leaseKey)
 	}
+	if err := c.RegisterBoot(bootID); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.SetBootLease(bootID, 120*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
@@ -250,11 +261,14 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 
 	// Native Redis TTL expiry and explicit retirement are distinct states.
 	time.Sleep(180 * time.Millisecond)
-	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseMissing {
-		t.Fatalf("expected native Redis TTL to leave lease missing, got state=%v err=%v", state, err)
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseIdle {
+		t.Fatalf("expected the heartbeat TTL to leave a registered idle identity, got state=%v err=%v", state, err)
 	}
 	if err := c.RetireBootLease(bootID, time.Minute); err != nil {
 		t.Fatal(err)
+	}
+	if err := c.RegisterBoot(bootID); err != redis.Nil {
+		t.Fatalf("registration must never replace an existing record: %v", err)
 	}
 	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseRetired {
 		t.Fatalf("expected explicit retirement, got state=%v err=%v", state, err)
@@ -281,4 +295,57 @@ func TestBootLeaseTransitionFromPreviewKey(t *testing.T) {
 	setPreview("", BootLeaseRetired)
 	// An old live value alone is ambiguous and cannot authorize a session after cutover.
 	setPreview("1", BootLeaseMissing)
+	if err := rdb.Set(context.Background(), c.BootLeaseKey(bootID), "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	setPreview("", BootLeaseRetired)
+	if err := rdb.Del(context.Background(), legacyKey).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseMissing {
+		t.Fatalf("a preview heartbeat with no identity must be denied: state=%v err=%v", state, err)
+	}
+	if err := c.RegisterBoot(bootID); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := c.GetBootLease(bootID); err == nil || state == BootLeaseActive {
+		t.Fatalf("a preview heartbeat cannot establish a new lease: state=%v err=%v", state, err)
+	}
+	if err := c.SetBootLease(bootID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := rdb.Get(context.Background(), c.BootLeaseKey(bootID)).Result(); err != nil || raw == "1" {
+		t.Fatalf("a preview must not recognize the new heartbeat as live: value=%q err=%v", raw, err)
+	}
+}
+
+func TestBootLeaseReadsIdentityAfterHeartbeat(t *testing.T) {
+	for _, want := range []BootLeaseState{BootLeaseRetired, BootLeaseMissing} {
+		srv, addr := startTestRESPServer(t)
+		rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+		t.Cleanup(func() { _ = rdb.Close() })
+		c := NewRedisCache[string](rdb, "app:CUserToken", time.Hour, 0)
+		const bootID = "0123456789abcdef"
+		if err := c.RegisterBoot(bootID); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetBootLease(bootID, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		srv.mu.Lock()
+		srv.afterGet = func(key string) {
+			if key == c.BootLeaseKey(bootID) {
+				if want == BootLeaseRetired {
+					srv.strings[c.BootIdentityKey(bootID)] = ""
+				} else {
+					delete(srv.strings, c.BootIdentityKey(bootID))
+				}
+				srv.afterGet = nil
+			}
+		}
+		srv.mu.Unlock()
+		if state, err := c.GetBootLease(bootID); err != nil || state != want {
+			t.Fatalf("identity changed after heartbeat read: state=%v err=%v, want=%v", state, err, want)
+		}
+	}
 }

@@ -736,6 +736,9 @@ func TestPeerBootLeaseLossIsRetryableThroughHTTP(t *testing.T) {
 		}
 	}
 	assertCode(1200)
+	if err := clientCache.RegisterBoot(boot); err != nil {
+		t.Fatal(err)
+	}
 	if err := clientCache.SetBootLease(boot, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -749,31 +752,95 @@ func TestPeerBootLeaseLossIsRetryableThroughHTTP(t *testing.T) {
 	assertCode(1001)
 }
 
-type rotatingSessionCache struct {
-	cache.Cacher[string]
+type bootBoundarySessionCache struct {
+	*cache.RedisCacheStruct[string]
+	beforeSet            func(string)
+	beforeRegisterReturn func()
 }
 
-func (c rotatingSessionCache) Set(key, value string, ttl time.Duration) {
-	sessionguard.RotateBootID()
-	c.Cacher.Set(key, value, ttl)
+func (c bootBoundarySessionCache) Set(key, value string, ttl time.Duration) {
+	if c.beforeSet != nil {
+		c.beforeSet(key)
+	}
+	c.RedisCacheStruct.Set(key, value, ttl)
 }
 
-func TestTemporaryLoginDoesNotReturnSessionWrittenAfterBootRotation(t *testing.T) {
+func (c bootBoundarySessionCache) RegisterBoot(boot string) error {
+	err := c.RedisCacheStruct.RegisterBoot(boot)
+	if c.beforeRegisterReturn != nil {
+		c.beforeRegisterReturn()
+	}
+	return err
+}
+
+func TestSharedTemporaryLoginRequiresAcknowledgedCurrentBoot(t *testing.T) {
 	env := setupPR1AEnv(t)
 	addr := startRouterMiniRESPServer(t)
 	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
 	t.Cleanup(func() { _ = rdb.Close() })
 	global.UserToken = cache.NewRedisCache[models.User](rdb, "login_rotation:UserToken", time.Minute, 0)
 	clientCache := cache.NewRedisCache[string](rdb, "login_rotation:CUserToken", time.Hour, 0)
-	global.CUserToken = rotatingSessionCache{clientCache}
+	global.CUserToken = clientCache
 	user := models.User{Username: "temporary_login_user", Password: cmn.PasswordEncryption("fixture-password"), Status: 1, Role: 2}
 	if err := env.db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
 	const request = `{"username":"temporary_login_user","password":"fixture-password","remember":false}`
-	if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(-1) || response["data"] != nil {
-		t.Fatalf("expected a retry without session data after rotation: %#v", response)
+	registered, release := make(chan struct{}), make(chan struct{})
+	var firstRegistration, releaseRegistration sync.Once
+	finishRegistration := func() { releaseRegistration.Do(func() { close(release) }) }
+	lifecycleCache := bootBoundarySessionCache{
+		RedisCacheStruct: clientCache,
+		beforeRegisterReturn: func() {
+			firstRegistration.Do(func() {
+				close(registered)
+				<-release
+			})
+		},
 	}
+	started := make(chan func(), 1)
+	defer func() {
+		finishRegistration()
+		(<-started)()
+	}()
+	go func() { started <- sessionguard.StartBootLiveness(lifecycleCache, 0, 0) }()
+	select {
+	case <-registered:
+	case stop := <-started:
+		started <- stop
+		t.Fatal("boot liveness started without waiting for registration")
+	}
+	if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(-1) || response["data"] != nil {
+		t.Fatalf("expected no session before registration was acknowledged: %#v", response)
+	}
+	if _, response := env.postJSON(t, "/api/login", "", strings.Replace(request, "false", "true", 1)); response["code"] != float64(0) {
+		t.Fatalf("remembered sign-in must work before temporary-session initialization: %#v", response)
+	}
+	// Release initialization before testing rotation during session persistence.
+	finishRegistration()
+	stop := <-started
+	started <- stop
+	for _, tc := range []struct {
+		name      string
+		beforeSet func(string)
+	}{
+		{"rotation", func(string) { sessionguard.RotateBootID() }},
+		{"identity eviction", func(token string) {
+			id, ok := sessionguard.ExtractEphemeralBootID(token)
+			if !ok {
+				t.Fatal("expected a temporary token")
+			}
+			if err := rdb.Del(context.Background(), clientCache.BootIdentityKey(id)).Err(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		global.CUserToken = bootBoundarySessionCache{RedisCacheStruct: clientCache, beforeSet: tc.beforeSet}
+		if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(-1) || response["data"] != nil {
+			t.Fatalf("expected a retry without session data after %s: %#v", tc.name, response)
+		}
+	}
+	sessionguard.RotateBootID()
 	global.CUserToken = clientCache
 	if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(0) {
 		t.Fatalf("temporary sign-in failed after rotation: %#v", response)
@@ -875,6 +942,10 @@ func startRouterMiniRESPServer(t *testing.T) string {
 						}
 						_, _ = fmt.Fprintf(c, ":%d\r\n", removed)
 					case "SET":
+						if _, exists := stringsM[args[1]]; exists && len(args) == 4 && strings.EqualFold(args[3], "NX") {
+							_, _ = c.Write([]byte("$-1\r\n"))
+							break
+						}
 						stringsM[args[1]] = args[2]
 						delete(expiry, args[1])
 						for i := 3; i+1 < len(args); i += 2 {

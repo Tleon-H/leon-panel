@@ -56,21 +56,22 @@ type BootLeaseState int
 
 const (
 	BootLeaseMissing BootLeaseState = iota
+	BootLeaseIdle                   // Registered identity with no current heartbeat.
 	BootLeaseActive
 	BootLeaseRetired
 )
 
-// BootLeaseStore manages isolated Redis boot leases and explicit retirement markers.
+// BootLeaseStore manages the Redis identity record and heartbeat for each boot.
 type BootLeaseStore interface {
-	// BootLeaseKey returns the isolated top-level Redis key for bootID.
-	BootLeaseKey(bootID string) string
+	// RegisterBoot creates the identity record. Each fresh ID gets a single attempt.
+	RegisterBoot(bootID string) error
 
-	// SetBootLease creates or refreshes the boot lease using native Redis TTL.
+	// SetBootLease writes only the heartbeat using native Redis TTL.
 	SetBootLease(bootID string, ttl time.Duration) error
 
-	// GetBootLease reads the lease state. A missing key gives no evidence of retirement.
+	// GetBootLease requires a registered identity and live heartbeat for BootLeaseActive.
 	GetBootLease(bootID string) (BootLeaseState, error)
 
-	// RetireBootLease records a marker that takes precedence over any live lease.
+	// RetireBootLease confirms retirement by replacing the identity record.
 	RetireBootLease(bootID string, ttl time.Duration) error
 }
