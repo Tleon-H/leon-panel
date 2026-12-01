@@ -132,7 +132,7 @@ func (s *testRESPServer) handleConn(conn net.Conn) {
 			}
 			_, _ = fmt.Fprintf(conn, ":%d\r\n", removed)
 		case "SET":
-			if _, exists := s.strings[args[1]]; exists && len(args) == 4 && strings.EqualFold(args[3], "NX") {
+			if _, exists := s.strings[args[1]]; exists && strings.EqualFold(args[len(args)-1], "NX") {
 				_, _ = conn.Write([]byte("$-1\r\n"))
 				break
 			}
@@ -231,7 +231,7 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	if leaseKey != "app:session_boot_lease:"+bootID+":active" {
 		t.Fatalf("unexpected boot lease key %q", leaseKey)
 	}
-	if err := c.RegisterBoot(bootID); err != nil {
+	if err := c.RegisterBoot(bootID, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetBootLease(bootID, 120*time.Millisecond); err != nil {
@@ -267,7 +267,7 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	if err := c.RetireBootLease(bootID, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RegisterBoot(bootID); err != redis.Nil {
+	if err := c.RegisterBoot(bootID, time.Minute); err != redis.Nil {
 		t.Fatalf("registration must never replace an existing record: %v", err)
 	}
 	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseRetired {
@@ -305,7 +305,7 @@ func TestBootLeaseTransitionFromPreviewKey(t *testing.T) {
 	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseMissing {
 		t.Fatalf("a preview heartbeat with no identity must be denied: state=%v err=%v", state, err)
 	}
-	if err := c.RegisterBoot(bootID); err != nil {
+	if err := c.RegisterBoot(bootID, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if state, err := c.GetBootLease(bootID); err == nil || state == BootLeaseActive {
@@ -326,7 +326,7 @@ func TestBootLeaseReadsIdentityAfterHeartbeat(t *testing.T) {
 		t.Cleanup(func() { _ = rdb.Close() })
 		c := NewRedisCache[string](rdb, "app:CUserToken", time.Hour, 0)
 		const bootID = "0123456789abcdef"
-		if err := c.RegisterBoot(bootID); err != nil {
+		if err := c.RegisterBoot(bootID, time.Minute); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.SetBootLease(bootID, time.Minute); err != nil {

@@ -44,6 +44,9 @@ const (
 	DefaultBootLivenessTTL     = 30 * time.Second
 	DefaultBootLivenessRefresh = 10 * time.Second
 
+	// Let the issuer restore its heartbeat after an interruption without retaining abandoned IDs.
+	bootIdentityTTL = 5 * time.Minute
+
 	// SessionDefaultTTL is the lifetime of a non-remembered login session.
 	SessionDefaultTTL = 12 * time.Hour
 	// Keep retirement evidence beyond the last issued session's rounded expiry.
@@ -302,6 +305,9 @@ func (g *TokenGuard) StartBootLiveness(
 			refreshInterval = 10 * time.Millisecond
 		}
 	}
+	if maxInterval := bootIdentityTTL / 3; refreshInterval > maxInterval {
+		refreshInterval = maxInterval
+	}
 
 	stopCh := make(chan struct{})
 
@@ -342,17 +348,17 @@ func (g *TokenGuard) StartBootLiveness(
 func (g *TokenGuard) refreshBootLeaseLocked() {
 	boot := g.CurrentBootID()
 	if g.bootRegistered {
-		state, err := g.bootLeaseStore.GetBootLease(boot)
+		refreshed, err := g.bootLeaseStore.RefreshBootIdentity(boot, bootIdentityTTL)
 		if err != nil {
 			return // A connection failure gives no evidence that the identity was lost.
 		}
-		if state == cache.BootLeaseMissing || state == cache.BootLeaseRetired {
+		if !refreshed {
 			g.replaceBootID()
 			boot = g.CurrentBootID()
 		}
 	}
 	if !g.bootRegistered {
-		if err := g.bootLeaseStore.RegisterBoot(boot); err != nil {
+		if err := g.bootLeaseStore.RegisterBoot(boot, bootIdentityTTL); err != nil {
 			// An unacknowledged write may still complete. Never issue or retry this ID.
 			g.replaceBootID()
 			return

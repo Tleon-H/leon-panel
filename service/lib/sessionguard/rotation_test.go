@@ -24,8 +24,7 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// miniRESPServer implements the minimal RESP2 wire protocol (HELLO/PING/SELECT/HSET/HGET/HDEL/HLEN/HKEYS/DEL/SET/GET/EXISTS)
-// so go-redis/v9 and cache.NewRedisCache can be verified over real TCP sockets without an external Redis daemon.
+// miniRESPServer models the Redis operations used by the session fixtures over real TCP sockets.
 type miniRESPServer struct {
 	mu                sync.Mutex
 	hashes            map[string]map[string]string
@@ -120,6 +119,15 @@ func (s *miniRESPServer) SetStringWriteError(key string, errMsg string) {
 		return
 	}
 	s.failSetKeys[key] = errMsg
+}
+
+func (s *miniRESPServer) getStringLocked(key string) (string, bool) {
+	if expiry, ok := s.stringExpiry[key]; ok && !s.now().Before(expiry) {
+		delete(s.strings, key)
+		delete(s.stringExpiry, key)
+	}
+	value, ok := s.strings[key]
+	return value, ok
 }
 
 func (s *miniRESPServer) acceptLoop() {
@@ -279,7 +287,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 					s.mu.Unlock()
 					continue
 				}
-				if _, exists := s.strings[args[1]]; exists && len(args) == 4 && strings.EqualFold(args[3], "NX") {
+				if _, exists := s.getStringLocked(args[1]); exists && strings.EqualFold(args[len(args)-1], "NX") {
 					_, _ = conn.Write([]byte("$-1\r\n"))
 					break
 				}
@@ -303,13 +311,35 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 				}
 				_, _ = conn.Write([]byte("+OK\r\n"))
 			}
+		case "EVAL":
+			// Model the single-key compare-and-refresh operation as one atomic update.
+			if len(args) != 6 || args[2] != "1" {
+				_, _ = conn.Write([]byte("-ERR unexpected identity refresh arguments\r\n"))
+				break
+			}
+			key := args[3]
+			if msg, fail := s.failGetKeys[key]; fail {
+				_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+				break
+			}
+			if value, ok := s.getStringLocked(key); !ok || value != args[4] {
+				_, _ = conn.Write([]byte(":0\r\n"))
+				break
+			}
+			if msg, fail := s.failSetKeys[key]; fail {
+				_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+				break
+			}
+			ttl, err := strconv.ParseInt(args[5], 10, 64)
+			if err != nil || ttl <= 0 {
+				_, _ = conn.Write([]byte("-ERR invalid identity TTL\r\n"))
+				break
+			}
+			s.stringExpiry[key] = s.now().Add(time.Duration(ttl) * time.Millisecond)
+			_, _ = conn.Write([]byte(":1\r\n"))
 		case "EXPIRE", "PEXPIRE":
 			if len(args) >= 3 {
-				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !s.now().Before(exp) {
-					delete(s.strings, args[1])
-					delete(s.stringExpiry, args[1])
-				}
-				if _, ok := s.strings[args[1]]; !ok {
+				if _, ok := s.getStringLocked(args[1]); !ok {
 					_, _ = conn.Write([]byte(":0\r\n"))
 				} else {
 					n, parseErr := strconv.ParseInt(args[2], 10, 64)
@@ -331,11 +361,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 					s.mu.Unlock()
 					continue
 				}
-				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !s.now().Before(exp) {
-					delete(s.strings, args[1])
-					delete(s.stringExpiry, args[1])
-				}
-				if val, ok := s.strings[args[1]]; ok {
+				if val, ok := s.getStringLocked(args[1]); ok {
 					_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(val), val)
 				} else {
 					_, _ = conn.Write([]byte("$-1\r\n"))
@@ -1728,6 +1754,11 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	go func() {
 		close(renewalStarted)
 		<-finishRenewal
+		refreshed, err := cCacheA.RefreshBootIdentity(bootA, bootIdentityTTL)
+		if err != nil || refreshed {
+			renewalResult <- fmt.Errorf("late identity refresh: refreshed=%v err=%v", refreshed, err)
+			return
+		}
 		renewalResult <- cCacheA.SetBootLease(bootA, 10*time.Second)
 	}()
 	<-renewalStarted
@@ -1806,6 +1837,9 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 			}
 			for _, afterRenewal := range []bool{false, true} {
 				if afterRenewal {
+					if refreshed, err := cCacheA.RefreshBootIdentity(boot, bootIdentityTTL); err != nil || refreshed {
+						t.Fatalf("late refresh recreated or changed the identity: refreshed=%v err=%v", refreshed, err)
+					}
 					if err := cCacheA.SetBootLease(boot, time.Minute); err != nil {
 						t.Fatal(err)
 					}
@@ -1825,8 +1859,15 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	}
 }
 
+func refreshBootLeaseForTest(issuer *TokenGuard) {
+	issuer.bootLivenessMu.Lock()
+	defer issuer.bootLivenessMu.Unlock()
+	issuer.refreshBootLeaseLocked()
+}
+
 func TestSharedBootRegistrationAbandonsUnknownAndEvictedIdentities(t *testing.T) {
 	srv, addr := startMiniRESPServer(t)
+	srv.AdvanceClock(0)
 	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
 	t.Cleanup(func() { _ = rdb.Close() })
 	clientCache := cache.NewRedisCache[string](rdb, "boot_registration:CUserToken", time.Hour, 0)
@@ -1837,36 +1878,51 @@ func TestSharedBootRegistrationAbandonsUnknownAndEvictedIdentities(t *testing.T)
 	srv.mu.Unlock()
 	stop := issuer.StartBootLiveness(clientCache, time.Minute, 20*time.Second)
 	defer stop()
-	current := issuer.CurrentBootID()
-	if current == first {
-		t.Fatal("registration error must abandon the attempted boot identity")
+	const lostReplies = 6
+	abandoned := []string{first}
+	for i := 1; i < lostReplies; i++ {
+		srv.AdvanceClock(DefaultBootLivenessRefresh)
+		next := issuer.CurrentBootID()
+		srv.mu.Lock()
+		srv.dropSetReplyKey = clientCache.BootIdentityKey(next)
+		srv.mu.Unlock()
+		abandoned = append(abandoned, next)
+		refreshBootLeaseForTest(issuer)
 	}
+
+	// Each accepted SET lost its reply. Its TTL was applied and the ID was never retried.
+	srv.mu.Lock()
+	attempts := srv.dropSetAttempts
+	srv.dropSetReplyKey = ""
+	srv.mu.Unlock()
+	if attempts != lostReplies {
+		t.Fatalf("expected one SET per ambiguous registration: attempts=%d", attempts)
+	}
+	current := issuer.CurrentBootID()
 	if state, err := clientCache.GetBootLease(current); err != nil || state != cache.BootLeaseMissing {
 		t.Fatalf("unregistered boot reported a usable lease: state=%v err=%v", state, err)
 	}
-
-	// Redis applied the first SET and dropped its reply. The client sent it exactly once.
-	srv.mu.Lock()
-	attempts := srv.dropSetAttempts
-	srv.mu.Unlock()
-	if attempts != 1 {
-		t.Fatalf("an ambiguous registration must never be retried for the same ID: attempts=%d", attempts)
+	srv.AdvanceClock(bootIdentityTTL - (lostReplies-1)*DefaultBootLivenessRefresh - time.Millisecond)
+	for _, boot := range abandoned {
+		if boot == current {
+			t.Fatal("an ambiguous registration must abandon the attempted boot identity")
+		}
+		if state, err := clientCache.GetBootLease(boot); err != nil || state != cache.BootLeaseIdle {
+			t.Fatalf("abandoned identity must have no heartbeat: state=%v err=%v", state, err)
+		}
+		srv.AdvanceClock(time.Millisecond)
+		if state, err := clientCache.GetBootLease(boot); err != nil || state != cache.BootLeaseMissing {
+			t.Fatalf("abandoned identity must expire at its original deadline: state=%v err=%v", state, err)
+		}
+		srv.AdvanceClock(DefaultBootLivenessRefresh - time.Millisecond)
 	}
-	refresh := func() {
-		issuer.bootLivenessMu.Lock()
-		defer issuer.bootLivenessMu.Unlock()
-		issuer.refreshBootLeaseLocked()
-	}
-	refresh()
+	refreshBootLeaseForTest(issuer)
 	if issuer.CurrentBootID() != current {
 		t.Fatal("successful registration must publish the new ID")
 	}
-	if state, err := clientCache.GetBootLease(first); err != nil || state != cache.BootLeaseIdle {
-		t.Fatalf("abandoned registration must never get a heartbeat: state=%v err=%v", state, err)
-	}
 	currentKey := clientCache.BootIdentityKey(current)
 	srv.SetGetError(currentKey, "LOADING temporary read failure")
-	refresh()
+	refreshBootLeaseForTest(issuer)
 	if issuer.CurrentBootID() != current {
 		t.Fatal("a transient read failure must preserve the registered ID")
 	}
@@ -1874,7 +1930,7 @@ func TestSharedBootRegistrationAbandonsUnknownAndEvictedIdentities(t *testing.T)
 	if err := rdb.Del(context.Background(), currentKey).Err(); err != nil {
 		t.Fatal(err)
 	}
-	refresh()
+	refreshBootLeaseForTest(issuer)
 	replacement := issuer.CurrentBootID()
 	if replacement == current || replacement == first {
 		t.Fatal("issuer must register a fresh ID after losing its identity")
@@ -1885,6 +1941,79 @@ func TestSharedBootRegistrationAbandonsUnknownAndEvictedIdentities(t *testing.T)
 	if state, err := clientCache.GetBootLease(replacement); err != nil || state != cache.BootLeaseActive {
 		t.Fatalf("replacement identity did not become active: state=%v err=%v", state, err)
 	}
+}
+
+func TestSharedBootIdentityStaysLiveWhileRenewed(t *testing.T) {
+	srv, addr := startMiniRESPServer(t)
+	srv.AdvanceClock(0)
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+	clientCache := cache.NewRedisCache[string](rdb, "boot_recovery:CUserToken", time.Hour, 0)
+	userCache := cache.NewRedisCache[models.User](rdb, "boot_recovery:UserToken", time.Minute, 0)
+	issuer, peer := NewTokenGuard(), NewTokenGuard()
+	stop := issuer.StartBootLiveness(clientCache, 0, 0)
+	defer stop()
+	boot := issuer.CurrentBootID()
+	user := models.User{BaseModel: models.BaseModel{ID: 1}, Username: "fixture", Token: "fixture_user", Status: 1}
+	loadUser := func(token string) (models.User, error) {
+		if token != user.Token {
+			return models.User{}, gorm.ErrRecordNotFound
+		}
+		return user, nil
+	}
+	issue := func() string {
+		t.Helper()
+		token, err := issuer.BuildEphemeralToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientCache.Set(token, user.Token, SessionDefaultTTL)
+		return token
+	}
+	requireSession := func(guard *TokenGuard, token string, want TokenResolveStatus) {
+		t.Helper()
+		got, status, err := guard.ResolveSession(nil, userCache, clientCache, token, loadUser)
+		if status != want || (got.ID == user.ID) != (want == TokenResolveActive) || (err != nil) != (want == TokenResolveTransientError) {
+			t.Fatalf("resolve status=%v err=%v, want=%v", status, err, want)
+		}
+	}
+	firstToken := issue()
+	for elapsed := DefaultBootLivenessRefresh; elapsed <= 3*bootIdentityTTL; elapsed += DefaultBootLivenessRefresh {
+		srv.AdvanceClock(DefaultBootLivenessRefresh)
+		refreshBootLeaseForTest(issuer)
+		if issuer.CurrentBootID() != boot {
+			t.Fatalf("healthy boot rotated after %s", elapsed)
+		}
+		requireSession(peer, firstToken, TokenResolveActive)
+	}
+	requireSession(peer, issue(), TokenResolveActive)
+
+	identityKey := clientCache.BootIdentityKey(boot)
+	srv.SetStringWriteError(identityKey, "fixture identity refresh denied")
+	srv.AdvanceClock(DefaultBootLivenessTTL)
+	refreshBootLeaseForTest(issuer)
+	requireSession(peer, firstToken, TokenResolveTransientError)
+	requireSession(issuer, firstToken, TokenResolveActive)
+	srv.SetStringWriteError(identityKey, "")
+	refreshBootLeaseForTest(issuer)
+	requireSession(peer, firstToken, TokenResolveActive)
+
+	// An outage longer than the identity TTL must fence the old boot as well as its heartbeat.
+	srv.SetGetError(identityKey, "fixture connection unavailable")
+	srv.AdvanceClock(bootIdentityTTL)
+	refreshBootLeaseForTest(issuer)
+	if issuer.CurrentBootID() != boot {
+		t.Fatal("a Redis error must not be treated as confirmed identity loss")
+	}
+	requireSession(issuer, firstToken, TokenResolveTransientError)
+	srv.SetGetError(identityKey, "")
+	refreshBootLeaseForTest(issuer)
+	if issuer.CurrentBootID() == boot {
+		t.Fatal("an expired identity must be replaced")
+	}
+	requireSession(issuer, firstToken, TokenResolveTransientError)
+	requireSession(peer, firstToken, TokenResolveTransientError)
+	requireSession(peer, issue(), TokenResolveActive)
 }
 
 func TestSharedRedisTemporarySessionWindowWithoutRetirement(t *testing.T) {
@@ -1914,7 +2043,7 @@ func TestSharedRedisTemporarySessionWindowWithoutRetirement(t *testing.T) {
 			const leaseAge = 8 * time.Second
 			if mode == "abrupt_exit" {
 				// Model the last successful renewal. A crashed issuer cannot publish retirement.
-				if err := clientCache.RegisterBoot(boot); err != nil {
+				if err := clientCache.RegisterBoot(boot, bootIdentityTTL); err != nil {
 					t.Fatal(err)
 				}
 				if err := clientCache.SetBootLease(boot, DefaultBootLivenessTTL); err != nil {
@@ -1965,6 +2094,14 @@ func TestSharedRedisTemporarySessionWindowWithoutRetirement(t *testing.T) {
 			}
 			if _, ok, err := clientCache.GetErr(token); err != nil || !ok {
 				t.Fatalf("lease expiry removed the unexpired session: exists=%v err=%v", ok, err)
+			}
+			srv.AdvanceClock(bootIdentityTTL - DefaultBootLivenessTTL - time.Millisecond)
+			if state, err := clientCache.GetBootLease(boot); err != nil || state != cache.BootLeaseIdle {
+				t.Fatalf("identity must survive until its own deadline: state=%v err=%v", state, err)
+			}
+			srv.AdvanceClock(time.Millisecond)
+			if state, err := clientCache.GetBootLease(boot); err != nil || state != cache.BootLeaseMissing {
+				t.Fatalf("abandoned identity must expire: state=%v err=%v", state, err)
 			}
 		})
 	}

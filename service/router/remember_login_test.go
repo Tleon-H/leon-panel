@@ -736,7 +736,7 @@ func TestPeerBootLeaseLossIsRetryableThroughHTTP(t *testing.T) {
 		}
 	}
 	assertCode(1200)
-	if err := clientCache.RegisterBoot(boot); err != nil {
+	if err := clientCache.RegisterBoot(boot, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := clientCache.SetBootLease(boot, time.Minute); err != nil {
@@ -765,8 +765,8 @@ func (c bootBoundarySessionCache) Set(key, value string, ttl time.Duration) {
 	c.RedisCacheStruct.Set(key, value, ttl)
 }
 
-func (c bootBoundarySessionCache) RegisterBoot(boot string) error {
-	err := c.RedisCacheStruct.RegisterBoot(boot)
+func (c bootBoundarySessionCache) RegisterBoot(boot string, ttl time.Duration) error {
+	err := c.RedisCacheStruct.RegisterBoot(boot, ttl)
 	if c.beforeRegisterReturn != nil {
 		c.beforeRegisterReturn()
 	}
@@ -942,7 +942,7 @@ func startRouterMiniRESPServer(t *testing.T) string {
 						}
 						_, _ = fmt.Fprintf(c, ":%d\r\n", removed)
 					case "SET":
-						if _, exists := stringsM[args[1]]; exists && len(args) == 4 && strings.EqualFold(args[3], "NX") {
+						if _, exists := stringsM[args[1]]; exists && strings.EqualFold(args[len(args)-1], "NX") {
 							_, _ = c.Write([]byte("$-1\r\n"))
 							break
 						}

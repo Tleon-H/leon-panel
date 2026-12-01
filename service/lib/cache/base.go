@@ -63,8 +63,11 @@ const (
 
 // BootLeaseStore manages the Redis identity record and heartbeat for each boot.
 type BootLeaseStore interface {
-	// RegisterBoot creates the identity record. Each fresh ID gets a single attempt.
-	RegisterBoot(bootID string) error
+	// RegisterBoot creates an expiring identity record. Each fresh ID gets a single attempt.
+	RegisterBoot(bootID string, ttl time.Duration) error
+
+	// RefreshBootIdentity extends a registered identity. It returns false for missing or retired IDs.
+	RefreshBootIdentity(bootID string, ttl time.Duration) (bool, error)
 
 	// SetBootLease writes only the heartbeat using native Redis TTL.
 	SetBootLease(bootID string, ttl time.Duration) error

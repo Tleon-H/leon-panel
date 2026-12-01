@@ -229,11 +229,10 @@ const (
 	registeredBootHeartbeat = "heartbeat"
 )
 
-// RegisterBoot sends one conditional SET for this identity. Only an acknowledged attempt
-// can acquire a heartbeat, and renewals never write this key.
-func (r *RedisCacheStruct[T]) RegisterBoot(bootID string) error {
-	if bootID == "" {
-		return errors.New("invalid boot identity")
+// RegisterBoot sends one conditional SET. Redis applies the TTL even if the reply is lost.
+func (r *RedisCacheStruct[T]) RegisterBoot(bootID string, ttl time.Duration) error {
+	if bootID == "" || ttl < time.Millisecond {
+		return errors.New("invalid boot identity parameters")
 	}
 	options := *r.Redis.Options()
 	options.MaxRetries = -1
@@ -242,7 +241,26 @@ func (r *RedisCacheStruct[T]) RegisterBoot(bootID string) error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(r.Ctx, 2*time.Second)
 	defer cancel()
-	return client.SetArgs(ctx, r.BootIdentityKey(bootID), registeredBootIdentity, redis.SetArgs{Mode: "NX"}).Err()
+	return client.SetArgs(ctx, r.BootIdentityKey(bootID), registeredBootIdentity, redis.SetArgs{Mode: "NX", TTL: ttl}).Err()
+}
+
+// Only the registered value can be refreshed. Checking and setting in one command preserves
+// the retirement value and its TTL even if the refresh was sent before retirement.
+const refreshBootIdentityScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] and
+   redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2], "XX") then
+	return 1
+end
+return 0
+`
+
+func (r *RedisCacheStruct[T]) RefreshBootIdentity(bootID string, ttl time.Duration) (bool, error) {
+	if bootID == "" || ttl < time.Millisecond {
+		return false, errors.New("invalid boot identity parameters")
+	}
+	ctx, cancel := context.WithTimeout(r.Ctx, 2*time.Second)
+	defer cancel()
+	return r.Redis.Eval(ctx, refreshBootIdentityScript, []string{r.BootIdentityKey(bootID)}, registeredBootIdentity, ttl.Milliseconds()).Bool()
 }
 
 // SetBootLease stores or refreshes an instance boot lease as a top-level Redis string key with native Redis TTL.
