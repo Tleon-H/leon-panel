@@ -1540,19 +1540,23 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--leon-chrome-text, #ffffff);
+  border: 1px solid var(--leon-control-border, #cbd5e1);
+  background: var(--leon-control-bg, #ffffff);
+  color: var(--leon-control-text, #0f172a);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color 0.14s ease;
 }
 
 .leon-group-style-pill:hover {
   border-color: var(--leon-accent-color, #0ea5e9);
-  background: color-mix(in srgb, var(--leon-accent-color, #0ea5e9) 20%, transparent);
+}
+
+.leon-group-style-pill:focus-visible {
+  outline: 2px solid var(--leon-control-text, #0f172a);
+  outline-offset: -3px;
 }
 
 .leon-group-action-btn:disabled {
