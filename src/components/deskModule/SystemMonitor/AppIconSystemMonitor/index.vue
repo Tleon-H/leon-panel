@@ -10,7 +10,7 @@ import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
-import { isLegacyDefaultCardBackground, resolveHomepageThemeVars } from '@/utils/panel/appearance'
+import { resolveMonitorCardAppearance } from '@/utils/panel/appearance'
 
 interface Prop {
   extendParam?: any
@@ -24,30 +24,13 @@ interface Prop {
 const props = withDefaults(defineProps<Prop>(), {})
 const panelState = usePanelState()
 const { colorMode } = useThemeMode()
-const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
+const monitorAppearance = computed(() =>
+  resolveMonitorCardAppearance(panelState.activePanelConfig, props.extendParam, colorMode.value),
+)
 
-const usesThemeSurface = computed(() => isLegacyDefaultCardBackground(props.extendParam?.backgroundColor))
-const isDefaultLightInk = computed(() => {
-  const c = props.extendParam?.color?.trim().toLowerCase()
-  return !c || c === '#fff' || c === '#ffffff'
-})
-const effectiveTextColor = computed(() => {
-  if (usesThemeSurface.value && isDefaultLightInk.value)
-    return homepageTheme.value.card.defaultTextColor
-  return props.extendParam?.color || homepageTheme.value.card.defaultTextColor
-})
-const effectiveProgressColor = computed(() => {
-  const c = props.extendParam?.progressColor?.trim().toLowerCase()
-  if (usesThemeSurface.value && (!c || c === '#fff' || c === '#ffffff'))
-    return homepageTheme.value.card.accentColor
-  return props.extendParam?.progressColor || homepageTheme.value.card.accentColor
-})
-const effectiveRailColor = computed(() => {
-  const c = props.extendParam?.progressRailColor?.trim().toLowerCase()
-  if (usesThemeSurface.value && (!c || c === '#cfcfcfa8'))
-    return homepageTheme.value.isLightCard ? 'rgba(9, 9, 11, 0.14)' : 'rgba(255, 255, 255, 0.18)'
-  return props.extendParam?.progressRailColor || 'rgba(207, 207, 207, 0.5)'
-})
+const effectiveTextColor = computed(() => monitorAppearance.value.textColor)
+const effectiveProgressColor = computed(() => monitorAppearance.value.progressColor)
+const effectiveRailColor = computed(() => monitorAppearance.value.railColor)
 
 const iconText = computed(() => {
   switch (props.monitorType) {
@@ -70,7 +53,8 @@ const refreshInterval = 5000
       :card-type-style="cardTypeStyle"
       :icon-text="iconText"
       :icon-text-color="iconTextColor"
-      :background-color="extendParam.backgroundColor"
+      :text-color="effectiveTextColor"
+      :background-color="extendParam?.backgroundColor"
     >
       <template #icon>
         <!-- 图标 -->

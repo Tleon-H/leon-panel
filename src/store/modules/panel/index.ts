@@ -8,6 +8,7 @@ import { normalizeMaxWidth } from '@/utils/panel/maxWidth'
 import {
   applyAppearancePreset as buildPresetPanelConfig,
   createPanelCloudController,
+  mergeStoredPanelAppearance,
   normalizePanelAppearance,
 } from '@/utils/panel/appearance'
 import type { PanelSaveResult } from '@/utils/panel/appearance'
@@ -35,10 +36,7 @@ const cloudController = createPanelCloudController<Panel.panelConfig>({
   getUserId: () => currentAuthOwnerId(),
   createDefaultConfig: () => defaultStatePanelConfig(),
   normalizeConfig: (raw, defaults) => {
-    const panel = normalizePanelAppearance<Panel.panelConfig>({
-      ...defaults,
-      ...(raw ?? {}),
-    })
+    const panel = mergeStoredPanelAppearance<Panel.panelConfig>(defaults, raw)
     panel.maxWidth = normalizeMaxWidth(panel.maxWidth)
     return panel
   },

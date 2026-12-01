@@ -114,6 +114,7 @@ export interface HomepageThemeResolution {
   isLightCanvas: boolean
   isLightCard: boolean
   canvasFallback: string
+  wallpaperBackdrop: string
   wallpaperSrc: string
   wallpaperMaskColor: string
   cardSurface: CardSurfacePresetId
@@ -771,28 +772,44 @@ const DEFAULT_LIGHT_SURFACE_TOKENS: CardSurfaceTokens = {
   isLightCard: true,
 }
 
-const BUILTIN_CARD_BG_SET = new Set<string>([
-  LEGACY_DEFAULT_CARD_BG.toLowerCase(),
-  DEFAULT_LIGHT_SURFACE_TOKENS.backgroundColor.toLowerCase(),
-  ...Object.values(SURFACE_DEFAULTS).map(item => item.backgroundColor.trim().toLowerCase()),
-])
+const BUILTIN_WALLPAPER_BY_PATH = new Map<string, AppearancePresetId>(
+  APPEARANCE_PRESET_IDS.map(id => [APPEARANCE_PRESETS[id].wallpaper.backgroundImageSrc, id]),
+)
 
-const BUILTIN_CARD_BORDER_SET = new Set<string>([
-  'transparent',
-  DEFAULT_LIGHT_SURFACE_TOKENS.borderColor.toLowerCase(),
-  ...Object.values(SURFACE_DEFAULTS).map(item => item.borderColor.trim().toLowerCase()),
-])
-
-export function findBuiltinWallpaperPresetId(src?: string | null): AppearancePresetId | null {
+export function findBuiltinWallpaperPresetId(
+  src?: string | null,
+  currentOrigin?: string | null,
+): AppearancePresetId | null {
   if (!src)
     return null
   const trimmed = src.trim()
-  for (const id of APPEARANCE_PRESET_IDS) {
-    const presetSrc = APPEARANCE_PRESETS[id].wallpaper.backgroundImageSrc
-    if (trimmed === presetSrc || trimmed.endsWith(presetSrc))
-      return id
+  if (!trimmed)
+    return null
+
+  // Exact leading-slash or repo-relative built-in path (never protocol-relative "//host/..." or external schemes)
+  if (!trimmed.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    const withoutQueryOrHash = trimmed.split(/[?#]/, 1)[0]
+    const normalizedPath = withoutQueryOrHash.startsWith('./')
+      ? withoutQueryOrHash.slice(1)
+      : withoutQueryOrHash.startsWith('/')
+        ? withoutQueryOrHash
+        : `/${withoutQueryOrHash}`
+    return BUILTIN_WALLPAPER_BY_PATH.get(normalizedPath) ?? null
   }
-  return null
+
+  // Absolute and protocol-relative URLs must resolve to this panel's origin.
+  const origin = currentOrigin ?? (typeof window !== 'undefined' ? window.location?.origin : undefined)
+  if (!origin || origin === 'null')
+    return null
+  try {
+    const parsed = new URL(trimmed, origin)
+    if (parsed.origin !== origin)
+      return null
+    return BUILTIN_WALLPAPER_BY_PATH.get(parsed.pathname) ?? null
+  }
+  catch {
+    return null
+  }
 }
 
 export function inferWallpaperToneFromSrc(src?: string | null): WallpaperTone {
@@ -820,12 +837,58 @@ export function isPresetTextProtectionActive(rawConfig: AppearancePanelConfig): 
     return true
   if (isIconBadgeStyleId(rawConfig.iconBadgeStyle) && rawConfig.iconBadgeStyle !== 'default')
     return true
-  const src = rawConfig.backgroundImageSrc?.trim() ?? ''
-  for (const id of APPEARANCE_PRESET_IDS) {
-    if (src.endsWith(APPEARANCE_PRESETS[id].wallpaper.backgroundImageSrc))
-      return true
+  return findBuiltinWallpaperPresetId(rawConfig.backgroundImageSrc) !== null
+}
+
+export function mergePanelAppearanceWithDefaults<T extends AppearancePanelConfig>(
+  defaults: T,
+  raw?: Partial<T> | null,
+): T {
+  if (!raw)
+    return normalizePanelAppearance<T>({ ...defaults })
+
+  const merged: T = {
+    ...defaults,
+    ...raw,
   }
-  return false
+
+  // When incoming config switches cardSurface without explicitly specifying card tokens,
+  // reset omitted card tokens to the incoming surface's own defaults rather than leaking
+  // the base defaults' colors/borders as bogus "custom overrides".
+  if (isCardSurfacePresetId(raw.cardSurface) && raw.cardSurface !== defaults.cardSurface) {
+    const nextSurfaceDefaults = SURFACE_DEFAULTS[raw.cardSurface]
+    if (typeof raw.cardBackgroundColor !== 'string' || raw.cardBackgroundColor.trim() === '')
+      merged.cardBackgroundColor = nextSurfaceDefaults.backgroundColor
+    if (typeof raw.cardBorderColor !== 'string' || raw.cardBorderColor.trim() === '')
+      merged.cardBorderColor = nextSurfaceDefaults.borderColor
+    if (raw.cardBlur === undefined)
+      merged.cardBlur = nextSurfaceDefaults.blur
+    if (raw.cardBorderRadius === undefined)
+      merged.cardBorderRadius = nextSurfaceDefaults.borderRadius
+    if (typeof raw.cardAccentColor !== 'string' || raw.cardAccentColor.trim() === '')
+      merged.cardAccentColor = nextSurfaceDefaults.accentColor
+  }
+
+  // If incoming config provides a wallpaper without an explicit wallpaperTone, avoid
+  // inheriting a stale tone from defaults (preserving unknown tone on legacy custom wallpapers).
+  if (typeof raw.backgroundImageSrc === 'string' && !isWallpaperTone(raw.wallpaperTone)) {
+    const builtinId = findBuiltinWallpaperPresetId(raw.backgroundImageSrc)
+    if (builtinId)
+      merged.wallpaperTone = APPEARANCE_PRESETS[builtinId].wallpaper.wallpaperTone
+    else
+      delete merged.wallpaperTone
+  }
+
+  return normalizePanelAppearance<T>(merged)
+}
+
+export function mergeStoredPanelAppearance<T extends AppearancePanelConfig>(defaults: T, raw?: Partial<T> | null): T {
+  // Stored configurations from before appearance presets used the legacy card and badge.
+  return mergePanelAppearanceWithDefaults<T>(defaults, raw && {
+    ...raw,
+    cardSurface: isCardSurfacePresetId(raw.cardSurface) ? raw.cardSurface : 'default',
+    iconBadgeStyle: isIconBadgeStyleId(raw.iconBadgeStyle) ? raw.iconBadgeStyle : 'default',
+  })
 }
 
 export function normalizePanelAppearance<T extends AppearancePanelConfig>(config: T): T {
@@ -1030,6 +1093,21 @@ export function pickReadableTextColor(
   return darkRatio >= lightRatio ? darkCandidate : lightCandidate
 }
 
+export function resolveAccessibleTextColor(
+  backgroundColor: string,
+  canvasFallback = '#111827',
+  preferredDark = '#1e293b',
+  preferredLight = '#f8fafc',
+): string {
+  const tier1 = pickReadableTextColor(backgroundColor, canvasFallback, preferredDark, preferredLight)
+  if (contrastRatio(tier1, backgroundColor, canvasFallback) >= 4.5)
+    return tier1
+  const tier2 = pickReadableTextColor(backgroundColor, canvasFallback, '#0f172a', '#ffffff')
+  if (contrastRatio(tier2, backgroundColor, canvasFallback) >= 4.5)
+    return tier2
+  return pickReadableTextColor(backgroundColor, canvasFallback, '#000000', '#ffffff')
+}
+
 export function resolveIconForegroundColor(
   iconBackground?: string | null,
   canvasFallback = '#111827',
@@ -1037,33 +1115,41 @@ export function resolveIconForegroundColor(
   const effectiveBg = (iconBackground && iconBackground.trim() !== '' && iconBackground.trim().toLowerCase() !== 'transparent')
     ? iconBackground
     : canvasFallback
-  const candidate = pickReadableTextColor(effectiveBg, canvasFallback, '#1e293b', '#f8fafc')
-  if (contrastRatio(candidate, effectiveBg, canvasFallback) >= 4.5)
-    return candidate
-  const strongCandidate = pickReadableTextColor(effectiveBg, canvasFallback, '#0f172a', '#ffffff')
-  if (contrastRatio(strongCandidate, effectiveBg, canvasFallback) >= 4.5)
-    return strongCandidate
-  return pickReadableTextColor(effectiveBg, canvasFallback, '#000000', '#ffffff')
+  return resolveAccessibleTextColor(effectiveBg, canvasFallback, '#1e293b', '#f8fafc')
+}
+
+function areCssColorsEqual(a?: string | null, b?: string | null): boolean {
+  if (!a || !b)
+    return false
+  const trimA = a.trim().toLowerCase()
+  const trimB = b.trim().toLowerCase()
+  if (trimA === trimB)
+    return true
+  const parsedA = parseCssColor(trimA)
+  const parsedB = parseCssColor(trimB)
+  if (!parsedA || !parsedB)
+    return false
+  return parsedA.r === parsedB.r && parsedA.g === parsedB.g && parsedA.b === parsedB.b && parsedA.a === parsedB.a
 }
 
 function formatRgbaColor(r: number, g: number, b: number, a: number): string {
   const cr = Math.max(0, Math.min(255, Math.round(r)))
   const cg = Math.max(0, Math.min(255, Math.round(g)))
   const cb = Math.max(0, Math.min(255, Math.round(b)))
-  if (a >= 0.995)
+  if (a === 1)
     return `#${[cr, cg, cb].map(v => v.toString(16).padStart(2, '0')).join('')}`
-  const ca = Number(Math.max(0, Math.min(1, a)).toFixed(3))
-  return `rgba(${cr}, ${cg}, ${cb}, ${ca})`
+  return `rgba(${cr}, ${cg}, ${cb}, ${a})`
 }
 
 function adaptCardColorForMode(
   rawColor: string | undefined,
+  activeSurfaceDefaultColor: string,
   modeBaseColor: string,
   targetMode: ThemeColorMode,
   canvasFallback: string,
 ): string {
   const trimmed = rawColor?.trim()
-  if (!trimmed || BUILTIN_CARD_BG_SET.has(trimmed.toLowerCase()))
+  if (!trimmed || areCssColorsEqual(trimmed, activeSurfaceDefaultColor))
     return modeBaseColor
 
   const wantLight = targetMode === 'light'
@@ -1137,6 +1223,7 @@ export function resolveHomepageThemeVars(
   let wallpaperSrc = rawBgSrc
   let wallpaperMaskColor = `rgba(0,0,0,${rawMaskNumber})`
   let isLightCanvas = configuredTone === 'light'
+  let isDarkScrimmedCustomWallpaper = false
 
   if (colorMode) {
     if (builtinWallpaperId) {
@@ -1158,8 +1245,10 @@ export function resolveHomepageThemeVars(
     else if (colorMode === 'dark') {
       isLightCanvas = false
       if (configuredTone === 'light') {
-        const scrimOpacity = Math.max(rawMaskNumber, 0.48)
+        // Account for pure white wallpaper and the translucent group-count badge above it.
+        const scrimOpacity = Math.max(rawMaskNumber, 0.64)
         wallpaperMaskColor = `rgba(9,11,16,${scrimOpacity})`
+        isDarkScrimmedCustomWallpaper = true
       }
     }
     else {
@@ -1183,18 +1272,19 @@ export function resolveHomepageThemeVars(
   const isFlat = isFlatGeometricSurface(surface)
   const isPrecision = isPrecisionSurface(surface)
   const canvasFallback = resolveCanvasFallbackForSurface(effectivePaletteSurface, isLightCanvas, effectiveWallpaperPresetId)
+  const wallpaperBackdrop = compositeColorOver(wallpaperMaskColor, isDarkScrimmedCustomWallpaper ? '#ffffff' : canvasFallback)
 
   const blur = config.cardBlur ?? base.blur
   const borderRadius = config.cardBorderRadius ?? base.borderRadius
   const accentColor = config.cardAccentColor || base.accentColor
 
   const backgroundColor = colorMode
-    ? adaptCardColorForMode(config.cardBackgroundColor, modeBase.backgroundColor, colorMode, canvasFallback)
+    ? adaptCardColorForMode(config.cardBackgroundColor, base.backgroundColor, modeBase.backgroundColor, colorMode, canvasFallback)
     : (config.cardBackgroundColor || base.backgroundColor)
 
   const rawBorder = config.cardBorderColor?.trim()
   let borderColor: string
-  if (colorMode && (!rawBorder || BUILTIN_CARD_BORDER_SET.has(rawBorder.toLowerCase()))) {
+  if (colorMode && (!rawBorder || areCssColorsEqual(rawBorder, base.borderColor))) {
     borderColor = (colorMode === 'dark' && surface === 'bauhaus-grid')
       ? '#3f3f46'
       : modeBase.borderColor
@@ -1212,7 +1302,9 @@ export function resolveHomepageThemeVars(
       : `3px 3px 0 0 ${accentColor}`
   }
 
-  const isLightCard = isLightColor(backgroundColor, canvasFallback)
+  const isLightCard = isLightColor(backgroundColor, wallpaperBackdrop)
+  const cardDefaultTextColor = resolveAccessibleTextColor(backgroundColor, wallpaperBackdrop, '#0f172a', '#f8fafc')
+  const cardSecondaryTextColor = resolveSecondaryTextColor(backgroundColor, wallpaperBackdrop, cardDefaultTextColor, '#94a3b8')
 
   const card: CardSurfaceTokens = {
     surface,
@@ -1225,17 +1317,24 @@ export function resolveHomepageThemeVars(
     shadow: modeBase.shadow,
     hoverShadow,
     hoverBorderColor,
-    defaultTextColor: isLightCard ? '#0f172a' : '#f8fafc',
-    secondaryTextColor: isLightCard ? '#475569' : '#94a3b8',
+    defaultTextColor: cardDefaultTextColor,
+    secondaryTextColor: cardSecondaryTextColor,
     isLightCard,
     isFlatGeometric: isFlat,
     isPrecisionSurface: isPrecision,
   }
 
-  const chromeTextColor = isLightCanvas ? '#0f172a' : '#ffffff'
-  const chromeMutedColor = isLightCanvas ? '#475569' : '#94a3b8'
-  const chromeTextShadow = (isLightCanvas || isFlat || isPrecision) ? 'none' : '0 2px 16px rgba(0, 0, 0, 0.55)'
-  const smallTitleShadow = (isLightCanvas || isFlat || isPrecision) ? 'none' : '0 1px 3px rgba(0, 0, 0, 0.88)'
+  const preferredChromeText = isLightCanvas ? '#0f172a' : '#ffffff'
+  const chromeTextColor = contrastRatio(preferredChromeText, wallpaperBackdrop) >= 4.5
+    ? preferredChromeText
+    : resolveAccessibleTextColor(wallpaperBackdrop)
+  const chromeMutedColor = resolveSecondaryTextColor(
+    wallpaperBackdrop, wallpaperBackdrop, chromeTextColor,
+    isDarkScrimmedCustomWallpaper ? '#f1f5f9' : '#94a3b8',
+  )
+  const useChromeShadow = !isLightCanvas && (isDarkScrimmedCustomWallpaper || (!isFlat && !isPrecision))
+  const chromeTextShadow = useChromeShadow ? '0 2px 16px rgba(0, 0, 0, 0.55)' : 'none'
+  const smallTitleShadow = useChromeShadow ? '0 1px 3px rgba(0, 0, 0, 0.88)' : 'none'
 
   const searchBackground = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
@@ -1372,6 +1471,7 @@ export function resolveHomepageThemeVars(
     isLightCanvas,
     isLightCard,
     canvasFallback,
+    wallpaperBackdrop,
     wallpaperSrc,
     wallpaperMaskColor,
     cardSurface: surface,
@@ -1400,6 +1500,18 @@ function compositeColorOver(topColor: string, bottomColor: string): string {
   if (top.a >= 1)
     return topColor
   return formatRgb(compositeOver(top, bottom))
+}
+
+function resolveSecondaryTextColor(
+  background: string,
+  backdrop: string,
+  primary: string,
+  preferredLight: string,
+): string {
+  const candidates = isLightColor(primary, background)
+    ? [preferredLight, '#f8fafc']
+    : ['#475569', '#1e293b']
+  return candidates.find(color => contrastRatio(color, background, backdrop) >= 4.5) ?? primary
 }
 
 function resolveBadgeOverlayBackground(
@@ -1432,6 +1544,65 @@ function resolveBadgeOverlayBackground(
   }
 }
 
+export interface MonitorCardExtendParam {
+  backgroundColor?: string
+  color?: string
+  progressColor?: string
+  progressRailColor?: string
+}
+
+export interface ResolvedMonitorCardAppearance {
+  usesThemeSurface: boolean
+  effectiveBackgroundColor: string
+  textColor: string
+  progressColor: string
+  railColor: string
+}
+
+export function resolveMonitorCardAppearance(
+  rawConfig: AppearancePanelConfig,
+  extendParam?: MonitorCardExtendParam | null,
+  colorMode?: ThemeColorMode,
+): ResolvedMonitorCardAppearance {
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
+  const usesThemeSurface = isLegacyDefaultCardBackground(extendParam?.backgroundColor)
+  const effectiveBackgroundColor = usesThemeSurface
+    ? theme.card.backgroundColor
+    : (extendParam?.backgroundColor?.trim() || theme.card.backgroundColor)
+
+  const backdrop = theme.wallpaperBackdrop
+  const safeText = resolveAccessibleTextColor(effectiveBackgroundColor, backdrop, '#0f172a', '#f8fafc')
+
+  const rawTextColor = extendParam?.color?.trim()
+  const usesDefaultText = usesThemeSurface && areCssColorsEqual(rawTextColor, '#fff')
+  const textColor = (rawTextColor && !usesDefaultText && contrastRatio(rawTextColor, effectiveBackgroundColor, backdrop) >= 4.5)
+    ? rawTextColor
+    : safeText
+
+  const rawProgressColor = extendParam?.progressColor?.trim()
+  const usesDefaultProgress = usesThemeSurface && areCssColorsEqual(rawProgressColor, '#fff')
+  const fallbackProgress = contrastRatio(theme.card.accentColor, effectiveBackgroundColor, backdrop) >= 3
+    ? theme.card.accentColor
+    : safeText
+  const progressColor = (rawProgressColor && !usesDefaultProgress && contrastRatio(rawProgressColor, effectiveBackgroundColor, backdrop) >= 3)
+    ? rawProgressColor
+    : fallbackProgress
+
+  const defaultRailColor = isLightColor(effectiveBackgroundColor, backdrop) ? 'rgba(9, 9, 11, 0.14)' : 'rgba(255, 255, 255, 0.18)'
+  const rawRailColor = extendParam?.progressRailColor?.trim()
+  const railColor = (usesThemeSurface && areCssColorsEqual(rawRailColor, '#cfcfcfa8'))
+    ? defaultRailColor
+    : (rawRailColor || defaultRailColor)
+
+  return {
+    usesThemeSurface,
+    effectiveBackgroundColor,
+    textColor,
+    progressColor,
+    railColor,
+  }
+}
+
 export function resolveCardAppearance(
   rawConfig: AppearancePanelConfig,
   itemIcon?: { backgroundColor?: string } | null,
@@ -1442,38 +1613,38 @@ export function resolveCardAppearance(
   const backgroundColor = hasCustomBackground
     ? (itemIcon?.backgroundColor as string)
     : theme.card.backgroundColor
-  const isLightSurface = isLightColor(backgroundColor, theme.canvasFallback)
+  const backdrop = theme.wallpaperBackdrop
+  const isLightSurface = isLightColor(backgroundColor, backdrop)
 
   const configuredText = rawConfig.iconTextColor?.trim()
   const isDefaultWhite = !configuredText || configuredText.toLowerCase() === '#ffffff' || configuredText.toLowerCase() === '#fff'
-  const fallbackPrimary = pickReadableTextColor(backgroundColor, theme.canvasFallback, '#1e293b', '#f8fafc')
-  const safePrimary = contrastRatio(fallbackPrimary, backgroundColor, theme.canvasFallback) >= 4.5
-    ? fallbackPrimary
-    : pickReadableTextColor(backgroundColor, theme.canvasFallback, '#0f172a', '#ffffff')
+  const safePrimary = resolveAccessibleTextColor(backgroundColor, backdrop)
+  const hasKnownBackground = parseCssColor(backgroundColor)?.a === 1 || (Boolean(colorMode) && !theme.wallpaperSrc)
 
+  const rawCardBg = rawConfig.cardBackgroundColor?.trim() || SURFACE_DEFAULTS[theme.cardSurface].backgroundColor
   const isCardModeAdapted = Boolean(colorMode)
     && !hasCustomBackground
-    && (colorMode === 'light') !== SURFACE_DEFAULTS[theme.cardSurface].isLightCard
+    && (
+      (colorMode === 'light') !== SURFACE_DEFAULTS[theme.cardSurface].isLightCard
+      || !areCssColorsEqual(backgroundColor, rawCardBg)
+    )
 
   let textColor: string
   if (isDefaultWhite) {
     textColor = safePrimary
   }
-  else if (!isPresetTextProtectionActive(rawConfig) && !isCardModeAdapted) {
+  else if (!isPresetTextProtectionActive(rawConfig) && !isCardModeAdapted && !hasKnownBackground) {
     textColor = configuredText
   }
   else {
     // Preserve explicit custom text color unless contrast against the actual card surface drops below WCAG AA (4.5:1)
-    const ratio = contrastRatio(configuredText, backgroundColor, theme.canvasFallback)
+    const ratio = contrastRatio(configuredText, backgroundColor, backdrop)
     textColor = ratio < 4.5 ? safePrimary : configuredText
   }
 
   const textIsDark = !isLightColor(textColor, backgroundColor)
-  let secondaryTextColor = textIsDark ? '#475569' : '#e2e8f0'
-  if (contrastRatio(secondaryTextColor, backgroundColor, theme.canvasFallback) < 4.5)
-    secondaryTextColor = textIsDark ? '#1e293b' : '#f8fafc'
-  if (contrastRatio(secondaryTextColor, backgroundColor, theme.canvasFallback) < 4.5)
-    secondaryTextColor = safePrimary
+  const readablePrimary = contrastRatio(textColor, backgroundColor, backdrop) >= 4.5 ? textColor : safePrimary
+  const secondaryTextColor = resolveSecondaryTextColor(backgroundColor, backdrop, readablePrimary, '#e2e8f0')
 
   return {
     hasCustomBackground,
@@ -1495,7 +1666,7 @@ export function resolveIconBadgeBackgroundColor(
 ): string {
   const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
-  const effectiveCardBg = compositeColorOver(card.backgroundColor, theme.canvasFallback)
+  const effectiveCardBg = compositeColorOver(card.backgroundColor, theme.wallpaperBackdrop)
   if (card.hasCustomBackground)
     return effectiveCardBg
   return resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, effectiveCardBg, card.isLightSurface)
@@ -1510,8 +1681,8 @@ export function resolveSmallIconBackgroundColor(
   const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
   const tileBase = card.hasCustomBackground
-    ? theme.canvasFallback
-    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, theme.canvasFallback, card.isLightSurface)
+    ? theme.wallpaperBackdrop
+    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, theme.wallpaperBackdrop, card.isLightSurface)
   const itemLayer = (forceBackground && forceBackground.trim() !== '')
     ? forceBackground
     : (card.hasCustomBackground ? (itemIcon?.backgroundColor || LEGACY_DEFAULT_CARD_BG) : card.backgroundColor)
@@ -1523,23 +1694,23 @@ export function resolveSmallTitleColor(
   colorMode?: ThemeColorMode,
 ): string {
   const theme = resolveHomepageThemeVars(rawConfig, colorMode)
-  const fallback = theme.isLightCanvas ? '#1e293b' : '#f8fafc'
+  const defaultText = theme.isLightCanvas ? '#1e293b' : '#f8fafc'
+  const fallback = contrastRatio(defaultText, theme.wallpaperBackdrop) >= 4.5
+    ? defaultText
+    : resolveAccessibleTextColor(theme.wallpaperBackdrop)
   const configured = rawConfig.iconTextColor?.trim()
   const isDefaultWhite = !configured || configured.toLowerCase() === '#ffffff' || configured.toLowerCase() === '#fff'
 
   if (isDefaultWhite)
     return fallback
 
-  const hasUnknownCustomWallpaperTone = !isPresetTextProtectionActive(rawConfig)
-    && Boolean(rawConfig.backgroundImageSrc?.trim())
+  const protectsText = isPresetTextProtectionActive(rawConfig)
+  const hasCustomWallpaper = Boolean(rawConfig.backgroundImageSrc?.trim())
 
-  if (!isPresetTextProtectionActive(rawConfig) && (!colorMode || hasUnknownCustomWallpaperTone))
+  if (!protectsText && (!colorMode || hasCustomWallpaper))
     return configured
 
-  // Bidirectional contrast check against the actual wallpaper tone/canvas:
-  // protects dark text on dark wallpaper AND light text on light wallpaper.
-  const ratio = contrastRatio(configured, theme.canvasFallback)
-  if (ratio < 4.5)
+  if (contrastRatio(configured, theme.wallpaperBackdrop) < 4.5 || contrastRatio(configured, theme.canvasFallback) < 4.5)
     return fallback
 
   return configured
@@ -1656,10 +1827,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     const defaults = deps.createDefaultConfig()
     if (deps.normalizeConfig)
       return deps.normalizeConfig(raw, defaults)
-    return normalizePanelAppearance<TConfig>({
-      ...defaults,
-      ...(raw ?? {}),
-    })
+    return mergeStoredPanelAppearance<TConfig>(defaults, raw)
   }
 
   function snapshotPayload(config: TConfig): TConfig {
@@ -2058,9 +2226,6 @@ export function applyThemePackJson<T extends AppearancePanelConfig>(
   return {
     ok: true,
     name: result.pack.name,
-    config: normalizePanelAppearance({
-      ...current,
-      ...result.pack.appearance,
-    }),
+    config: mergePanelAppearanceWithDefaults<T>(current, result.pack.appearance as Partial<T>),
   }
 }

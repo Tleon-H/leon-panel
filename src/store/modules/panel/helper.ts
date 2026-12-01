@@ -1,7 +1,7 @@
 import { ss } from '@/utils/storage'
 import { getStorage as getAuthStorage } from '@/store/modules/auth/helper'
 import { normalizeMaxWidth } from '@/utils/panel/maxWidth'
-import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE_SCOPES, isPanelStateOwnedByAccount, normalizePanelAppearance, serializePanelConfig } from '@/utils/panel/appearance'
+import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE_SCOPES, isPanelStateOwnedByAccount, mergeStoredPanelAppearance, normalizePanelAppearance, serializePanelConfig } from '@/utils/panel/appearance'
 import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
 const LOCAL_NAME = 'panelStorage'
 
@@ -82,11 +82,13 @@ export function getLocalState(): Panel.State {
     cloudConfigState: 'idle',
     cloudConfigError: '',
   }
-  state.panelConfig = normalizePanelAppearance<Panel.panelConfig>({
-    ...defaultStatePanelConfig(),
-    ...state.panelConfig,
-    maxWidth: normalizeMaxWidth(state.panelConfig?.maxWidth),
-  })
+  state.panelConfig = mergeStoredPanelAppearance<Panel.panelConfig>(
+    defaultStatePanelConfig(),
+    {
+      ...state.panelConfig,
+      maxWidth: normalizeMaxWidth(state.panelConfig?.maxWidth),
+    },
+  )
   state.lastSyncedPanelJson = serializePanelConfig(state.panelConfig)
   return state
 }

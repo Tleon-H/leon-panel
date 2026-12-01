@@ -4,6 +4,7 @@ import { darkTheme, useOsTheme } from 'naive-ui'
 import { useAppStore, usePanelState } from '@/store'
 import type { ThemeColorMode } from '@/utils/panel/appearance'
 import { buildNaiveThemeBundle, resolveThemeColorMode, resolveThemeIsDark } from '@/utils/panel/naiveTheme'
+import { syncApiMessageTheme } from '@/utils/request/apiMessage'
 
 export function useThemeMode() {
   const appStore = useAppStore()
@@ -50,6 +51,14 @@ export function useTheme() {
         themeColorMeta.setAttribute('content', vars['--leon-ui-canvas'])
     },
     { immediate: true, deep: true },
+  )
+
+  watch(
+    [() => colorMode.value, () => themeOverrides.value],
+    ([mode, overrides]) => {
+      syncApiMessageTheme(mode, overrides)
+    },
+    { immediate: true, flush: 'sync' },
   )
 
   return { theme, themeOverrides, isDark, colorMode }
