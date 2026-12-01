@@ -221,10 +221,7 @@ func (r *RedisCacheStruct[T]) BootLeaseKey(bootID string) string {
 
 // SetBootLease stores or refreshes an instance boot lease as a top-level Redis string key with native Redis TTL.
 func (r *RedisCacheStruct[T]) SetBootLease(bootID string, ttl time.Duration) error {
-	if bootID == "" || ttl <= 0 {
-		return errors.New("invalid boot lease parameters")
-	}
-	return r.Redis.Set(r.Ctx, r.BootLeaseKey(bootID), "1", ttl).Err()
+	return r.writeBootLease(bootID, "1", ttl)
 }
 
 // GetBootLease reads the state in one GET while allowing existing live leases to expire normally.
@@ -248,11 +245,19 @@ func (r *RedisCacheStruct[T]) GetBootLease(bootID string) (BootLeaseState, error
 
 // RetireBootLease records explicit retirement for the remaining lifetime of the boot's sessions.
 func (r *RedisCacheStruct[T]) RetireBootLease(bootID string, ttl time.Duration) error {
+	// An empty value also reads as inactive to builds that only know live leases.
+	return r.writeBootLease(bootID, "", ttl)
+}
+
+func (r *RedisCacheStruct[T]) writeBootLease(bootID, value string, ttl time.Duration) error {
 	if bootID == "" || ttl <= 0 {
 		return errors.New("invalid boot lease parameters")
 	}
-	// An empty value also reads as inactive to builds that only know live leases.
-	return r.Redis.Set(r.Ctx, r.BootLeaseKey(bootID), "", ttl).Err()
+	// Shutdown may wait for an in-flight heartbeat and one retirement write.
+	// Bound each operation, including connection acquisition and retries.
+	ctx, cancel := context.WithTimeout(r.Ctx, 2*time.Second)
+	defer cancel()
+	return r.Redis.Set(ctx, r.BootLeaseKey(bootID), value, ttl).Err()
 }
 
 // Flush 删除当前实例命名空间对应的 Hash 键，并返回底层 Redis 错误供调用方检测与重试

@@ -2,12 +2,14 @@ package sessionguard
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"leon-panel/lib/cache"
 	"leon-panel/models"
+	"log"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -34,6 +36,7 @@ type miniRESPServer struct {
 	failHashReadKeys  map[string]string
 	failGetKeys       map[string]string
 	failSetKeys       map[string]string
+	now               func() time.Time
 	ln                net.Listener
 }
 
@@ -52,11 +55,19 @@ func startMiniRESPServer(t *testing.T) (*miniRESPServer, string) {
 		failHashReadKeys:  make(map[string]string),
 		failGetKeys:       make(map[string]string),
 		failSetKeys:       make(map[string]string),
+		now:               time.Now,
 		ln:                ln,
 	}
 	go srv.acceptLoop()
 	t.Cleanup(func() { _ = ln.Close() })
 	return srv, ln.Addr().String()
+}
+
+func (s *miniRESPServer) AdvanceClock(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().Add(d)
+	s.now = func() time.Time { return now }
 }
 
 func (s *miniRESPServer) SetDelError(key string, errMsg string) {
@@ -270,9 +281,9 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 					if parseErr == nil && n > 0 {
 						switch opt {
 						case "EX":
-							s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Second)
+							s.stringExpiry[args[1]] = s.now().Add(time.Duration(n) * time.Second)
 						case "PX":
-							s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Millisecond)
+							s.stringExpiry[args[1]] = s.now().Add(time.Duration(n) * time.Millisecond)
 						}
 					}
 				}
@@ -280,7 +291,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 			}
 		case "EXPIRE", "PEXPIRE":
 			if len(args) >= 3 {
-				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !time.Now().Before(exp) {
+				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !s.now().Before(exp) {
 					delete(s.strings, args[1])
 					delete(s.stringExpiry, args[1])
 				}
@@ -292,9 +303,9 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 						delete(s.strings, args[1])
 						delete(s.stringExpiry, args[1])
 					} else if cmd == "EXPIRE" {
-						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Second)
+						s.stringExpiry[args[1]] = s.now().Add(time.Duration(n) * time.Second)
 					} else {
-						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Millisecond)
+						s.stringExpiry[args[1]] = s.now().Add(time.Duration(n) * time.Millisecond)
 					}
 					_, _ = conn.Write([]byte(":1\r\n"))
 				}
@@ -306,7 +317,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 					s.mu.Unlock()
 					continue
 				}
-				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !time.Now().Before(exp) {
+				if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !s.now().Before(exp) {
 					delete(s.strings, args[1])
 					delete(s.stringExpiry, args[1])
 				}
@@ -325,7 +336,7 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 				}
 				found := 0
 				for _, k := range args[1:] {
-					if exp, hasExp := s.stringExpiry[k]; hasExp && !time.Now().Before(exp) {
+					if exp, hasExp := s.stringExpiry[k]; hasExp && !s.now().Before(exp) {
 						delete(s.strings, k)
 						delete(s.stringExpiry, k)
 					}
@@ -1524,7 +1535,7 @@ func TestSlidingRenewalCASAndConditionalExpiryDelete(t *testing.T) {
 	})
 }
 
-func TestNonRememberedRestartInvalidationMatchesAcrossMemoryAndPersistentRedis(t *testing.T) {
+func TestRememberedSessionSurvivesRestartWithPersistentRedis(t *testing.T) {
 	_, addr := startMiniRESPServer(t)
 
 	dbPath := filepath.Join(t.TempDir(), "redis_restart_semantics.db")
@@ -1705,6 +1716,11 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	if _, st, err := restartedA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
 		t.Fatalf("restarted Instance A accepted pre-restart ephemeral token: status=%v err=%v", st, err)
 	}
+	cCacheA.Set(epTok, eva.Token, SessionDefaultTTL)
+	restartedPeer := NewTokenGuard()
+	if _, st, err := restartedPeer.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("restarted peer accepted a token from a retired boot: status=%v err=%v", st, err)
+	}
 
 	// 3. Rotating a live boot retires the old ID and publishes the new lease.
 	beforeRotation, err := restartedA.BuildEphemeralToken()
@@ -1718,6 +1734,86 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	}
 	if state, err := cCacheB.GetBootLease(restartedA.CurrentBootID()); err != nil || state != cache.BootLeaseActive {
 		t.Fatalf("peer could not see the new boot lease after rotation: state=%v err=%v", state, err)
+	}
+}
+
+func TestSharedRedisTemporarySessionWindowWithoutRetirement(t *testing.T) {
+	for _, mode := range []string{"abrupt_exit", "retirement_write_fails"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, addr := startMiniRESPServer(t)
+			srv.AdvanceClock(0)
+			rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2, ContextTimeoutEnabled: true})
+			t.Cleanup(func() { _ = rdb.Close() })
+			clientCache := cache.NewRedisCache[string](rdb, "shutdown:CUserToken", time.Hour, 0)
+			userCache := cache.NewRedisCache[models.User](rdb, "shutdown:UserToken", time.Minute, 0)
+			issuer := NewTokenGuard()
+			boot := issuer.CurrentBootID()
+			token, err := issuer.BuildEphemeralToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := models.User{BaseModel: models.BaseModel{ID: 1}, Username: "fixture_shutdown_user", Token: "fixture_shutdown_btoken", Status: 1}
+			clientCache.Set(token, user.Token, SessionDefaultTTL)
+			loadUser := func(credential string) (models.User, error) {
+				if credential != user.Token {
+					return models.User{}, gorm.ErrRecordNotFound
+				}
+				return user, nil
+			}
+
+			const leaseAge = 8 * time.Second
+			if mode == "abrupt_exit" {
+				// Model the last successful renewal. A crashed issuer cannot publish retirement.
+				if err := clientCache.SetBootLease(boot, DefaultBootLivenessTTL); err != nil {
+					t.Fatal(err)
+				}
+				srv.AdvanceClock(leaseAge)
+			} else {
+				stop := issuer.StartBootLiveness(clientCache, 0, 0)
+				defer stop()
+				heartbeatStopped := issuer.bootLivenessStop
+				srv.AdvanceClock(leaseAge)
+				leaseKey := clientCache.BootLeaseKey(boot)
+				srv.SetStringWriteError(leaseKey, "fixture error: "+token+" "+user.Token+" "+user.Username)
+				var logs bytes.Buffer
+				writer := log.Writer()
+				log.SetOutput(&logs)
+				stop()
+				log.SetOutput(writer)
+				select {
+				case <-heartbeatStopped:
+				default:
+					t.Fatal("shutdown did not signal the heartbeat to stop")
+				}
+				srv.SetStringWriteError(leaseKey, "")
+				warning := logs.String()
+				for _, want := range []string{"WARNING", "Redis boot retirement could not be confirmed", "up to " + DefaultBootLivenessTTL.String(), "retryable", "Check Redis connectivity and SET permissions"} {
+					if !strings.Contains(warning, want) {
+						t.Fatalf("retirement warning missing %q", want)
+					}
+				}
+				for _, secret := range []string{token, user.Token, user.Username, leaseKey} {
+					if strings.Contains(warning, secret) {
+						t.Fatal("retirement warning leaked fixture credentials or identifiers")
+					}
+				}
+			}
+
+			peer := NewTokenGuard()
+			srv.AdvanceClock(DefaultBootLivenessTTL - leaseAge - time.Millisecond)
+			if got, status, err := peer.ResolveSession(nil, userCache, clientCache, token, loadUser); err != nil || status != TokenResolveActive || got.ID != user.ID {
+				t.Fatalf("otherwise-valid session rejected before the last lease expired: status=%v err=%v", status, err)
+			}
+			srv.AdvanceClock(time.Millisecond)
+			for _, instance := range []*TokenGuard{peer, NewTokenGuard()} {
+				if got, status, err := instance.ResolveSession(nil, userCache, clientCache, token, loadUser); err == nil || status != TokenResolveTransientError || got.ID != 0 {
+					t.Fatalf("expected retryable denial at the original lease deadline: status=%v err=%v", status, err)
+				}
+			}
+			if _, ok, err := clientCache.GetErr(token); err != nil || !ok {
+				t.Fatalf("lease expiry removed the unexpired session: exists=%v err=%v", ok, err)
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"leon-panel/lib/cache"
 	"leon-panel/models"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,8 @@ const (
 	// is always verified against the authoritative user_session table.
 	RememberTokenPrefix = "rm_"
 
-	// EphemeralTokenPrefix identifies non-remembered cTokens bound to a server process boot ID
-	// so restarts invalidate them consistently under both memory cache and persistent Redis,
-	// while live peer instances sharing Redis verify liveness via isolated top-level boot-lease keys.
+	// EphemeralTokenPrefix identifies non-remembered cTokens bound to a process boot ID.
+	// Peers using shared Redis rely on that boot's lease and retirement marker.
 	EphemeralTokenPrefix = "ep_"
 
 	// BootLivenessKeyPrefix is the isolated top-level Redis key prefix for instance boot leases.
@@ -273,7 +273,7 @@ func (g *TokenGuard) IsCurrentBootEphemeralToken(cToken string) bool {
 
 // StartBootLiveness registers this guard's boot ID in a dedicated isolated Redis boot-lease keyspace
 // with native Redis TTL and a background keepalive ticker. Calling the returned stop func (or
-// StopBootLiveness) stops the keepalive and records retirement of the boot ID.
+// StopBootLiveness) stops the keepalive and attempts to record retirement of the boot ID.
 func (g *TokenGuard) StartBootLiveness(
 	cUserTokenCache cache.Cacher[string],
 	ttl time.Duration,
@@ -345,13 +345,22 @@ func (g *TokenGuard) stopBootLivenessMatching(expectedStop chan struct{}) {
 func (g *TokenGuard) retireBootLivenessLocked() {
 	close(g.bootLivenessStop)
 	oldBoot := g.replaceBootID()
-	_ = g.bootLeaseStore.RetireBootLease(oldBoot, bootRetirementTTL)
+	g.recordBootRetirementLocked(oldBoot)
 	g.bootLivenessStop = nil
 	g.bootLeaseStore = nil
 	g.bootLivenessTTL = 0
 }
 
-// StopBootLiveness stops the active Redis keepalive and retires its boot ID.
+func (g *TokenGuard) recordBootRetirementLocked(bootID string) {
+	if err := g.bootLeaseStore.RetireBootLease(bootID, bootRetirementTTL); err != nil {
+		log.Printf("WARNING: Redis boot retirement could not be confirmed. "+
+			"Peers may authorize valid temporary sessions until the last lease expires (up to %s), "+
+			"then return retryable errors while those sessions remain unexpired. "+
+			"Check Redis connectivity and SET permissions.", g.bootLivenessTTL)
+	}
+}
+
+// StopBootLiveness stops the active Redis keepalive and attempts to retire its boot ID.
 func (g *TokenGuard) StopBootLiveness() {
 	g.stopBootLivenessMatching(nil)
 }
@@ -366,13 +375,13 @@ func StopBootLiveness() {
 	defaultGuard.StopBootLiveness()
 }
 
-// RotateBootID assigns a fresh process boot ID and advances globalEpoch, invalidating all prior ephemeral tokens.
+// RotateBootID assigns a fresh process boot ID, advances globalEpoch and attempts to retire the previous shared lease.
 func (g *TokenGuard) RotateBootID() {
 	g.bootLivenessMu.Lock()
 	defer g.bootLivenessMu.Unlock()
 	oldBoot := g.replaceBootID()
 	if g.bootLeaseStore != nil {
-		_ = g.bootLeaseStore.RetireBootLease(oldBoot, bootRetirementTTL)
+		g.recordBootRetirementLocked(oldBoot)
 		_ = g.bootLeaseStore.SetBootLease(g.CurrentBootID(), g.bootLivenessTTL)
 	}
 }
