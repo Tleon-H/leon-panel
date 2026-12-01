@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { NButton, NColorPicker, NInput, NModal, NRadio, NSwitch, NUpload } from 'naive-ui'
+import { NButton, NColorPicker, NInput, NModal, NRadio, NSwitch, NUpload, useMessage } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ItemIcon, SvgIcon } from '@/components/common'
+import { t } from '@/locales'
 import { useAuthStore } from '@/store'
+import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
 import { type HomelabIconPreset, filterHomelabPresets } from '@/utils/icon/localIcons'
 import { apiRespErrMsg } from '@/utils/request/apiMessage'
 
@@ -13,12 +15,27 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:itemIcon', visible: Panel.ItemIcon): void // 定义修改父组件（prop内）的值的事件
 }>()
-const OwnGallery = defineAsyncComponent(() => import('@/components/apps/OwnGallery/index.vue'))
-const PublicGallery = defineAsyncComponent(() => import('@/components/apps/PublicGallery/index.vue'))
+const ms = useMessage()
 const authStore = useAuthStore()
 const showPublicIcons = ref(false)
 const showOwnIcons = ref(false)
 const presetKeyword = ref('')
+
+const OwnGallery = defineRecoverableAsyncModal({
+  loader: () => import('@/components/apps/OwnGallery/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    showOwnIcons.value = false
+  },
+})
+
+const PublicGallery = defineRecoverableAsyncModal({
+  loader: () => import('@/components/apps/PublicGallery/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    showPublicIcons.value = false
+  },
+})
 
 // 默认图标背景色（精密中性 + 高对比品牌色板）
 const defautSwatchesBackground = [

@@ -17,18 +17,39 @@ test('buildTimeString produces current local timestamp in default and compact ex
   assert.match(buildTimeString('YYYYMMDDHHmm'), /^\d{12}$/)
 })
 
-test('timeFormat parses ISO 8601 strings, space-separated local strings, Date instances, and epoch timestamps', () => {
+test('timeFormat parses date-only strings as local midnight regardless of timezone', () => {
+  assert.equal(timeFormat('2026-12-01'), '2026-12-01 00:00:00')
+  assert.equal(timeFormat('  2024-02-29  '), '2024-02-29 00:00:00')
+})
+
+test('timeFormat parses local, ISO 8601, RFC3339 nanosecond, Date, and epoch inputs', () => {
   assert.equal(timeFormat('2026-12-01 09:05:03'), '2026-12-01 09:05:03')
   assert.equal(timeFormat('  2026-12-01   09:05  '), '2026-12-01 09:05:00')
   assert.equal(timeFormat('2026-12-01 09:05:03.125'), '2026-12-01 09:05:03')
+  assert.equal(timeFormat('2026-12-01T09:05:03'), '2026-12-01 09:05:03')
+  assert.equal(timeFormat('2024-02-29 12:00:00'), '2024-02-29 12:00:00')
 
-  const isoInput = '2026-06-15T12:30:45Z'
-  const expectedIsoLocal = formatDate(new Date(isoInput), 'YYYY-MM-DD HH:mm:ss')
-  assert.equal(timeFormat(isoInput), expectedIsoLocal)
+  const isoUtc = '2026-06-15T12:30:45Z'
+  assert.equal(timeFormat(isoUtc), formatDate(new Date(isoUtc), 'YYYY-MM-DD HH:mm:ss'))
+
+  const rfcNano = '2026-06-15T12:30:45.123456789+08:00'
+  assert.equal(timeFormat(rfcNano), formatDate(new Date('2026-06-15T12:30:45.123+08:00'), 'YYYY-MM-DD HH:mm:ss'))
 
   const dateObj = new Date(2026, 5, 15, 14, 20, 30)
   assert.equal(timeFormat(dateObj), '2026-06-15 14:20:30')
   assert.equal(timeFormat(dateObj.getTime()), '2026-06-15 14:20:30')
+})
+
+test('timeFormat rejects impossible calendar dates without silent JS Date rollover', () => {
+  assert.equal(timeFormat('2026-02-30'), '')
+  assert.equal(timeFormat('2026-02-30 09:05:03'), '')
+  assert.equal(timeFormat('2026-04-31'), '')
+  assert.equal(timeFormat('2026-04-31 12:00:00'), '')
+  assert.equal(timeFormat('2026-02-29 12:00:00'), '')
+  assert.equal(timeFormat('2026-02-30T12:00:00Z'), '')
+  assert.equal(timeFormat('2026-13-01 00:00:00'), '')
+  assert.equal(timeFormat('2026-01-01 25:00:00'), '')
+  assert.equal(timeFormat('2026-01-01 12:60:00'), '')
 })
 
 test('timeFormat returns empty string for nullish, blank, or invalid inputs', () => {
@@ -38,6 +59,7 @@ test('timeFormat returns empty string for nullish, blank, or invalid inputs', ()
   assert.equal(timeFormat(''), '')
   assert.equal(timeFormat('   '), '')
   assert.equal(timeFormat('not-a-date'), '')
-  assert.equal(timeFormat('2026-99-99 25:61:61'), '')
+  assert.equal(timeFormat('2026-12-01T'), '')
   assert.equal(timeFormat(Number.NaN), '')
+  assert.equal(timeFormat(new Date(Number.NaN)), '')
 })

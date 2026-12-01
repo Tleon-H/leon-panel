@@ -6,58 +6,6 @@ import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 
-function resolveManualChunk(id: string): string | undefined {
-  const normalizedId = id.replace(/\\/g, '/')
-  const marker = '/node_modules/'
-  const idx = normalizedId.lastIndexOf(marker)
-  if (idx === -1)
-    return undefined
-
-  const rest = normalizedId.slice(idx + marker.length)
-  const parts = rest.split('/')
-  const rawFirst = parts[0]?.split('?')[0]
-  if (!rawFirst)
-    return undefined
-  const pkg = rawFirst.startsWith('@')
-    ? `${rawFirst}/${parts[1]?.split('?')[0] ?? ''}`
-    : rawFirst
-
-  if (
-    pkg === 'naive-ui'
-    || pkg === 'vooks'
-    || pkg === 'seemly'
-    || pkg === 'css-render'
-    || pkg.startsWith('@css-render/')
-    || pkg === 'treemate'
-    || pkg === 'evtd'
-  )
-    return 'vendor-naive'
-
-  if (
-    pkg === 'vue'
-    || pkg.startsWith('@vue/')
-    || pkg === 'vue-router'
-    || pkg === 'pinia'
-    || pkg === 'vue-i18n'
-    || pkg.startsWith('@intlify/')
-    || pkg.startsWith('@vueuse/')
-  )
-    return 'vendor-vue'
-
-  if (pkg.startsWith('@iconify/'))
-    return 'vendor-iconify'
-
-  if (
-    pkg === 'axios'
-    || pkg === 'crypto-js'
-    || pkg === 'vue-draggable-plus'
-    || pkg === 'sortablejs'
-  )
-    return 'vendor-utils'
-
-  return undefined
-}
-
 function setupPlugins(env: ImportMetaEnv): PluginOption[] {
   return [
     vue(),
@@ -115,11 +63,6 @@ export default defineConfig((env) => {
       sourcemap: false,
       commonjsOptions: {
         ignoreTryCatch: false,
-      },
-      rollupOptions: {
-        output: {
-          manualChunks: resolveManualChunk,
-        },
       },
       terserOptions: {
         compress: {

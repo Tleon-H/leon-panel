@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { UploadFileInfo } from 'naive-ui'
 import {
   NAlert,
@@ -21,6 +21,7 @@ import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
 import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
@@ -70,12 +71,25 @@ const studioStore = useStudioStore()
 const ms = useMessage()
 const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwitchStarterApp', undefined)
 
-const OwnGallery = defineAsyncComponent(() => import('@/components/apps/OwnGallery/index.vue'))
-const PublicGallery = defineAsyncComponent(() => import('@/components/apps/PublicGallery/index.vue'))
-
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
+
+const OwnGallery = defineRecoverableAsyncModal({
+  loader: () => import('@/components/apps/OwnGallery/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    showOwnWallpapers.value = false
+  },
+})
+
+const PublicGallery = defineRecoverableAsyncModal({
+  loader: () => import('@/components/apps/PublicGallery/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    showPublicWallpapers.value = false
+  },
+})
 const showColorFineTune = ref(false)
 const previewCollapsed = ref(false)
 const activeSection = ref('presets')

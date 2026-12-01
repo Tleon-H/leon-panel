@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { VueDraggable } from 'vue-draggable-plus'
 import { NBackTop, NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AppIcon } from './components'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
 import { ItemIcon, SvgIcon } from '@/components/common'
@@ -10,6 +10,7 @@ import { getList as getGroupList, saveDesktopLayout } from '@/api/panel/itemIcon
 import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/search/filterIcons'
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
+import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
@@ -48,9 +49,6 @@ import { requestFailureDetails } from '@/utils/request/failure'
 import { buildSafeModeExitUrl } from '@/utils/studio/customCode'
 import { applyCardPointerFx, resetCardPointerFx } from '@/utils/studio/modularStyle'
 import brandLogoSvg from '@/assets/logo.svg'
-
-const AppStarter = defineAsyncComponent(() => import('./components/AppStarter/index.vue'))
-const EditItem = defineAsyncComponent(() => import('./components/EditItem/index.vue'))
 
 interface ItemCard extends Panel.ItemInfo {
   userId?: number
@@ -118,6 +116,24 @@ const appStarterVisible = computed({
     settingModalShow.value = visible
     if (!visible)
       settingInitialApp.value = undefined
+  },
+})
+
+const AppStarter = defineRecoverableAsyncModal({
+  loader: () => import('./components/AppStarter/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    appStarterVisible.value = false
+    appStarterMounted.value = false
+  },
+})
+
+const EditItem = defineRecoverableAsyncModal({
+  loader: () => import('./components/EditItem/index.vue'),
+  onLoadError: () => {
+    ms.error(t('common.networkError'))
+    editItemInfoShow.value = false
+    editItemMounted.value = false
   },
 })
 
