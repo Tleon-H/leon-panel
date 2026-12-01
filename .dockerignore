@@ -5,3 +5,6 @@ Dockerfile
 .*
 */.*
 !.env
+bindata.go
+service/bindata.go
+service/assets/bindata.go

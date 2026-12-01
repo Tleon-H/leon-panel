@@ -3,7 +3,6 @@ package initialize
 import (
 	"flag"
 	"fmt"
-	"os"
 	"leon-panel/global"
 	"leon-panel/initialize/cUserToken"
 	"leon-panel/initialize/config"
@@ -18,6 +17,8 @@ import (
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
 	"leon-panel/structs"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -144,6 +145,16 @@ func DatabaseConnect() {
 	database.NotFoundAndCreateUser(global.Db)
 }
 
+func generateConfigFiles(confDir string) error {
+	if err := cmn.AssetsTakeFileToPath("conf.example.ini", filepath.Join(confDir, "conf.example.ini")); err != nil {
+		return err
+	}
+	if err := cmn.AssetsTakeFileToPath("conf.example.ini", filepath.Join(confDir, "conf.ini")); err != nil {
+		return err
+	}
+	return nil
+}
+
 // 命令行运行
 func CommandRun() {
 	var (
@@ -159,8 +170,10 @@ func CommandRun() {
 	if cfg {
 		// 生成配置文件
 		fmt.Println("Generating configuration file")
-		cmn.AssetsTakeFileToPath("conf.example.ini", "conf/conf.example.ini")
-		cmn.AssetsTakeFileToPath("conf.example.ini", "conf/conf.ini")
+		if err := generateConfigFiles("conf"); err != nil {
+			fmt.Fprintln(os.Stderr, "Failed to generate configuration file:", err)
+			os.Exit(1)
+		}
 		fmt.Println("The configuration file has been created  conf/conf.ini ", "Please modify according to your own needs")
 		os.Exit(0) // 务必退出
 	} else if pwd {

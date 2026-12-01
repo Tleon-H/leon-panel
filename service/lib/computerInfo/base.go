@@ -4,8 +4,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/shirou/gopsutil/mem"
-	"github.com/shirou/gopsutil/v3/cpu"
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/mem"
 	"gitlab.com/tingshuo/go-diskstate/diskstate"
 )
 

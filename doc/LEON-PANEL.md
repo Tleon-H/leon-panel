@@ -18,7 +18,7 @@
 - **搜索栏与自定义引擎**：支持 `/` 快捷键聚焦（编辑文本、中文输入法组合及弹窗期间不抢占按键）；登录后可增删改自定义搜索引擎并排序，仅接受 `http`/`https` 模板。
 - **图库与公共图库**：文件按上传入口自动标记分类（图标 / 壁纸 / 未分类），支持按分类筛选、关键词搜索、分页、批量上传和批量删除（服务端逐项核对归属与路径边界）。管理员可将自己的图片标为公共，供其他已登录用户选用但不可删除。
 - **多账号切换**：浏览器仅保存登录会话令牌，不保存密码；切换后按目标账号重新加载数据与设置，退出时撤销当前会话。
-- **系统状态监控**：支持查看主机 CPU、内存和磁盘占用；离开页面时停止定时轮询，避免迟到响应写回。
+- **系统状态监控**：支持查看主机 CPU、内存和磁盘占用；离开页面时停止定时轮询，避免迟到响应写回。后端已升级至 `gopsutil/v4`，Linux 内存已用空间口径与现代 `free` / `htop` 保持一致（`Used = Total - Available`，取代旧版 `gopsutil/v3` 的 `Total - Free - Buffers - Cached`）。
 
 ## 管理员备份与恢复
 
@@ -51,7 +51,9 @@ BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你�
 BASE_URL=http://127.0.0.1:13002 E2E_USERNAME=admin@leon.local E2E_PASSWORD=你的密码 E2E_MEMBER_PASSWORD=临时普通账号密码 CHROME_PATH=/usr/local/bin/google-chrome node e2e/batch-delete.mjs
 ```
 
-CI（`.github/workflows/ci.yml`）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go test ./...`、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）及 Docker 镜像构建验证。
+CI（`.github/workflows/ci.yml`）基于 Go 1.27 与 Alpine 3.24（容器镜像基线）自动执行前端单元测试、TypeScript 类型检查、生产构建、`go vet ./...`、`go test -race ./...`（内置静态资源通过 Go 标准库 `embed` 直接嵌入）、真实 MySQL 8.0 并发集成测试（`go-mysql`，通过 `LEON_TEST_MYSQL_DSN` 启用）、真实 Redis 7 认证握手与会话守卫集成测试（`go-redis`，通过 `LEON_TEST_REDIS_ADDR` 启用）及 AMD64/ARM64 Docker 镜像构建与容器冒烟验证。
+
+> 从早期使用 `go-bindata` 的本地工作区拉取更新时，可执行 `./build.sh --clean-legacy-bindata` 清理历史生成文件（该命令与 `.dockerignore`、`Dockerfile` 一致，仅在逐文件校验首两行确为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:` 时才删除，不会误删任何手写文件）。
 
 ## 自动发布与镜像构建
 

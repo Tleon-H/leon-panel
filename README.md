@@ -112,7 +112,13 @@ docker compose -f docker-compose.leon-test.yml up --build
 
 ## 本地开发与构建
 
-环境要求：Node.js 22.6+、pnpm 8.15.9、Go 1.21+。
+环境要求：Node.js 22.6+、pnpm 8.15.9、Go 1.27+（内置静态资源通过 Go 标准库 `embed` 自动打包，无需 `go-bindata`）。
+
+> 若从早期包含 `go-bindata` 的本地工作区更新代码，请先执行以下命令安全清理残留生成文件（脚本会逐文件校验首两行确为 `// Code generated for package ... by go-bindata DO NOT EDIT. (@generated)` 与 `// sources:` 后才删除，不会误删任何手写文件）：
+>
+> ```sh
+> ./build.sh --clean-legacy-bindata
+> ```
 
 ```sh
 pnpm install
@@ -122,11 +128,8 @@ pnpm run type-check
 pnpm run build
 
 cd service
-go install github.com/go-bindata/go-bindata/go-bindata@v3.1.2+incompatible
-go install github.com/elazarl/go-bindata-assetfs/go-bindata-assetfs@v1.0.1
-go-bindata-assetfs -o=assets/bindata.go -pkg=assets assets/...
-rm -f bindata.go
-go test ./...
+go vet ./...
+go test -race ./...
 go build -o leon-panel main.go
 ```
 

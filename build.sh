@@ -1,10 +1,10 @@
 #!/bin/bash
 
 REPO=$(
-  cd $(dirname $0)
+  cd "$(dirname "${BASH_SOURCE[0]}")"
   pwd
 )
-COMMIT_SHA=$(git rev-parse --short HEAD)
+COMMIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || true)
 # VERSION=$(git describe --tags)
 VERSION="v$(cut -d '|' -f 2 "$REPO/service/assets/version" | tr '+' '-')"
 LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
@@ -30,12 +30,20 @@ buildFrontend() {
   pnpm run build
 }
 
-buildBackEndAssets() {
-  cd $REPO/service
-#   export PATH=$PATH:/root/go/bin
-  go install -a -v github.com/go-bindata/go-bindata/go-bindata@v3.1.2+incompatible
-  go install -a -v github.com/elazarl/go-bindata-assetfs/go-bindata-assetfs@v1.0.1
-  go-bindata-assetfs -o=assets/bindata.go -pkg=assets assets/...
+cleanupLegacyBindata() {
+  local serviceDir="${1:-$REPO/service}"
+  local f line1 line2
+  for f in "$serviceDir/bindata.go" "$serviceDir/assets/bindata.go"; do
+    if [ -f "$f" ]; then
+      line1="$(sed -n '1p' "$f" | tr -d '\r')"
+      line2="$(sed -n '2p' "$f" | tr -d '\r')"
+      if printf '%s\n' "$line1" | grep -Eq '^// Code generated for package [A-Za-z_][A-Za-z0-9_]* by go-bindata DO NOT EDIT\. \(@generated\)$' \
+        && [ "$line2" = "// sources:" ]; then
+        echo "Removing legacy generated file: $f"
+        rm -f "$f"
+      fi
+    fi
+  done
 }
 
 # buildBinary() {
@@ -163,49 +171,56 @@ release() {
 
 usage() {
   # echo "Usage: $0 [-f] [-c] [-b] [-r]" 1>&2
-  echo "Usage: $0 [-f]  [-b] [-r]" 1>&2
+  echo "Usage: $0 [-f] [-b] [-r] [--clean-legacy-bindata [service_dir]]" 1>&2
   exit 1
 }
 
-while getopts "bfcrd" o; do
-  case "${o}" in
-  b)
-    FRONTEND="true"
-    BINARY="true"
-    ;;
-  f)
-    FRONTEND="true"
-    ;;
-  c)
-    BINARY="true"
-    ;;
-  r)
-    FRONTEND="true"
-    RELEASE="true"
-    ;;
-  d)
-    DEBUG="true"
-    ;;
-  *)
-    usage
-    ;;
-  esac
-done
-shift $((OPTIND - 1))
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  if [ "${1:-}" = "--clean-legacy-bindata" ]; then
+    cleanupLegacyBindata "${2:-$REPO/service}"
+    exit 0
+  fi
 
-if [ "$DEBUG" = "true" ]; then
-  debugInfo
-fi
+  while getopts "bfcrd" o; do
+    case "${o}" in
+    b)
+      FRONTEND="true"
+      BINARY="true"
+      ;;
+    f)
+      FRONTEND="true"
+      ;;
+    c)
+      BINARY="true"
+      ;;
+    r)
+      FRONTEND="true"
+      RELEASE="true"
+      ;;
+    d)
+      DEBUG="true"
+      ;;
+    *)
+      usage
+      ;;
+    esac
+  done
+  shift $((OPTIND - 1))
 
-if [ "$FRONTEND" = "true" ]; then
-  buildFrontend
-fi
+  if [ "$DEBUG" = "true" ]; then
+    debugInfo
+  fi
 
-# if [ "$BINARY" = "true" ]; then
-#   buildBinary
-# fi
+  if [ "$FRONTEND" = "true" ]; then
+    buildFrontend
+  fi
 
-if [ "$RELEASE" = "true" ]; then
-  buildBackEndAssets
-  release
+  # if [ "$BINARY" = "true" ]; then
+  #   buildBinary
+  # fi
+
+  if [ "$RELEASE" = "true" ]; then
+    cleanupLegacyBindata "$REPO/service"
+    release
+  fi
 fi

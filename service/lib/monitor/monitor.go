@@ -3,10 +3,10 @@ package monitor
 import (
 	"time"
 
-	"github.com/shirou/gopsutil/v3/cpu"
-	"github.com/shirou/gopsutil/v3/disk"
-	"github.com/shirou/gopsutil/v3/mem"
-	"github.com/shirou/gopsutil/v3/net"
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/mem"
+	"github.com/shirou/gopsutil/v4/net"
 )
 
 type CPUInfo struct {
@@ -54,19 +54,31 @@ func GetCPUInfo() (CPUInfo, error) {
 	return cpuInfoRes, err
 }
 
-// 获取内存信息 单位：MB
-func GetMemoryInfo() (MemoryInfo, error) {
-	memoryInfo := MemoryInfo{}
-	// 获取内存信息
-	memInfo, err := mem.VirtualMemory()
-	if err == nil {
-		memoryInfo.Free = memInfo.Free
-		memoryInfo.Total = memInfo.Total
-		memoryInfo.Used = memInfo.Used
-		memoryInfo.UsedPercent = memInfo.UsedPercent
-	}
+var virtualMemoryFn = mem.VirtualMemory
 
-	return memoryInfo, err
+// MemoryInfoFromVirtualMemory maps gopsutil/v4 VirtualMemoryStat into MemoryInfo.
+// On Linux, gopsutil/v4 computes Used = Total - Available (matching modern Linux `free` / `htop`),
+// rather than the legacy gopsutil/v3 formula Total - Free - Buffers - Cached.
+func MemoryInfoFromVirtualMemory(memInfo *mem.VirtualMemoryStat) MemoryInfo {
+	if memInfo == nil {
+		return MemoryInfo{}
+	}
+	return MemoryInfo{
+		Free:        memInfo.Free,
+		Total:       memInfo.Total,
+		Used:        memInfo.Used,
+		UsedPercent: memInfo.UsedPercent,
+	}
+}
+
+// 获取内存信息 单位：B
+func GetMemoryInfo() (MemoryInfo, error) {
+	// 获取内存信息
+	memInfo, err := virtualMemoryFn()
+	if err != nil {
+		return MemoryInfo{}, err
+	}
+	return MemoryInfoFromVirtualMemory(memInfo), nil
 }
 
 // 获取每个磁盘分区使用情况
