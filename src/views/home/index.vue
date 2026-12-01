@@ -10,7 +10,7 @@ import { getList as getGroupList, saveDesktopLayout } from '@/api/panel/itemIcon
 import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/search/filterIcons'
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
-import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
+import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
@@ -122,7 +122,7 @@ const appStarterVisible = computed({
 const AppStarter = defineRecoverableAsyncModal({
   loader: () => import('./components/AppStarter/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     appStarterVisible.value = false
     appStarterMounted.value = false
   },
@@ -131,7 +131,7 @@ const AppStarter = defineRecoverableAsyncModal({
 const EditItem = defineRecoverableAsyncModal({
   loader: () => import('./components/EditItem/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     editItemInfoShow.value = false
     editItemMounted.value = false
   },

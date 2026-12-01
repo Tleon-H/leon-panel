@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { t } from '@/locales'
 import { useAuthStore } from '@/store'
-import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
+import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { type HomelabIconPreset, filterHomelabPresets } from '@/utils/icon/localIcons'
 import { apiRespErrMsg } from '@/utils/request/apiMessage'
 
@@ -24,7 +24,7 @@ const presetKeyword = ref('')
 const OwnGallery = defineRecoverableAsyncModal({
   loader: () => import('@/components/apps/OwnGallery/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     showOwnIcons.value = false
   },
 })
@@ -32,7 +32,7 @@ const OwnGallery = defineRecoverableAsyncModal({
 const PublicGallery = defineRecoverableAsyncModal({
   loader: () => import('@/components/apps/PublicGallery/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     showPublicIcons.value = false
   },
 })

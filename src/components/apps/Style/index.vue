@@ -21,7 +21,7 @@ import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
-import { defineRecoverableAsyncModal } from '@/utils/cmn/asyncModal'
+import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
@@ -78,7 +78,7 @@ const showOwnWallpapers = ref(false)
 const OwnGallery = defineRecoverableAsyncModal({
   loader: () => import('@/components/apps/OwnGallery/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     showOwnWallpapers.value = false
   },
 })
@@ -86,7 +86,7 @@ const OwnGallery = defineRecoverableAsyncModal({
 const PublicGallery = defineRecoverableAsyncModal({
   loader: () => import('@/components/apps/PublicGallery/index.vue'),
   onLoadError: () => {
-    ms.error(t('common.networkError'))
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
     showPublicWallpapers.value = false
   },
 })

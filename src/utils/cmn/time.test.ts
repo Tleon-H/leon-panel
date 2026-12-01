@@ -52,6 +52,23 @@ test('timeFormat rejects impossible calendar dates without silent JS Date rollov
   assert.equal(timeFormat('2026-01-01 12:60:00'), '')
 })
 
+test('timeFormat preserves 0000-0099 years without JS Date 1900-1999 mapping', () => {
+  const zeroUtc = '0001-01-01T00:00:00Z'
+  assert.equal(timeFormat(zeroUtc), formatDate(new Date(zeroUtc), 'YYYY-MM-DD HH:mm:ss'))
+  assert.match(timeFormat(zeroUtc), /^000[01]-/)
+
+  const offsetZero = '0001-01-01T09:05:03+08:00'
+  assert.equal(timeFormat(offsetZero), formatDate(new Date(offsetZero), 'YYYY-MM-DD HH:mm:ss'))
+
+  const year99 = '0099-12-31T23:59:59Z'
+  assert.equal(timeFormat(year99), formatDate(new Date(year99), 'YYYY-MM-DD HH:mm:ss'))
+  assert.match(timeFormat(year99), /^0(?:099|100)-/)
+
+  assert.equal(timeFormat('0001-01-01'), '0001-01-01 00:00:00')
+  assert.equal(timeFormat('0042-02-28'), '0042-02-28 00:00:00')
+  assert.equal(timeFormat('0001-02-29'), '')
+})
+
 test('timeFormat returns empty string for nullish, blank, or invalid inputs', () => {
   assert.equal(timeFormat(), '')
   assert.equal(timeFormat(undefined), '')

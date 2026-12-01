@@ -42,7 +42,9 @@ function isValidCalendarDateTime(
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
     return false
 
-  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+  const check = new Date(0)
+  check.setUTCFullYear(year, month - 1, day)
+  check.setUTCHours(hour, minute, second, 0)
   return (
     !Number.isNaN(check.getTime())
     && check.getUTCFullYear() === year
@@ -76,7 +78,9 @@ function parseDateInput(trimmed: string): Date | null {
 
   if (!tz) {
     const ms = frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0
-    const localDate = new Date(year, month - 1, day, hour, minute, second, ms)
+    const localDate = new Date(0)
+    localDate.setFullYear(year, month - 1, day)
+    localDate.setHours(hour, minute, second, ms)
     if (
       Number.isNaN(localDate.getTime())
       || localDate.getFullYear() !== year
