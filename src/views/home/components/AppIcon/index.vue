@@ -8,11 +8,10 @@ import { usePanelState } from '@/store'
 import { resolveIconImageFit } from '@/utils/icon/localIcons'
 import {
   resolveCardAppearance,
+  resolveCardIconInk,
   resolveHomepageThemeVars,
-  resolveIconBadgeBackgroundColor,
-  resolveIconForegroundColor,
-  resolveSmallIconBackgroundColor,
   resolveSmallTitleColor,
+  resolveTextBackground,
 } from '@/utils/panel/appearance'
 
 interface Prop {
@@ -39,10 +38,8 @@ const effectiveConfig = computed(() => ({
 
 const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value, colorMode.value))
 const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
-const infoIconBackground = computed(() => resolveIconBadgeBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
-const iconForegroundColor = computed(() => resolveIconForegroundColor(infoIconBackground.value, homepageTheme.value.canvasFallback))
-const smallIconBackground = computed(() => resolveSmallIconBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, props.forceBackground, colorMode.value))
-const smallIconForegroundColor = computed(() => resolveIconForegroundColor(smallIconBackground.value, homepageTheme.value.canvasFallback))
+const infoIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, false))
+const smallIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, true, props.forceBackground))
 
 const isImageIcon = computed(() => props.itemInfo?.icon?.itemType === 2 && Boolean(props.itemInfo?.icon?.src))
 const isFullBleedImage = computed(() => isImageIcon.value && resolveIconImageFit(props.itemInfo?.icon?.imageFit) === 'cover')
@@ -71,6 +68,7 @@ const smallItemForceBackground = computed(() => {
 })
 
 const smallTitleColor = computed(() => resolveSmallTitleColor(effectiveConfig.value, colorMode.value))
+const smallTitleBackground = computed(() => resolveTextBackground(smallTitleColor.value, homepageTheme.value.wallpaperRange))
 
 const iconBadgeClass = computed(() => {
   if (cardAppearance.value.hasCustomBackground)
@@ -107,7 +105,8 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
               :item-icon="itemInfo?.icon"
               :fallback-text="itemInfo?.title"
               force-background="transparent"
-              :foreground-color="iconForegroundColor"
+              :foreground-color="infoIconInk.color"
+              :foreground-background="infoIconInk.background"
               :size="isFullBleedImage ? 48 : 44"
               :class="isFullBleedImage ? 'w-full h-full overflow-hidden' : (isBauhausBadge ? 'overflow-hidden rounded-none' : 'overflow-hidden rounded-[10px]')"
             />
@@ -120,7 +119,11 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         class="flex items-center min-w-0 flex-1 pr-3"
         :style="{ color: cardAppearance.textColor, maxWidth: 'calc(100% - 72px)' }"
       >
-        <div class="app-icon-info-text-box w-full min-w-0">
+        <div
+          class="app-icon-info-text-box w-full min-w-0"
+          :class="{ 'leon-text-backdrop': cardAppearance.textBackground }"
+          :style="{ '--leon-text-bg': cardAppearance.textBackground }"
+        >
           <div class="app-icon-info-text-box-title text-[14px] leading-snug font-semibold tracking-[-0.01em] w-full">
             <NEllipsis>
               {{ itemInfo?.title }}
@@ -151,7 +154,8 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           :item-icon="itemInfo?.icon"
           :fallback-text="itemInfo?.title"
           :force-background="smallItemForceBackground"
-          :foreground-color="smallIconForegroundColor"
+          :foreground-color="smallIconInk.color"
+          :foreground-background="smallIconInk.background"
           :size="70"
         />
       </div>
@@ -161,7 +165,10 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         :style="{ color: smallTitleColor }"
         :title="itemInfo?.title"
       >
-        <span>{{ itemInfo?.title }}</span>
+        <span
+          :class="{ 'leon-text-backdrop': smallTitleBackground }"
+          :style="{ '--leon-text-bg': smallTitleBackground }"
+        >{{ itemInfo?.title }}</span>
       </div>
     </div>
   </div>

@@ -71,7 +71,7 @@ onBeforeUnmount(() => {
     <span class="clock-time text-2xl sm:text-2xl md:text-3xl font-bold font-mono tabular-nums tracking-tight leading-none">
       {{ currentDate.time }}
     </span>
-    <div class="clock-meta hidden sm:hidden md:flex items-center justify-center gap-1.5 mt-1 text-xs font-mono opacity-80">
+    <div class="clock-meta hidden sm:hidden md:flex items-center justify-center gap-1.5 mt-1 text-xs font-mono">
       <span class="clock-date">
         {{ currentDate.date }}
       </span>

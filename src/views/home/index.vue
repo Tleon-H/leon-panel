@@ -12,6 +12,7 @@ import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/sea
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
 import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
 import { VisitMode } from '@/enums/auth'
 import { router } from '@/router'
@@ -1573,7 +1574,13 @@ function handleDraftItemSave(draft: Panel.Info) {
             </VueDraggable>
           </div>
         </div>
-        <div v-if="safeFooterHtml" class="mt-5 footer" data-testid="home-footer" v-html="safeFooterHtml" />
+        <div
+          v-if="safeFooterHtml"
+          class="mt-5 footer"
+          :class="{ 'leon-default-footer': homepageTheme.wallpaperRange && activePanelConfig.footerHtml === DEFAULT_FOOTER_HTML }"
+          data-testid="home-footer"
+          v-html="safeFooterHtml"
+        />
       </div>
     </div>
 

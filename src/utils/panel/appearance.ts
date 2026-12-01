@@ -115,6 +115,7 @@ export interface HomepageThemeResolution {
   isLightCard: boolean
   canvasFallback: string
   wallpaperBackdrop: string
+  wallpaperRange?: readonly [string, string]
   wallpaperSrc: string
   wallpaperMaskColor: string
   cardSurface: CardSurfacePresetId
@@ -136,6 +137,7 @@ export interface ResolvedCardAppearance {
   backdropFilter: string
   textColor: string
   secondaryTextColor: string
+  textBackground?: string
   isLightSurface: boolean
   useTextShadow: boolean
 }
@@ -823,10 +825,11 @@ export function applyWallpaperSource<T extends AppearancePanelConfig>(
   current: T,
   backgroundImageSrc: string,
 ): T {
+  const presetId = findBuiltinWallpaperPresetId(backgroundImageSrc)
   return normalizePanelAppearance({
     ...current,
     backgroundImageSrc,
-    wallpaperTone: inferWallpaperToneFromSrc(backgroundImageSrc),
+    wallpaperTone: presetId ? APPEARANCE_PRESETS[presetId].wallpaper.wallpaperTone : undefined,
   })
 }
 
@@ -1273,6 +1276,9 @@ export function resolveHomepageThemeVars(
   const isPrecision = isPrecisionSurface(surface)
   const canvasFallback = resolveCanvasFallbackForSurface(effectivePaletteSurface, isLightCanvas, effectiveWallpaperPresetId)
   const wallpaperBackdrop = compositeColorOver(wallpaperMaskColor, isDarkScrimmedCustomWallpaper ? '#ffffff' : canvasFallback)
+  const wallpaperRange = (colorMode && rawBgSrc && !builtinWallpaperId)
+    ? compositeBackgroundRange(wallpaperMaskColor, ['#000000', '#ffffff'])
+    : undefined
 
   const blur = config.cardBlur ?? base.blur
   const borderRadius = config.cardBorderRadius ?? base.borderRadius
@@ -1332,6 +1338,10 @@ export function resolveHomepageThemeVars(
     wallpaperBackdrop, wallpaperBackdrop, chromeTextColor,
     isDarkScrimmedCustomWallpaper ? '#f1f5f9' : '#94a3b8',
   )
+  const groupCountRange = compositeBackgroundRange('rgba(148, 163, 184, 0.14)', wallpaperRange)
+  const chromeBackground = resolveTextBackground(chromeTextColor, wallpaperRange)
+    ?? resolveTextBackground(chromeMutedColor, wallpaperRange)
+    ?? resolveTextBackground(chromeMutedColor, groupCountRange)
   const useChromeShadow = !isLightCanvas && (isDarkScrimmedCustomWallpaper || (!isFlat && !isPrecision))
   const chromeTextShadow = useChromeShadow ? '0 2px 16px rgba(0, 0, 0, 0.55)' : 'none'
   const smallTitleShadow = useChromeShadow ? '0 1px 3px rgba(0, 0, 0, 0.88)' : 'none'
@@ -1442,6 +1452,7 @@ export function resolveHomepageThemeVars(
     '--leon-canvas-fallback': canvasFallback,
     '--leon-chrome-text': chromeTextColor,
     '--leon-chrome-muted': chromeMutedColor,
+    ...(chromeBackground && { '--leon-chrome-bg': chromeBackground }),
     '--leon-chrome-shadow': chromeTextShadow,
     '--leon-small-title-shadow': smallTitleShadow,
     '--leon-card-bg': card.backgroundColor,
@@ -1472,6 +1483,7 @@ export function resolveHomepageThemeVars(
     isLightCard,
     canvasFallback,
     wallpaperBackdrop,
+    wallpaperRange,
     wallpaperSrc,
     wallpaperMaskColor,
     cardSurface: surface,
@@ -1500,6 +1512,40 @@ function compositeColorOver(topColor: string, bottomColor: string): string {
   if (top.a >= 1)
     return topColor
   return formatRgb(compositeOver(top, bottom))
+}
+
+function compositeBackgroundRange(
+  layer: string,
+  range?: readonly [string, string],
+): readonly [string, string] | undefined {
+  return range && [compositeColorOver(layer, range[0]), compositeColorOver(layer, range[1])]
+}
+
+export function resolveTextBackground(
+  textColor: string,
+  range?: readonly [string, string],
+): string | undefined {
+  const ink = parseCssColor(textColor)
+  if (!range || !ink)
+    return
+
+  // The wallpaper pixels are bounded by black and white through each composited layer.
+  // Keep the foreground on the same side of the entire luminance range.
+  const darkest = parseCssColor(range[0])
+  const lightest = parseCssColor(range[1])
+  if (!darkest || !lightest)
+    return
+  const darkestInk = relativeLuminance(compositeOver(ink, darkest))
+  const lightestInk = relativeLuminance(compositeOver(ink, lightest))
+  if ((darkestInk + 0.05) / (relativeLuminance(lightest) + 0.05) >= 4.5
+    || (relativeLuminance(darkest) + 0.05) / (lightestInk + 0.05) >= 4.5)
+    return
+
+  const prefersLight = contrastRatio(textColor, '#ffffff') > contrastRatio(textColor, '#000000')
+  const background = prefersLight ? '#f8fafc' : '#0f172a'
+  if (contrastRatio(textColor, background) >= 4.5)
+    return background
+  return prefersLight ? '#ffffff' : '#000000'
 }
 
 function resolveSecondaryTextColor(
@@ -1555,6 +1601,7 @@ export interface ResolvedMonitorCardAppearance {
   usesThemeSurface: boolean
   effectiveBackgroundColor: string
   textColor: string
+  textBackground?: string
   progressColor: string
   railColor: string
 }
@@ -1598,6 +1645,7 @@ export function resolveMonitorCardAppearance(
     usesThemeSurface,
     effectiveBackgroundColor,
     textColor,
+    textBackground: resolveTextBackground(textColor, compositeBackgroundRange(effectiveBackgroundColor, theme.wallpaperRange)),
     progressColor,
     railColor,
   }
@@ -1643,8 +1691,13 @@ export function resolveCardAppearance(
   }
 
   const textIsDark = !isLightColor(textColor, backgroundColor)
-  const readablePrimary = contrastRatio(textColor, backgroundColor, backdrop) >= 4.5 ? textColor : safePrimary
-  const secondaryTextColor = resolveSecondaryTextColor(backgroundColor, backdrop, readablePrimary, '#e2e8f0')
+  const cardRange = compositeBackgroundRange(backgroundColor, theme.wallpaperRange)
+  const textBackground = resolveTextBackground(textColor, cardRange)
+  const textSurface = textBackground ?? backgroundColor
+  const readablePrimary = contrastRatio(textColor, textSurface, backdrop) >= 4.5 ? textColor : safePrimary
+  let secondaryTextColor = resolveSecondaryTextColor(textSurface, backdrop, readablePrimary, '#e2e8f0')
+  if (!textBackground && resolveTextBackground(secondaryTextColor, cardRange))
+    secondaryTextColor = textColor
 
   return {
     hasCustomBackground,
@@ -1654,6 +1707,7 @@ export function resolveCardAppearance(
     backdropFilter: (!hasCustomBackground && theme.card.blur > 0) ? `blur(${theme.card.blur}px)` : 'none',
     textColor,
     secondaryTextColor,
+    textBackground,
     isLightSurface,
     useTextShadow: !textIsDark && !isLightSurface,
   }
@@ -1666,10 +1720,7 @@ export function resolveIconBadgeBackgroundColor(
 ): string {
   const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
-  const effectiveCardBg = compositeColorOver(card.backgroundColor, theme.wallpaperBackdrop)
-  if (card.hasCustomBackground)
-    return effectiveCardBg
-  return resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, effectiveCardBg, card.isLightSurface)
+  return resolveCardIconBackground(theme, card, theme.wallpaperBackdrop, false)
 }
 
 export function resolveSmallIconBackgroundColor(
@@ -1680,13 +1731,34 @@ export function resolveSmallIconBackgroundColor(
 ): string {
   const theme = resolveHomepageThemeVars(rawConfig, colorMode)
   const card = resolveCardAppearance(rawConfig, itemIcon, colorMode)
-  const tileBase = card.hasCustomBackground
-    ? theme.wallpaperBackdrop
-    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, theme.wallpaperBackdrop, card.isLightSurface)
-  const itemLayer = (forceBackground && forceBackground.trim() !== '')
-    ? forceBackground
-    : (card.hasCustomBackground ? (itemIcon?.backgroundColor || LEGACY_DEFAULT_CARD_BG) : card.backgroundColor)
-  return compositeColorOver(itemLayer, tileBase)
+  return resolveCardIconBackground(theme, card, theme.wallpaperBackdrop, true, forceBackground)
+}
+
+function resolveCardIconBackground(
+  theme: HomepageThemeResolution,
+  card: ResolvedCardAppearance,
+  backdrop: string,
+  small: boolean,
+  forceBackground?: string | null,
+): string {
+  const base = small ? backdrop : compositeColorOver(card.backgroundColor, backdrop)
+  const badge = card.hasCustomBackground
+    ? base
+    : resolveBadgeOverlayBackground(theme.iconBadgeStyle, theme.iconBadgeBackground, base, card.isLightSurface)
+  return small ? compositeColorOver(forceBackground?.trim() || card.backgroundColor, badge) : badge
+}
+
+export function resolveCardIconInk(
+  theme: HomepageThemeResolution,
+  card: ResolvedCardAppearance,
+  small: boolean,
+  forceBackground?: string | null,
+): { color: string; background?: string } {
+  const backgroundOver = (backdrop: string) => resolveCardIconBackground(theme, card, backdrop, small, forceBackground)
+  const color = resolveIconForegroundColor(backgroundOver(theme.wallpaperBackdrop), theme.canvasFallback)
+  const range = theme.wallpaperRange
+  const background = range && resolveTextBackground(color, [backgroundOver(range[0]), backgroundOver(range[1])])
+  return { color, background }
 }
 
 export function resolveSmallTitleColor(
@@ -1706,8 +1778,10 @@ export function resolveSmallTitleColor(
 
   const protectsText = isPresetTextProtectionActive(rawConfig)
   const hasCustomWallpaper = Boolean(rawConfig.backgroundImageSrc?.trim())
+  const hasUnknownWallpaperTone = hasCustomWallpaper && !rawConfig.wallpaperTone
+    && !findBuiltinWallpaperPresetId(rawConfig.backgroundImageSrc)
 
-  if (!protectsText && (!colorMode || hasCustomWallpaper))
+  if ((colorMode && hasUnknownWallpaperTone) || (!protectsText && (!colorMode || hasCustomWallpaper)))
     return configured
 
   if (contrastRatio(configured, theme.wallpaperBackdrop) < 4.5 || contrastRatio(configured, theme.canvasFallback) < 4.5)

@@ -29,14 +29,14 @@ const resolvedProgressColor = computed(() => {
   <template v-if="cardTypeStyle === PanelPanelConfigStyleEnum.info">
     <div class="leon-monitor-progress w-full min-w-0 flex flex-col gap-1.5">
       <div
-        class="leon-monitor-progress-header flex items-baseline justify-between gap-1 min-w-0 text-xs leading-tight"
+        class="leon-monitor-progress-header leon-monitor-ink flex items-baseline justify-between gap-1 min-w-0 text-xs leading-tight"
         :style="{ color: textColor }"
       >
         <span class="leon-monitor-progress-label font-semibold truncate min-w-0" :title="infoCardLeftText">
           {{ infoCardLeftText }}
         </span>
         <span
-          class="leon-monitor-progress-value shrink-0 whitespace-nowrap font-mono tabular-nums text-[10px] sm:text-[11px] opacity-85"
+          class="leon-monitor-progress-value shrink-0 whitespace-nowrap font-mono tabular-nums text-[10px] sm:text-[11px]"
           :title="infoCardRightText"
         >
           {{ infoCardRightText }}
@@ -66,7 +66,7 @@ const resolvedProgressColor = computed(() => {
         :stroke-width="14"
         style="width: 50px;"
       >
-        <div class="font-mono tabular-nums font-semibold" style="font-size: 9px;" :style="{ color: textColor }">
+        <div class="leon-monitor-ink font-mono tabular-nums font-semibold" style="font-size: 9px;" :style="{ color: textColor }">
           {{ percentage }}%
         </div>
       </NProgress>

@@ -47,7 +47,7 @@ const refreshInterval = 5000
 </script>
 
 <template>
-  <div class="w-full">
+  <div class="w-full" :style="{ '--leon-monitor-text-bg': monitorAppearance.textBackground }">
     <GenericMonitorCard
       :icon-text-icon-hide-title="false"
       :card-type-style="cardTypeStyle"
@@ -59,9 +59,9 @@ const refreshInterval = 5000
       <template #icon>
         <!-- 图标 -->
         <div class="app-icon w-full h-full flex items-center justify-center">
-          <SvgIcon v-if="monitorType === MonitorType.cpu" icon="lucide:cpu" class="text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
-          <SvgIcon v-if="monitorType === MonitorType.memory" icon="lucide:memory-stick" class="text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
-          <SvgIcon v-if="monitorType === MonitorType.disk" icon="lucide:hard-drive" class="text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
+          <SvgIcon v-if="monitorType === MonitorType.cpu" icon="lucide:cpu" class="leon-monitor-ink text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
+          <SvgIcon v-if="monitorType === MonitorType.memory" icon="lucide:memory-stick" class="leon-monitor-ink text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
+          <SvgIcon v-if="monitorType === MonitorType.disk" icon="lucide:hard-drive" class="leon-monitor-ink text-[22px] sm:text-[26px]" :style="{ color: effectiveTextColor }" />
         </div>
       </template>
       <template #info>

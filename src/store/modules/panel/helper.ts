@@ -5,7 +5,7 @@ import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE_SCOPES, isPanelStateOwnedByAccou
 import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
 const LOCAL_NAME = 'panelStorage'
 
-const defaultFooterHtml = '<div class="flex justify-center text-slate-400 text-xs" style="margin-top:80px">Powered by <a href="https://github.com/Tleon-H/leon-panel" target="_blank" class="ml-[5px]">Leon Panel</a></div>'
+export const DEFAULT_FOOTER_HTML = '<div class="flex justify-center text-slate-400 text-xs" style="margin-top:80px">Powered by <a href="https://github.com/Tleon-H/leon-panel" target="_blank" class="ml-[5px]">Leon Panel</a></div>'
 
 export function defaultStatePanelConfig(): Panel.panelConfig {
   const preset = APPEARANCE_PRESETS['obsidian-slate']
@@ -35,7 +35,7 @@ export function defaultStatePanelConfig(): Panel.panelConfig {
     maxWidth: 1200,
     maxWidthUnit: 'px',
     marginX: 5,
-    footerHtml: defaultFooterHtml,
+    footerHtml: DEFAULT_FOOTER_HTML,
     systemMonitorShow: false,
     systemMonitorShowTitle: true,
     systemMonitorPublicVisitModeShow: false,

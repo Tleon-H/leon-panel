@@ -27,12 +27,14 @@ import {
   parseThemePackJson,
   resolveAccessibleTextColor,
   resolveCardAppearance,
+  resolveCardIconInk,
   resolveHomepageThemeVars,
   resolveIconBadgeBackgroundColor,
   resolveIconForegroundColor,
   resolveMonitorCardAppearance,
   resolveSmallIconBackgroundColor,
   resolveSmallTitleColor,
+  resolveTextBackground,
   serializePanelConfig,
   shouldAutoSavePanelConfig,
 } from './appearance.ts'
@@ -345,8 +347,9 @@ test('text, Iconify, and fallback avatar icons pick high-contrast foreground for
   assert.match(itemIcon, /resolveIconForegroundColor\(/)
   assert.match(itemIcon, /foregroundColor\?: string/)
   assert.match(itemIcon, /:style="avatarStyle"/)
-  assert.match(appIcon, /resolveIconForegroundColor\(/)
-  assert.match(appIcon, /:foreground-color="iconForegroundColor"/)
+  assert.match(appIcon, /resolveCardIconInk\(/)
+  assert.match(appIcon, /:foreground-color="infoIconInk\.color"/)
+  assert.match(appIcon, /:foreground-background="infoIconInk\.background"/)
 })
 
 test('panel storage ownership check isolates styles across accounts and guest mode', () => {
@@ -454,10 +457,10 @@ test('changing wallpaper source centralized helper updates wallpaperTone appropr
   })
   assert.equal(mistApplied.wallpaperTone, 'light')
 
-  // Switching to a custom uploaded/gallery/URL image resets tone to 'dark' instead of inheriting 'light'
+  // Uploaded, gallery and URL images have no tone until the user explicitly sets one.
   const afterCustomWallpaper = applyWallpaperSource(mistApplied, '/uploads/my-dark-wallpaper.webp')
   assert.equal(afterCustomWallpaper.backgroundImageSrc, '/uploads/my-dark-wallpaper.webp')
-  assert.equal(afterCustomWallpaper.wallpaperTone, 'dark')
+  assert.equal(afterCustomWallpaper.wallpaperTone, undefined)
   const darkTheme = resolveHomepageThemeVars(afterCustomWallpaper)
   assert.equal(darkTheme.isLightCanvas, false)
   assert.equal(darkTheme.cssVars['--leon-chrome-text'], '#ffffff')
@@ -947,8 +950,8 @@ test('bauhaus badge sizing, small icon title ellipsis, mobile dock padding, and 
   assert.match(less, /\.leon-home-content\s*\{[^}]*padding-bottom:\s*calc\(96px/)
 
   const appIcon = source('src/views/home/components/AppIcon/index.vue')
-  assert.match(appIcon, /resolveIconBadgeBackgroundColor\(/)
-  assert.match(appIcon, /resolveSmallIconBackgroundColor\(/)
+  assert.match(appIcon, /resolveCardIconInk\(/)
+  assert.match(appIcon, /:foreground-background="smallIconInk\.background"/)
   assert.match(appIcon, /:title="itemInfo\?\.title"/)
 
   const appStarter = source('src/views/home/components/AppStarter/index.vue')
@@ -1223,6 +1226,83 @@ test('stored legacy appearance keeps its original card and labels when no preset
   assert.equal(loaded.iconBadgeStyle, 'default')
   assert.equal(resolveSmallTitleColor(loaded, 'dark'), '#000000')
   assert.equal(mergePanelAppearanceWithDefaults(defaults, { iconTextColor: '#000000' }).cardSurface, 'obsidian-slate')
+})
+
+test('unmarked uploaded, URL, and imported wallpapers protect default text at either luminance extreme', () => {
+  const defaults = { ...applyAppearancePreset(legacyConfig(), 'alabaster-paper'), iconTextColor: '#fff', backgroundMaskNumber: 0 }
+  const whiteUrl = 'https://example.com/assets/wallpapers/alabaster-paper.svg'
+  const imported = applyThemePackJson(defaults, JSON.stringify({
+    schema: 'leon-panel-theme',
+    version: 1,
+    name: 'Unmarked wallpaper',
+    appearance: { backgroundImageSrc: whiteUrl },
+  }))
+  assert.ok(imported.ok)
+  const configs = [
+    applyWallpaperSource(defaults, '/uploads/white.png'),
+    applyWallpaperSource(defaults, whiteUrl),
+    imported.config,
+  ]
+  for (const config of configs) {
+    assert.equal(config.wallpaperTone, undefined)
+    for (const mode of ['light', 'dark'] as const) {
+      const theme = resolveHomepageThemeVars(config, mode)
+      assert.equal(theme.wallpaperSrc, config.backgroundImageSrc)
+      assert.ok(theme.wallpaperRange)
+      const title = resolveSmallTitleColor(config, mode)
+      for (const wallpaper of theme.wallpaperRange) {
+        assert.ok(contrastRatio(theme.cssVars['--leon-chrome-text'], theme.cssVars['--leon-chrome-bg'] ?? wallpaper) >= 4.5)
+        assert.ok(contrastRatio(theme.cssVars['--leon-chrome-muted'], theme.cssVars['--leon-chrome-bg'] ?? wallpaper) >= 4.5)
+        assert.ok(contrastRatio(theme.cssVars['--leon-chrome-muted'], theme.cssVars['--leon-chrome-bg'] ?? 'rgba(148, 163, 184, 0.14)', wallpaper) >= 4.5)
+        assert.ok(contrastRatio(title, resolveTextBackground(title, theme.wallpaperRange) ?? wallpaper) >= 4.5)
+      }
+      const legacy = mergeStoredPanelAppearance(defaults, { ...legacyConfig(), backgroundImageSrc: whiteUrl, iconTextColor: '#334155' })
+      const customTitle = resolveSmallTitleColor(legacy, mode)
+      assert.equal(customTitle, '#334155')
+      assert.ok(contrastRatio(customTitle, resolveTextBackground(customTitle, theme.wallpaperRange) ?? '#000000') >= 4.5)
+    }
+  }
+})
+
+test('translucent ordinary and legacy monitor cards protect text over both sides of mixed wallpaper', () => {
+  const translucent = 'rgba(255, 255, 255, 0.3)'
+  const config = {
+    ...applyAppearancePreset(legacyConfig(), 'alabaster-paper'),
+    backgroundImageSrc: 'https://example.com/mixed.png',
+    iconTextColor: '#0f172a',
+    cardBackgroundColor: translucent,
+    iconBadgeStyle: 'default' as const,
+  }
+  const theme = resolveHomepageThemeVars(config, 'light')
+  const darkWallpaper = '#000000'
+  assert.ok(contrastRatio(config.iconTextColor, translucent, darkWallpaper) < 4.5)
+  assert.ok(theme.wallpaperRange)
+
+  for (const backgroundColor of [LEGACY_DEFAULT_CARD_BG, translucent]) {
+    const card = resolveCardAppearance(config, { backgroundColor }, 'light')
+    const monitor = resolveMonitorCardAppearance(config, { backgroundColor, color: config.iconTextColor }, 'light')
+    assert.equal(card.backgroundColor, translucent)
+    assert.equal(monitor.effectiveBackgroundColor, translucent)
+    assert.equal(card.textColor, config.iconTextColor)
+    assert.equal(monitor.textColor, config.iconTextColor)
+    assert.ok(card.textBackground)
+    assert.ok(monitor.textBackground)
+    for (const wallpaper of theme.wallpaperRange) {
+      assert.ok(contrastRatio(card.textColor, card.textBackground, wallpaper) >= 4.5)
+      assert.ok(contrastRatio(card.secondaryTextColor, card.textBackground, wallpaper) >= 4.5)
+      assert.ok(contrastRatio(monitor.textColor, monitor.textBackground, wallpaper) >= 4.5)
+      for (const small of [false, true]) {
+        const icon = resolveCardIconInk(theme, card, small)
+        assert.ok(contrastRatio(icon.color, icon.background ?? translucent, wallpaper) >= 4.5)
+      }
+    }
+  }
+
+  const gray = resolveCardAppearance(config, { backgroundColor: '#777777' }, 'light')
+  assert.equal(gray.backgroundColor, '#777777')
+  assert.equal(gray.textColor, '#000000')
+  assert.equal(gray.textBackground, undefined)
+  assert.equal(resolveMonitorCardAppearance(config, { backgroundColor: '#777777', color: '#000000' }, 'light').textBackground, undefined)
 })
 
 test('mid-gray #777777 and every solid card color guarantee true WCAG AA (>= 4.5:1) contrast', () => {

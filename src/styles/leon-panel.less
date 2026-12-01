@@ -6,6 +6,44 @@
   color: var(--leon-chrome-text, #ffffff);
 }
 
+.leon-chrome-text .clock-meta {
+  color: var(--leon-chrome-muted, currentColor);
+}
+
+.leon-chrome-text .logo > span,
+.leon-chrome-text .clock-time,
+.leon-chrome-text .clock-meta,
+.leon-group-header .group-title,
+.leon-header-greeting,
+.leon-search-empty,
+.leon-search-hint,
+.leon-home-empty {
+  background-color: var(--leon-chrome-bg, transparent);
+  box-shadow: 0 0 0 2px var(--leon-chrome-bg, transparent);
+  border-radius: 4px;
+}
+
+.leon-text-backdrop,
+.leon-monitor-ink,
+.system-monitor .item-card-small-title > span {
+  background-color: var(--leon-text-bg, transparent);
+  box-shadow: 0 0 0 2px var(--leon-text-bg, transparent);
+  border-radius: 4px;
+  box-decoration-break: clone;
+}
+
+.leon-text-backdrop {
+  text-shadow: none;
+}
+
+.leon-monitor-ink {
+  --leon-text-bg: var(--leon-monitor-text-bg, transparent);
+}
+
+.system-monitor .item-card-small-title > span {
+  --leon-text-bg: var(--leon-monitor-title-bg, transparent);
+}
+
 .leon-card-surface-midnight-graphite .leon-header-divider {
   color: var(--leon-accent-color, #22d3ee);
   opacity: 0.9;
@@ -257,7 +295,7 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--leon-chrome-muted, rgba(241, 245, 249, 0.72));
-  background: rgba(148, 163, 184, 0.14);
+  background: var(--leon-chrome-bg, rgba(148, 163, 184, 0.14));
   border: 1px solid rgba(148, 163, 184, 0.18);
 }
 
@@ -277,7 +315,7 @@
   padding: 0;
   border: 1px solid transparent;
   border-radius: 8px;
-  background: transparent;
+  background: var(--leon-chrome-bg, transparent);
   color: var(--leon-chrome-muted, #cbd5e1);
   font-size: 15px;
   cursor: pointer;
@@ -288,7 +326,7 @@
 .leon-group-action-btn.is-active {
   background: var(--leon-control-bg, rgba(255, 255, 255, 0.08));
   border-color: var(--leon-control-border, rgba(255, 255, 255, 0.14));
-  color: var(--leon-chrome-text, #ffffff);
+  color: var(--leon-control-text, #ffffff);
 }
 
 .leon-group-action-btn:focus-visible {
@@ -532,6 +570,20 @@
 
 .leon-tone-light .footer a {
   color: #0369a1 !important;
+}
+
+.sun-main .footer.leon-default-footer > div {
+  width: fit-content;
+  margin-inline: auto;
+  color: var(--leon-chrome-muted, currentColor) !important;
+  background-color: var(--leon-chrome-bg, transparent);
+  box-shadow: 0 0 0 2px var(--leon-chrome-bg, transparent);
+  border-radius: 4px;
+}
+
+.sun-main .footer.leon-default-footer a {
+  color: inherit !important;
+  text-decoration: underline;
 }
 
 .leon-preview-bar {

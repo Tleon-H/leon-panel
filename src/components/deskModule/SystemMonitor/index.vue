@@ -11,7 +11,7 @@ import { usePanelState } from '@/store'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { SvgIcon } from '@/components/common'
 import { t } from '@/locales'
-import { resolveHomepageThemeVars, resolveSmallTitleColor } from '@/utils/panel/appearance'
+import { resolveHomepageThemeVars, resolveSmallTitleColor, resolveTextBackground } from '@/utils/panel/appearance'
 
 interface MonitorGroup extends Panel.ItemIconGroup {
   sortStatus?: boolean
@@ -27,6 +27,7 @@ const panelState = usePanelState()
 const { colorMode } = useThemeMode()
 const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 const monitorSmallTitleColor = computed(() => resolveSmallTitleColor(panelState.activePanelConfig, colorMode.value))
+const monitorSmallTitleBackground = computed(() => resolveTextBackground(monitorSmallTitleColor.value, homepageTheme.value.wallpaperRange))
 
 const dialog = useDialog()
 const ms = useMessage()
@@ -176,7 +177,7 @@ function handleRightMenuSelect(key: string | number) {
 </script>
 
 <template>
-  <div class="system-monitor w-full">
+  <div class="system-monitor w-full" :style="{ '--leon-monitor-title-bg': monitorSmallTitleBackground }">
     <div
       class="leon-section"
       :class="monitorGroup.sortStatus ? 'shadow-2xl border shadow-[0_0_30px_10px_rgba(0,0,0,0.3)]  p-[10px] rounded-2xl' : ''"

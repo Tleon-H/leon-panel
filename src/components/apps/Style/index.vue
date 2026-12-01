@@ -33,8 +33,8 @@ import {
   type IconBadgeStyleId,
   applyThemePackJson,
   exportThemePackJson,
+  findBuiltinWallpaperPresetId,
   hasSelectedScope,
-  inferWallpaperToneFromSrc,
   resolveHomepageThemeVars,
   shouldAutoSavePanelConfig,
 } from '@/utils/panel/appearance'
@@ -98,7 +98,11 @@ const savingStudio = ref(false)
 const mountedToken = authStore.token || ''
 const isEditable = computed(() => panelState.isCloudConfigReady)
 const canUndo = computed(() => undoStack.value.length > 0)
-const displayedWallpaperTone = computed(() => panelState.panelConfig.wallpaperTone ?? inferWallpaperToneFromSrc(panelState.panelConfig.backgroundImageSrc))
+const displayedWallpaperTone = computed(() => {
+  const config = panelState.panelConfig
+  const presetId = findBuiltinWallpaperPresetId(config.backgroundImageSrc)
+  return config.wallpaperTone ?? (presetId ? APPEARANCE_PRESETS[presetId].wallpaper.wallpaperTone : undefined)
+})
 
 const { colorMode } = useThemeMode()
 const presetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
