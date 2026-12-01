@@ -40,6 +40,7 @@ func resetMySQLAdminTables(t *testing.T, db *gorm.DB) {
 		&models.ItemIconGroup{},
 		&models.ModuleConfig{},
 		&models.UserConfig{},
+		&models.UserSession{},
 		&models.User{},
 	} {
 		if err := db.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(model).Error; err != nil {
@@ -57,6 +58,7 @@ func TestLastActiveAdminProtectionUnderMySQLConcurrency(t *testing.T) {
 	setupDB := openConcurrentAdminMySQL(t, dsn)
 	if err := setupDB.AutoMigrate(
 		&models.User{},
+		&models.UserSession{},
 		&models.ItemIcon{},
 		&models.ItemIconGroup{},
 		&models.ModuleConfig{},

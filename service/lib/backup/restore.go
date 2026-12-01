@@ -219,17 +219,126 @@ func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
 	return nil
 }
 
-// migrateExtractedSQLite 给已核对的临时 SQLite 补上可空的 icon_style。
+// migrateExtractedSQLite 给已核对的临时 SQLite 补上可空的 icon_style，并在存在 user 表时确保 user_session 表存在，
+// 同时清空快照中的 user_session 和 user.token，防止恢复旧备份复活已退出、已改密或已降权的会话。
 // 旧行保持 NULL。已经是 0、1 或 NULL 的值保持不变。失败时调用方不得覆盖线上数据。
 func migrateExtractedSQLite(ctx context.Context, path string) error {
 	changed, err := migrateGroupIconStyle(ctx, path)
 	if err != nil {
 		return err
 	}
-	if !changed {
+	sessionChanged, err := sanitizeRestoredSessions(ctx, path)
+	if err != nil {
+		return err
+	}
+	if !changed && !sessionChanged {
 		return nil
 	}
 	return integrityCheckFile(path)
+}
+
+func sanitizeRestoredSessions(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
+		return false, err
+	}
+	var userTable string
+	err = conn.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user'`).Scan(&userTable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	changed := false
+	var sessionTable string
+	err = conn.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user_session'`).Scan(&sessionTable)
+	if errors.Is(err, sql.ErrNoRows) {
+		ddl := []string{
+			`CREATE TABLE IF NOT EXISTS user_session (
+				id integer PRIMARY KEY AUTOINCREMENT,
+				created_at datetime,
+				updated_at datetime,
+				deleted_at datetime,
+				token_hash varchar(64) NOT NULL,
+				user_id integer NOT NULL,
+				b_token varchar(32) NOT NULL,
+				remember_me numeric NOT NULL DEFAULT false,
+				expires_at datetime NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_user_session_token_hash ON user_session(token_hash)`,
+			`CREATE INDEX IF NOT EXISTS idx_user_session_user_id ON user_session(user_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_user_session_b_token ON user_session(b_token)`,
+			`CREATE INDEX IF NOT EXISTS idx_user_session_expires_at ON user_session(expires_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_user_session_deleted_at ON user_session(deleted_at)`,
+		}
+		for _, stmt := range ddl {
+			if _, execErr := conn.ExecContext(ctx, stmt); execErr != nil {
+				return false, execErr
+			}
+		}
+		changed = true
+	} else if err != nil {
+		return false, err
+	} else {
+		res, delErr := conn.ExecContext(ctx, `DELETE FROM user_session`)
+		if delErr != nil {
+			return false, delErr
+		}
+		if rows, _ := res.RowsAffected(); rows > 0 {
+			changed = true
+		}
+	}
+
+	hasTokenCol, err := tableHasColumn(ctx, conn, "user", "token")
+	if err != nil {
+		return false, err
+	}
+	if hasTokenCol {
+		res, updErr := conn.ExecContext(ctx, `UPDATE user SET token = '' WHERE token IS NOT NULL AND token <> ''`)
+		if updErr != nil {
+			return false, updErr
+		}
+		if rows, _ := res.RowsAffected(); rows > 0 {
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+func tableHasColumn(ctx context.Context, conn *sql.Conn, table, columnName string) (bool, error) {
+	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == columnName {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func migrateGroupIconStyle(ctx context.Context, path string) (bool, error) {

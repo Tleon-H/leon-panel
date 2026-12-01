@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"sync"
 	"time"
 
 	"github.com/patrickmn/go-cache"
@@ -8,6 +9,7 @@ import (
 
 // 参考：https://blog.csdn.net/u014459543/article/details/108429469
 type GoCacheStruct[T any] struct {
+	mu      sync.Mutex
 	gocahce *cache.Cache
 	Result  T
 }
@@ -26,45 +28,71 @@ func NewGoCache[T any](defaultExpiration time.Duration, cleanupInterval time.Dur
 }
 
 func (c *GoCacheStruct[T]) Set(k string, x T, d time.Duration) {
+	c.mu.Lock()
 	c.gocahce.Set(k, GoCacheValue[T]{Value: x}, d)
+	c.mu.Unlock()
 }
 
 func (c *GoCacheStruct[T]) Get(k string) (T, bool) {
+	val, ok, _ := c.GetErr(k)
+	return val, ok
+}
+
+func (c *GoCacheStruct[T]) GetErr(k string) (T, bool, error) {
 	if v, ok := c.gocahce.Get(k); ok {
 		if value, okv := v.(GoCacheValue[T]); okv {
-			return value.Value, true
+			return value.Value, true, nil
 		}
 	}
-	return c.Result, false
+	var zero T
+	return zero, false, nil
 }
 
 // 设置cache 无时间参数
 func (c *GoCacheStruct[T]) SetDefault(k string, v T) {
+	c.mu.Lock()
 	c.gocahce.SetDefault(k, GoCacheValue[T]{Value: v})
+	c.mu.Unlock()
 }
 
-// 设置并保持原始的过期时间
-func (c *GoCacheStruct[T]) SetKeepExpiration(k string, v T) {
-	_, expirationTime, ok := c.gocahce.GetWithExpiration(k)
+// 仅在键存在且未过期时更新值并保持原过期时间，绝不重建已删除或已过期的键
+func (c *GoCacheStruct[T]) ReplaceKeepExpiration(k string, v T) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	now := time.Now()
-	differ := expirationTime.Sub(now)
-	// 如果 过期值不为零值 && 未过期 && 过期时间大于现在的时间
-	// 将保持不变原始的过期时间来计算时间
-	if !expirationTime.IsZero() && ok && differ > 0 {
-		// newExpiration := now.Unix() + int64(math.Round(differ.Seconds()))
-		// fmt.Println("旧的过期时间", expirationTime.Unix())
-		// fmt.Println("时间限制差", math.Round(differ.Seconds()))
-		// fmt.Println("新的过期时间", newExpiration)
-		c.gocahce.Set(k, GoCacheValue[T]{Value: v}, differ)
-	} else {
-		c.gocahce.SetDefault(k, GoCacheValue[T]{Value: v})
+	_, expirationTime, ok := c.gocahce.GetWithExpiration(k)
+	if !ok {
+		return false
 	}
+	if expirationTime.IsZero() {
+		c.gocahce.Set(k, GoCacheValue[T]{Value: v}, cache.NoExpiration)
+		return true
+	}
+	differ := time.Until(expirationTime)
+	if differ <= 0 {
+		c.gocahce.Delete(k)
+		return false
+	}
+	c.gocahce.Set(k, GoCacheValue[T]{Value: v}, differ)
+	return true
+}
+
+// 仅在键存在且未过期时更新值并保持原始过期时间（不会重建已删除键）
+func (c *GoCacheStruct[T]) SetKeepExpiration(k string, v T) {
+	_ = c.ReplaceKeepExpiration(k, v)
 }
 
 // 删除 cache
 func (c *GoCacheStruct[T]) Delete(k string) {
+	c.mu.Lock()
 	c.gocahce.Delete(k)
+	c.mu.Unlock()
+}
+
+// DeleteErr 删除 cache 并返回错误（内存缓存恒为 nil）
+func (c *GoCacheStruct[T]) DeleteErr(k string) error {
+	c.Delete(k)
+	return nil
 }
 
 // Add() 加入缓存
@@ -84,6 +112,8 @@ func (c *GoCacheStruct[T]) ItemCount() (int64, error) {
 
 // SetIfAbsent 仅当键不存在或已过期时原子写入，避免覆盖并发写入的吊销墓碑
 func (c *GoCacheStruct[T]) SetIfAbsent(k string, v T, d time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if d <= 0 {
 		d = cache.DefaultExpiration
 	}
@@ -100,7 +130,9 @@ func (c *GoCacheStruct[T]) IsShared() bool {
 
 // Flush 删除当前已存在的所有key
 func (c *GoCacheStruct[T]) Flush() error {
+	c.mu.Lock()
 	c.gocahce.Flush()
+	c.mu.Unlock()
 	return nil
 }
 

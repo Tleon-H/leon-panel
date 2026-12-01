@@ -1,4 +1,5 @@
 import { post } from '@/utils/request'
+import { type LogoutTokenResult, classifyLogoutTokenResponse } from '@/utils/auth/sessionStorage'
 
 // 登录相关
 
@@ -9,17 +10,23 @@ export function login<T>(data: Login.LoginReqest) {
   })
 }
 
-export function logout<T>() {
-  return post<T>({
-    url: '/logout',
-  })
-}
-
-export function logoutToken(token: string) {
-  return fetch(`${import.meta.env.VITE_GLOB_API_URL}/logout`, {
-    method: 'POST',
-    headers: { token },
-  }).catch(() => undefined)
+export async function logoutToken(token: string): Promise<LogoutTokenResult> {
+  try {
+    const response = await fetch(`${import.meta.env.VITE_GLOB_API_URL}/logout`, {
+      method: 'POST',
+      headers: { token },
+    })
+    const body = await response.json() as { code?: unknown; msg?: unknown; data?: { revoked?: unknown } } | null
+    return classifyLogoutTokenResponse({
+      ok: response.ok,
+      code: body?.code,
+      msg: body?.msg,
+      revoked: body?.data?.revoked,
+    })
+  }
+  catch {
+    return { revoked: false }
+  }
 }
 
 export function UserUpdateInfo<T>(headImage: string, name: string) {

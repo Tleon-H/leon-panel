@@ -153,7 +153,8 @@ func TestUploadEndToEndURLConsistencyAndLegacyPrefixSecurityHeaders(t *testing.T
 			if err := db.Create(&admin).Error; err != nil {
 				t.Fatal(err)
 			}
-			cToken := "ctoken_upload_compat_0001"
+			// Legitimate pre-PR #13 legacy issued cToken format (<uuid-36>-<md5-32>).
+			cToken := "11111111-2222-3333-4444-555555555555-0123456789abcdef0123456789abcdef"
 			global.CUserToken.SetDefault(cToken, admin.Token)
 			global.UserToken.SetDefault(admin.Token, admin)
 

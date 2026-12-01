@@ -11,11 +11,10 @@ import (
 	"leon-panel/lib/cmn/systemSetting"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -110,6 +109,7 @@ type LoginLoginVerify struct {
 	Password string `json:"password" validate:"required,max=50"`
 	VCode    string `json:"vcode" validate:"max=6"`
 	Email    string `json:"email"`
+	Remember bool   `json:"remember"`
 }
 
 // @Summary 登录账号
@@ -177,8 +177,45 @@ func (l LoginApi) Login(c *gin.Context) {
 	info = resolvedInfo
 	bToken := info.Token
 
-	cToken := uuid.NewString() + "-" + cmn.Md5(cmn.Md5("userId"+strconv.Itoa(int(info.ID))))
-	global.CUserToken.SetDefault(cToken, bToken)
+	var (
+		cToken  string
+		randErr error
+	)
+	if param.Remember {
+		cToken, randErr = sessionguard.BuildRememberToken()
+	} else {
+		cToken, randErr = sessionguard.BuildEphemeralToken()
+	}
+	if randErr != nil {
+		apiReturn.Error(c, errLoginTokenGenerationFailed.Error())
+		return
+	}
+
+	if param.Remember {
+		session := &models.UserSession{
+			TokenHash:  models.HashSessionToken(cToken),
+			UserID:     info.ID,
+			BToken:     bToken,
+			RememberMe: true,
+			ExpiresAt:  models.NormalizeSessionExpiry(time.Now().Add(sessionguard.RememberSessionTTL)),
+		}
+		if err := models.CreateUserSession(db, session); err != nil {
+			apiReturn.ErrorDatabase(c, err.Error())
+			return
+		}
+		// A v0.4.1 peer can authorize any mapping in the shared hash, but
+		// cannot revoke a persisted session. Keep remembered tokens out of it.
+		if !global.CUserToken.IsShared() {
+			global.CUserToken.Set(cToken, bToken, sessionguard.SessionCacheMaxTTL)
+		}
+	} else {
+		global.CUserToken.Set(cToken, bToken, sessionguard.SessionDefaultTTL)
+		// Confirm this boot is registered and still current after setting the session's expiry.
+		if global.CUserToken.IsShared() && !sessionguard.CanIssueSharedEphemeralToken(global.CUserToken, cToken) {
+			apiReturn.Error(c, "The sign-in instance is temporarily unavailable. Please retry.")
+			return
+		}
+	}
 
 	c.Set("userInfo", info)
 	apiReturn.SuccessData(c, systemApiStructs.ToLoginSuccessResp(info, cToken))
@@ -187,8 +224,47 @@ func (l LoginApi) Login(c *gin.Context) {
 // 安全退出
 func (l *LoginApi) Logout(c *gin.Context) {
 	cToken := c.GetHeader("token")
-	if cToken != "" && global.CUserToken != nil {
-		global.CUserToken.Delete(cToken)
+	if cToken == "" {
+		apiReturn.ErrorByCode(c, 1000)
+		return
 	}
-	apiReturn.Success(c)
+
+	// Reject malformed, crafted, or internal-key strings strictly before touching DB or cache.
+	tokenKind := sessionguard.ClassifyClientToken(cToken)
+	if tokenKind == sessionguard.ClientTokenInvalid {
+		apiReturn.ErrorByCode(c, 1001)
+		return
+	}
+
+	db := models.Db
+	if db == nil {
+		db = global.Db
+	}
+
+	// Revoke persisted sessions first. A failed deletion must remain retryable.
+	if tokenKind != sessionguard.ClientTokenEphemeral {
+		if db == nil {
+			apiReturn.ErrorDatabase(c, "Session database is unavailable")
+			return
+		}
+		if err := models.DeleteUserSessionByToken(db, cToken); err != nil {
+			apiReturn.ErrorDatabase(c, err.Error())
+			return
+		}
+	}
+
+	if global.CUserToken == nil {
+		apiReturn.Error(c, "Session cache is unavailable")
+		return
+	}
+	// Remove any cached mapping, including those written by earlier builds.
+	if cacheErr := sessionguard.RevokeClientSession(global.CUserToken, cToken); cacheErr != nil {
+		if global.Logger != nil {
+			global.Logger.Warnw("Failed to delete client session from cache during logout", "error", cacheErr)
+		}
+		apiReturn.Error(c, "Failed to revoke session from cache")
+		return
+	}
+	// Legacy cache-only responses do not confirm revocation in the session database.
+	apiReturn.SuccessData(c, gin.H{"revoked": true})
 }

@@ -97,6 +97,12 @@ func InitApp() error {
 			return err
 		}
 	}
+	if err := models.PruneExpiredUserSessions(global.Db, time.Now()); err != nil {
+		global.Logger.Warnln("Prune expired user sessions error", err)
+	}
+	if global.CUserToken != nil && global.CUserToken.IsShared() {
+		sessionguard.StartBootLiveness(global.CUserToken, 0, 0)
+	}
 
 	// 其他的初始化
 	global.VerifyCodeCachePool = other.InitVerifyCodeCachePool()
@@ -179,6 +185,10 @@ func CommandRun() {
 		}
 		// 重置第一个管理员的密码
 		if err := global.Db.Select("Password", "Token").Where("id=?", userInfo.ID).Updates(&updateInfo).Error; err != nil {
+			fmt.Println("ERROR", err.Error())
+			os.Exit(0) // 务必退出
+		}
+		if err := models.DeleteUserSessionsByUserIDs(global.Db, userInfo.ID); err != nil {
 			fmt.Println("ERROR", err.Error())
 			os.Exit(0) // 务必退出
 		}

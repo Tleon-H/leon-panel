@@ -14,9 +14,10 @@ type Options struct {
 
 func InitRedis(options Options) (*redis.Client, error) {
 	rdb := redis.NewClient(&redis.Options{
-		Addr:     options.Addr,
-		Password: options.Password,
-		DB:       options.DB,
+		Addr:                  options.Addr,
+		Password:              options.Password,
+		DB:                    options.DB,
+		ContextTimeoutEnabled: true,
 	})
 
 	// 验证连接是否成功

@@ -1,33 +1,14 @@
 import type { AuthState } from './index'
-import { ss } from '@/utils/storage'
-
-const LOCAL_NAME = 'AUTH_TOKEN'
-
-// export function getToken() {
-//   return ss.get(LOCAL_NAME)
-// }
-
-// export function setToken(token: string) {
-//   return ss.set(LOCAL_NAME, token)
-// }
-
-// export function setUserInfo(userInfo: User.Info) {
-//   return ss.set(LOCAL_NAME, userInfo)
-// }
-
-// export function getUserInfo() {
-//   return ss.get(LOCAL_NAME)
-// }
+import { readStoredAuthState, removeStoredAuthState, writeStoredAuthState } from '@/utils/auth/sessionStorage'
 
 export function setStorage(state: AuthState) {
-  return ss.set(LOCAL_NAME, state)
+  return writeStoredAuthState(state)
 }
 
-export function getStorage() {
-  return ss.get(LOCAL_NAME)
+export function getStorage(): AuthState | null {
+  return readStoredAuthState<User.Info>() as AuthState | null
 }
 
-export function removeToken() {
-  // ss.clear()
-  return ss.remove(LOCAL_NAME)
+export function removeToken(remember = true) {
+  return removeStoredAuthState(undefined, remember ? 'all' : 'session')
 }

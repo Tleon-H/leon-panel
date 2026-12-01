@@ -11,20 +11,31 @@ export interface AuthState {
   userInfo: User.Info | null
   // session: SessionResponse | null
   visitMode: VisitMode
+  remember: boolean
 }
 
-const defaultState: AuthState = {
-  token: null,
-  userInfo: null,
-  visitMode: VisitMode.VISIT_MODE_LOGIN,
+function createDefaultState(): AuthState {
+  return {
+    token: null,
+    userInfo: null,
+    visitMode: VisitMode.VISIT_MODE_LOGIN,
+    remember: true,
+  }
 }
 
 export const useAuthStore = defineStore('auth-store', {
-  state: (): AuthState => getStorage() || defaultState,
+  state: (): AuthState => getStorage() || createDefaultState(),
 
   actions: {
-    setToken(token: string) {
+    setToken(token: string, remember?: boolean) {
       this.token = token
+      if (remember !== undefined)
+        this.remember = remember
+      this.saveStorage()
+    },
+
+    setRemember(remember: boolean) {
+      this.remember = remember
       this.saveStorage()
     },
 
@@ -43,8 +54,9 @@ export const useAuthStore = defineStore('auth-store', {
     },
 
     removeToken() {
-      this.$state = defaultState
-      hRemoveToken()
+      const wasRemembered = this.remember
+      this.$state = createDefaultState()
+      hRemoveToken(wasRemembered)
     },
   },
 
