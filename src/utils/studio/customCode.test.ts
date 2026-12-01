@@ -5,6 +5,7 @@ import {
   buildSafeModeExitUrl,
   executeCustomJsSnippets,
   isSafeModeActive,
+  loadLegacyCustomAssets,
   normalizeCustomCodeConfig,
 } from './customCode.ts'
 
@@ -24,6 +25,26 @@ test('isSafeModeActive recognizes safe=1 in both search query and hash query and
     buildSafeModeExitUrl({ pathname: '/', search: '?safe=1', hash: '#/' }),
     '/#/',
   )
+})
+
+test('safe mode skips mounted legacy assets while normal startup loads CSS before JS', async () => {
+  const assets: string[] = []
+  function appendChild(element: EventTarget & { href?: string; src?: string }) {
+    assets.push(element.href ?? element.src ?? '')
+    element.dispatchEvent(new Event(element.href ? 'error' : 'load'))
+  }
+  const doc = {
+    createElement: () => new EventTarget(),
+    head: { appendChild },
+    body: { appendChild },
+  } as unknown as Document
+
+  await loadLegacyCustomAssets({ search: '?safe=1' }, doc)
+  await loadLegacyCustomAssets({ hash: '#/?safe=1' }, doc)
+  assert.deepEqual(assets, [])
+
+  await loadLegacyCustomAssets({ search: '' }, doc)
+  assert.deepEqual(assets, ['/custom/index.css', '/custom/index.js'])
 })
 
 test('safeMode blocks both CSS generation and JS execution while normal mode executes once per snippet hash and isolates errors', () => {

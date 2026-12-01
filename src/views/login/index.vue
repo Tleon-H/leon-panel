@@ -219,6 +219,7 @@ onMounted(() => {
   width: 100%;
   padding: 32px 28px 28px;
   background: var(--leon-ui-surface, #ffffff);
+  color: var(--leon-ui-text, #0f172a);
   border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.09));
   border-radius: 16px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
@@ -361,6 +362,7 @@ onMounted(() => {
 
 .dark .login-card {
   background: #14171f;
+  color: #f8fafc;
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }

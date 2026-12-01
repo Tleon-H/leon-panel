@@ -3,15 +3,15 @@ import { computed } from 'vue'
 import { NEllipsis } from 'naive-ui'
 import { ItemIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
+import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { resolveIconImageFit } from '@/utils/icon/localIcons'
 import {
   resolveCardAppearance,
+  resolveCardIconInk,
   resolveHomepageThemeVars,
-  resolveIconBadgeBackgroundColor,
-  resolveIconForegroundColor,
-  resolveSmallIconBackgroundColor,
   resolveSmallTitleColor,
+  resolveTextBackground,
 } from '@/utils/panel/appearance'
 
 interface Prop {
@@ -29,18 +29,17 @@ const props = withDefaults(defineProps<Prop>(), {
 })
 
 const panelState = usePanelState()
+const { colorMode } = useThemeMode()
 
 const effectiveConfig = computed(() => ({
   ...panelState.activePanelConfig,
   iconTextColor: props.iconTextColor ?? panelState.activePanelConfig.iconTextColor,
 }))
 
-const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value))
-const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon))
-const infoIconBackground = computed(() => resolveIconBadgeBackgroundColor(effectiveConfig.value, props.itemInfo?.icon))
-const iconForegroundColor = computed(() => resolveIconForegroundColor(infoIconBackground.value, homepageTheme.value.canvasFallback))
-const smallIconBackground = computed(() => resolveSmallIconBackgroundColor(effectiveConfig.value, props.itemInfo?.icon, props.forceBackground))
-const smallIconForegroundColor = computed(() => resolveIconForegroundColor(smallIconBackground.value, homepageTheme.value.canvasFallback))
+const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value, colorMode.value))
+const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
+const infoIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, false))
+const smallIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, true, props.forceBackground))
 
 const isImageIcon = computed(() => props.itemInfo?.icon?.itemType === 2 && Boolean(props.itemInfo?.icon?.src))
 const isFullBleedImage = computed(() => isImageIcon.value && resolveIconImageFit(props.itemInfo?.icon?.imageFit) === 'cover')
@@ -68,7 +67,8 @@ const smallItemForceBackground = computed(() => {
   return cardAppearance.value.hasCustomBackground ? undefined : cardAppearance.value.backgroundColor
 })
 
-const smallTitleColor = computed(() => resolveSmallTitleColor(effectiveConfig.value))
+const smallTitleColor = computed(() => resolveSmallTitleColor(effectiveConfig.value, colorMode.value))
+const smallTitleBackground = computed(() => resolveTextBackground(smallTitleColor.value, homepageTheme.value.wallpaperRange))
 
 const iconBadgeClass = computed(() => {
   if (cardAppearance.value.hasCustomBackground)
@@ -105,7 +105,8 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
               :item-icon="itemInfo?.icon"
               :fallback-text="itemInfo?.title"
               force-background="transparent"
-              :foreground-color="iconForegroundColor"
+              :foreground-color="infoIconInk.color"
+              :foreground-background="infoIconInk.background"
               :size="isFullBleedImage ? 48 : 44"
               :class="isFullBleedImage ? 'w-full h-full overflow-hidden' : (isBauhausBadge ? 'overflow-hidden rounded-none' : 'overflow-hidden rounded-[10px]')"
             />
@@ -118,7 +119,11 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         class="flex items-center min-w-0 flex-1 pr-3"
         :style="{ color: cardAppearance.textColor, maxWidth: 'calc(100% - 72px)' }"
       >
-        <div class="app-icon-info-text-box w-full min-w-0">
+        <div
+          class="app-icon-info-text-box w-full min-w-0"
+          :class="{ 'leon-text-backdrop': cardAppearance.textBackground }"
+          :style="{ '--leon-text-bg': cardAppearance.textBackground }"
+        >
           <div class="app-icon-info-text-box-title text-[14px] leading-snug font-semibold tracking-[-0.01em] w-full">
             <NEllipsis>
               {{ itemInfo?.title }}
@@ -141,7 +146,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
     <div v-if="style === PanelPanelConfigStyleEnum.icon" class="app-icon-small min-w-0 w-full">
       <div
         class="app-icon-small-icon leon-themed-small-tile flex items-center justify-center overflow-hidden rounded-2xl w-[70px] h-[70px] mx-auto transition-all duration-200"
-        :class="[iconBadgeClass, { 'leon-small-tile-fullbleed': isFullBleedImage }]"
+        :class="[iconBadgeClass, { 'leon-card-light': cardAppearance.isLightSurface, 'leon-small-tile-fullbleed': isFullBleedImage }]"
         :style="smallIconTileStyle"
         :title="itemInfo?.description || itemInfo?.title"
       >
@@ -149,7 +154,8 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           :item-icon="itemInfo?.icon"
           :fallback-text="itemInfo?.title"
           :force-background="smallItemForceBackground"
-          :foreground-color="smallIconForegroundColor"
+          :foreground-color="smallIconInk.color"
+          :foreground-background="smallIconInk.background"
           :size="70"
         />
       </div>
@@ -159,7 +165,10 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         :style="{ color: smallTitleColor }"
         :title="itemInfo?.title"
       >
-        <span>{{ itemInfo?.title }}</span>
+        <span
+          :class="{ 'leon-text-backdrop': smallTitleBackground }"
+          :style="{ '--leon-text-bg': smallTitleBackground }"
+        >{{ itemInfo?.title }}</span>
       </div>
     </div>
   </div>

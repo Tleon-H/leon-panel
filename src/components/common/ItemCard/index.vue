@@ -58,7 +58,7 @@ const surfaceStyle = computed(() => {
         :style="{ color: iconTextColor }"
         :title="iconText"
       >
-        {{ iconText }}
+        <span>{{ iconText }}</span>
       </div>
     </div>
   </div>

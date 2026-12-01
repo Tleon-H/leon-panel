@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
 import { NButton, NCard, NDivider, NForm, NFormItem, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
 import { languageOptions } from '@/utils/defaultData'
 import type { Language, Theme } from '@/store/modules/app/helper'
@@ -20,7 +20,12 @@ const ms = useMessage()
 const dialog = useDialog()
 
 const languageValue = ref(appStore.language)
-const themeValue = ref(appStore.theme)
+const themeValue = computed<Theme>({
+  get: () => appStore.theme,
+  set: (value: Theme) => {
+    appStore.setTheme(value)
+  },
+})
 const nickName = ref(authStore.userInfo?.name || '')
 const isEditNickNameStatus = ref(false)
 const formRef = ref<FormInst | null>(null)
@@ -134,7 +139,6 @@ function handleChangeLanuage(value: Language) {
 }
 
 function handleChangeTheme(value: Theme) {
-  themeValue.value = value
   appStore.setTheme(value)
   // location.reload()
 }

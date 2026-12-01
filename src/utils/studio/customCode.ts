@@ -73,6 +73,28 @@ export function buildSafeModeExitUrl(locationLike: LocationLike): string {
   return `${pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`
 }
 
+export async function loadLegacyCustomAssets(location: LocationLike, doc: Document = document): Promise<void> {
+  if (isSafeModeActive(location))
+    return
+
+  function load(element: HTMLLinkElement | HTMLScriptElement, parent: HTMLElement): Promise<void> {
+    return new Promise((resolve) => {
+      element.addEventListener('load', () => resolve(), { once: true })
+      element.addEventListener('error', () => resolve(), { once: true })
+      parent.appendChild(element)
+    })
+  }
+
+  const stylesheet = doc.createElement('link')
+  stylesheet.rel = 'stylesheet'
+  stylesheet.href = '/custom/index.css'
+  await load(stylesheet, doc.head)
+
+  const script = doc.createElement('script')
+  script.src = '/custom/index.js'
+  await load(script, doc.body)
+}
+
 export function defaultCustomCodeConfig(): LeonCustomCodeConfig {
   return { snippets: [] }
 }

@@ -26,6 +26,7 @@ interface Prop {
   size?: number // 默认70
   forceBackground?: string // 强制背景色
   foregroundColor?: string // 图标文字 / Iconify / 回退字母前景色
+  foregroundBackground?: string
   fallbackText?: string
 }
 
@@ -75,7 +76,7 @@ const avatarStyle = computed(() => ({
 }))
 const fallbackAvatarStyle = computed(() => ({
   backgroundColor: fallbackAvatarBackground.value,
-  color: fallbackAvatarBackground.value === 'transparent'
+  color: (props.foregroundBackground || fallbackAvatarBackground.value === 'transparent')
     ? (props.foregroundColor || '#f8fafc')
     : resolveIconForegroundColor(fallbackAvatarBackground.value),
   fontSize: monogramFontSizePx.value,
@@ -142,12 +143,12 @@ function onImgError(event: Event) {
 </script>
 
 <template>
-  <div class="item-icon" :style="defaultStyle" :data-image-fit="itemIcon?.itemType === 2 ? imageFit : undefined">
+  <div class="item-icon" :style="[defaultStyle, { '--leon-text-bg': foregroundBackground }]" :data-image-fit="itemIcon?.itemType === 2 ? imageFit : undefined">
     <slot>
       <template v-if="itemIcon">
         <template v-if="itemIcon.itemType === 1">
           <NAvatar :size="props.size" :style="avatarStyle">
-            {{ itemIcon.text }}
+            <span :class="{ 'leon-text-backdrop': foregroundBackground }">{{ itemIcon.text }}</span>
           </NAvatar>
         </template>
 
@@ -170,19 +171,19 @@ function onImgError(event: Event) {
 
         <template v-else-if="showLocalIcon">
           <NAvatar :size="props.size" :style="avatarStyle">
-            <SvgIcon :icon="normalizedLocalIcon" :style="{ width: vectorSizePx, height: vectorSizePx }" />
+            <SvgIcon :icon="normalizedLocalIcon" :class="{ 'leon-text-backdrop': foregroundBackground }" :style="{ width: vectorSizePx, height: vectorSizePx }" />
           </NAvatar>
         </template>
 
         <template v-else-if="showOnlineIcon">
           <NAvatar :size="props.size" :style="avatarStyle">
-            <Icon :style="{ fontSize: vectorSizePx }" :icon="itemIcon.text || ''" />
+            <Icon :class="{ 'leon-text-backdrop': foregroundBackground }" :style="{ fontSize: vectorSizePx }" :icon="itemIcon.text || ''" />
           </NAvatar>
         </template>
 
         <template v-else>
           <NAvatar :size="props.size" :title="t('iconItem.iconLoadFailed')" :style="fallbackAvatarStyle">
-            {{ letter }}
+            <span :class="{ 'leon-text-backdrop': foregroundBackground }">{{ letter }}</span>
           </NAvatar>
         </template>
       </template>

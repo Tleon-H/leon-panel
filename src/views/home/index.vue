@@ -10,7 +10,9 @@ import { getList as getGroupList, saveDesktopLayout } from '@/api/panel/itemIcon
 import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/search/filterIcons'
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
+import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
 import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
 import { VisitMode } from '@/enums/auth'
 import { router } from '@/router'
@@ -98,8 +100,9 @@ const homeRetryVisible = ref(false)
 const homeShowNoData = ref(false)
 const homeShowSearchEmpty = ref(false)
 
+const { colorMode } = useThemeMode()
 const activePanelConfig = computed(() => panelState.activePanelConfig)
-const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value))
+const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value))
 const previewPresetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const activePreviewPreset = computed(() => (panelState.previewPresetId ? APPEARANCE_PRESETS[panelState.previewPresetId] : null))
 const activePreviewScopes = computed<AppearancePresetScopes>(() => panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES)
@@ -1063,6 +1066,7 @@ function handleDraftItemSave(draft: Panel.Info) {
     :style="homepageTheme.cssVars"
     :data-card-surface="homepageTheme.cardSurface"
     :data-wallpaper-tone="homepageTheme.isLightCanvas ? 'light' : 'dark'"
+    :data-theme-mode="colorMode"
     :data-layout-mode="activePanelConfig.layoutMode || 'standard'"
     :data-preview-preset="panelState.previewPresetId || ''"
     :data-desktop-edit="desktopEditMode ? 'true' : 'false'"
@@ -1155,12 +1159,12 @@ function handleDraftItemSave(draft: Panel.Info) {
     <div
       class="cover wallpaper" :style="{
         filter: `blur(${activePanelConfig.backgroundBlur}px)`,
-        background: `url(${activePanelConfig.backgroundImageSrc}) no-repeat`,
+        background: homepageTheme.wallpaperSrc ? `url(${homepageTheme.wallpaperSrc}) no-repeat` : 'none',
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       }"
     />
-    <div class="mask" :style="{ backgroundColor: `rgba(0,0,0,${activePanelConfig.backgroundMaskNumber})` }" />
+    <div class="mask" :style="{ backgroundColor: homepageTheme.wallpaperMaskColor }" />
     <div ref="scrollContainerRef" class="absolute w-full h-full overflow-auto">
       <div
         class="p-2.5 mx-auto leon-home-content"
@@ -1570,7 +1574,13 @@ function handleDraftItemSave(draft: Panel.Info) {
             </VueDraggable>
           </div>
         </div>
-        <div v-if="safeFooterHtml" class="mt-5 footer" data-testid="home-footer" v-html="safeFooterHtml" />
+        <div
+          v-if="safeFooterHtml"
+          class="mt-5 footer"
+          :class="{ 'leon-default-footer': homepageTheme.wallpaperRange && activePanelConfig.footerHtml === DEFAULT_FOOTER_HTML }"
+          data-testid="home-footer"
+          v-html="safeFooterHtml"
+        />
       </div>
     </div>
 
@@ -1855,7 +1865,7 @@ function handleDraftItemSave(draft: Panel.Info) {
 body,
 html {
   overflow: hidden;
-  background-color: rgb(54, 54, 54);
+  background-color: var(--leon-ui-canvas, #f5f5f3);
 }
 </style>
 
