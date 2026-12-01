@@ -187,7 +187,7 @@ test('logout confirmation requires HTTP success, code zero and a boolean revocat
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, revoked: true }), { revoked: true, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, msg: 'OK' }), { revoked: false, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, revoked: 'true' }), { revoked: false, message: undefined })
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: false, message: 'Login expired' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: false, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1000 }), { revoked: false, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1200, msg: 'db error' }), { revoked: false, message: 'db error' })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: -1, msg: 'Failed to revoke session from cache' }), { revoked: false, message: 'Failed to revoke session from cache' })

@@ -260,6 +260,6 @@ func (l *LoginApi) Logout(c *gin.Context) {
 		apiReturn.Error(c, "Failed to revoke session from cache")
 		return
 	}
-	// Older peers return a bare code 0 even when no mapping was deleted.
+	// Legacy cache-only responses do not confirm revocation in the session database.
 	apiReturn.SuccessData(c, gin.H{"revoked": true})
 }

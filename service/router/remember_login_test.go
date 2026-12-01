@@ -660,20 +660,35 @@ func TestRememberedLogoutAcrossMixedRedisVersions(t *testing.T) {
 		t.Fatalf("remembered login was exposed in the v0.4.1 session hash: visible=%v err=%v", visible, err)
 	}
 
-	// Model the v0.4.1 logout contract against the same Redis hash.
+	// Model the v0.4.1 authentication gate and cache-only logout against the same Redis hash.
 	legacyLogout := func(w http.ResponseWriter, r *http.Request) {
-		oldCache.Delete(r.Header.Get("token"))
 		w.Header().Set("Content-Type", "application/json")
+		credential := r.Header.Get("token")
+		if _, ok := oldCache.Get(credential); !ok {
+			_, _ = io.WriteString(w, `{"code":1001,"msg":"Login expired"}`)
+			return
+		}
+		oldCache.Delete(credential)
 		_, _ = io.WriteString(w, `{"code":0,"msg":"OK"}`)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
-	request.Header.Set("token", token)
-	response := httptest.NewRecorder()
-	legacyLogout(response, request)
-	var legacy map[string]interface{}
-	if err := json.Unmarshal(response.Body.Bytes(), &legacy); err != nil || legacy["code"] != float64(0) || logoutWasConfirmed(legacy) {
-		t.Fatalf("expected v0.4.1 to return only bare success: response=%s err=%v", response.Body.String(), err)
+	checkLegacyLogout := func(credential string, code float64) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+		request.Header.Set("token", credential)
+		response := httptest.NewRecorder()
+		legacyLogout(response, request)
+		var legacy map[string]interface{}
+		if err := json.Unmarshal(response.Body.Bytes(), &legacy); err != nil || legacy["code"] != code || logoutWasConfirmed(legacy) {
+			t.Fatalf("expected v0.4.1 to return code %v without confirmation: response=%s err=%v", code, response.Body.String(), err)
+		}
 	}
+	checkLegacyLogout(token, 1001)
+	if err := env.db.First(&user, user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	legacyCredential := "550e8400-e29b-41d4-a716-446655440000-00000000000000000000000000000000"
+	oldCache.SetDefault(legacyCredential, user.Token)
+	checkLegacyLogout(legacyCredential, 0)
 	if _, info := env.postJSON(t, "/api/user/getInfo", token, `{}`); info["code"] != float64(0) {
 		t.Fatalf("new instance lost the remembered session after a legacy response: %#v", info)
 	}

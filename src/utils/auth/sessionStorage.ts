@@ -187,15 +187,15 @@ export function shouldPersistAccountSession(remember: boolean | undefined): bool
 }
 
 // Require an explicit confirmation from a server that can revoke persisted sessions.
-// Older servers can reply with a bare success even when their cache never held the token.
+// Older servers can reply with a bare success without checking the session database.
 export function classifyLogoutTokenResponse(input: {
   ok: boolean
   code?: unknown
   msg?: unknown
   revoked?: unknown
 }): LogoutTokenResult {
-  if (input.code === 0)
-    return { revoked: input.ok && input.revoked === true, message: undefined }
+  if (input.code === 0 || input.code === 1000 || input.code === 1001)
+    return { revoked: input.ok && input.code === 0 && input.revoked === true, message: undefined }
   const message = typeof input.msg === 'string' ? input.msg.trim() : ''
   return { revoked: false, message: message || undefined }
 }
