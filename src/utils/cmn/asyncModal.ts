@@ -4,6 +4,7 @@ import { type MessageApi, NButton } from 'naive-ui'
 export interface RecoverableAsyncModalOptions {
   loader: AsyncComponentLoader<Component>
   onLoadError: (error: Error) => void
+  cacheKey?: string
 }
 
 const EmptyErrorFallback = defineComponent({
@@ -13,8 +14,20 @@ const EmptyErrorFallback = defineComponent({
 
 const PRELOAD_CSS_ERROR_RE = /Unable to preload CSS for (.+)$/
 
-const pendingFailedCssHrefs = new Set<string>()
+const failedCssByKey = new Map<string, Set<string>>()
 const inFlightCssLoads = new Map<string, Promise<void>>()
+const inFlightCssLinks = new WeakSet<HTMLLinkElement>()
+
+function resolveFailedCssSet(cacheKey?: string): Set<string> {
+  if (!cacheKey)
+    return new Set<string>()
+  let set = failedCssByKey.get(cacheKey)
+  if (!set) {
+    set = new Set<string>()
+    failedCssByKey.set(cacheKey, set)
+  }
+  return set
+}
 
 function getLinkHref(link: Pick<HTMLLinkElement, 'href' | 'getAttribute'>): string {
   const attrHref = typeof link.getAttribute === 'function' ? link.getAttribute('href') : null
@@ -39,27 +52,38 @@ function isStylesheetLinkLoaded(link: Pick<HTMLLinkElement, 'sheet'>): boolean {
   }
 }
 
-function loadStylesheet(href: string): Promise<void> {
+function loadStylesheet(href: string, failedCssHrefs: Set<string>): Promise<void> {
   if (typeof document === 'undefined')
     return Promise.resolve()
+
+  const existing = inFlightCssLoads.get(href)
+  if (existing) {
+    return existing.then(
+      () => {
+        failedCssHrefs.delete(href)
+      },
+      (error) => {
+        failedCssHrefs.add(href)
+        throw error
+      },
+    )
+  }
 
   for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
     if (isSameStylesheetHref(link, href)) {
       if (isStylesheetLinkLoaded(link)) {
-        pendingFailedCssHrefs.delete(href)
+        failedCssHrefs.delete(href)
         return Promise.resolve()
       }
-      link.remove()
+      if (!inFlightCssLinks.has(link))
+        link.remove()
     }
   }
-
-  const existing = inFlightCssLoads.get(href)
-  if (existing)
-    return existing
 
   const link = document.createElement('link')
   link.rel = 'stylesheet'
   link.href = href
+  inFlightCssLinks.add(link)
 
   let settled = false
   const promise = new Promise<void>((resolve, reject) => {
@@ -70,7 +94,7 @@ function loadStylesheet(href: string): Promise<void> {
         return
       settled = true
       cleanup()
-      pendingFailedCssHrefs.delete(href)
+      failedCssHrefs.delete(href)
       resolve()
     }
 
@@ -80,7 +104,7 @@ function loadStylesheet(href: string): Promise<void> {
       settled = true
       cleanup()
       link.remove()
-      pendingFailedCssHrefs.add(href)
+      failedCssHrefs.add(href)
       reject(new Error(`Unable to preload CSS for ${href}`))
     }
 
@@ -88,6 +112,7 @@ function loadStylesheet(href: string): Promise<void> {
       link.removeEventListener?.('load', onLoad)
       link.removeEventListener?.('error', onError)
       inFlightCssLoads.delete(href)
+      inFlightCssLinks.delete(link)
     }
 
     link.addEventListener('load', onLoad)
@@ -134,42 +159,43 @@ export function notifyAsyncModalLoadError(
  * clean up Vite's dead stylesheet <link> elements for same-page CSS recovery,
  * and allow subsequent opens to retry.
  */
-export function defineRecoverableAsyncModal({ loader, onLoadError }: RecoverableAsyncModalOptions) {
+export function defineRecoverableAsyncModal({ loader, onLoadError, cacheKey }: RecoverableAsyncModalOptions) {
+  const failedCssHrefs = resolveFailedCssSet(cacheKey)
+
   const recoverableLoader: AsyncComponentLoader<Component> = async () => {
-    if (pendingFailedCssHrefs.size > 0)
-      await Promise.all([...pendingFailedCssHrefs].map(loadStylesheet))
+    if (failedCssHrefs.size > 0)
+      await Promise.all([...failedCssHrefs].map(href => loadStylesheet(href, failedCssHrefs)))
 
     const hasDom = typeof document !== 'undefined'
-    const beforeLinks = hasDom
-      ? new Set(Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')))
-      : null
 
     try {
       return await loader()
     }
     catch (error) {
-      if (hasDom && beforeLinks) {
+      if (hasDom) {
         const message = error instanceof Error ? error.message : String(error)
         const match = PRELOAD_CSS_ERROR_RE.exec(message)
         const failedHrefFromError = match?.[1]?.trim() || ''
-        let matchedErrorHrefInDom = false
 
-        for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
-          const isNewLink = !beforeLinks.has(link)
-          const matchesErrorHref = failedHrefFromError !== '' && isSameStylesheetHref(link, failedHrefFromError)
-          if (matchesErrorHref)
+        if (failedHrefFromError) {
+          let matchedErrorHrefInDom = false
+
+          for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
+            if (!isSameStylesheetHref(link, failedHrefFromError))
+              continue
+
             matchedErrorHrefInDom = true
+            if (inFlightCssLinks.has(link) || isStylesheetLinkLoaded(link))
+              continue
 
-          if (matchesErrorHref || (isNewLink && !isStylesheetLinkLoaded(link))) {
-            const href = getLinkHref(link)
-            if (href)
-              pendingFailedCssHrefs.add(href)
+            const href = getLinkHref(link) || failedHrefFromError
+            failedCssHrefs.add(href)
             link.remove()
           }
-        }
 
-        if (failedHrefFromError && !matchedErrorHrefInDom)
-          pendingFailedCssHrefs.add(failedHrefFromError)
+          if (!matchedErrorHrefInDom)
+            failedCssHrefs.add(failedHrefFromError)
+        }
       }
 
       throw error

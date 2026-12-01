@@ -34,10 +34,11 @@ interface StubLink {
   trigger: (type: 'load' | 'error') => void
 }
 
-function createDomStub(initialFailHrefs: Set<string>) {
+function createDomStub(initialFailHrefs: Set<string>, delayedHrefs: Set<string> = new Set()) {
   const headLinks: StubLink[] = []
   const insertedHrefs: string[] = []
   const removedHrefs: string[] = []
+  const pendingDelayedLinks: StubLink[] = []
 
   const makeLink = (initialHref = ''): StubLink => {
     const link: StubLink = {
@@ -85,6 +86,10 @@ function createDomStub(initialFailHrefs: Set<string>) {
       appendChild(link: StubLink) {
         headLinks.push(link)
         insertedHrefs.push(link.href)
+        if (delayedHrefs.has(link.href)) {
+          pendingDelayedLinks.push(link)
+          return link
+        }
         queueMicrotask(() => {
           if (initialFailHrefs.has(link.href))
             link.trigger('error')
@@ -106,6 +111,7 @@ function createDomStub(initialFailHrefs: Set<string>) {
     headLinks,
     insertedHrefs,
     removedHrefs,
+    pendingDelayedLinks,
     makeLink,
   }
 }
@@ -289,5 +295,181 @@ test('notifyAsyncModalLoadError renders message with click-only refresh button a
       delete (globalThis as { window?: unknown }).window
     else
       (globalThis as { window?: unknown }).window = originalWindow
+  }
+})
+
+test('defineRecoverableAsyncModal isolates failed CSS state by cacheKey while sharing recovery for matching cacheKey', async () => {
+  const failHrefs = new Set(['/assets/OwnGallery-iso.css'])
+  const dom = createDomStub(failHrefs)
+  const originalDocument = (globalThis as { document?: unknown }).document
+  ;(globalThis as { document?: unknown }).document = dom.documentStub
+
+  try {
+    const ownErrors: Error[] = []
+    const sharedOwnErrors: Error[] = []
+    const appStarterErrors: Error[] = []
+    const unkeyedErrors: Error[] = []
+
+    const OwnGalleryFromStyle = defineRecoverableAsyncModal({
+      cacheKey: 'OwnGallery-iso',
+      loader: async () => {
+        const deadLink = dom.makeLink('/assets/OwnGallery-iso.css')
+        deadLink.rel = 'stylesheet'
+        deadLink.sheet = { cssRules: [] }
+        dom.headLinks.push(deadLink)
+        throw new Error('Unable to preload CSS for /assets/OwnGallery-iso.css')
+      },
+      onLoadError: err => ownErrors.push(err),
+    })
+
+    const OwnGalleryFromIconEditor = defineRecoverableAsyncModal({
+      cacheKey: 'OwnGallery-iso',
+      loader: async () => {
+        const recovered = dom.headLinks.find(
+          link => link.href === '/assets/OwnGallery-iso.css' && link.sheet != null,
+        )
+        assert.ok(recovered, 'shared cacheKey should preload recovered CSS before resolving')
+        return defineComponent({
+          render: () => h('div', { 'data-own-shared': 'true' }, 'own-shared'),
+        })
+      },
+      onLoadError: err => sharedOwnErrors.push(err),
+    })
+
+    const AppStarterModal = defineRecoverableAsyncModal({
+      cacheKey: 'AppStarter-iso',
+      loader: async () => defineComponent({
+        render: () => h('div', { 'data-app-starter': 'true' }, 'app-starter'),
+      }),
+      onLoadError: err => appStarterErrors.push(err),
+    })
+
+    const UnkeyedModal = defineRecoverableAsyncModal({
+      loader: async () => defineComponent({
+        render: () => h('div', { 'data-unkeyed': 'true' }, 'unkeyed'),
+      }),
+      onLoadError: err => unkeyedErrors.push(err),
+    })
+
+    // 1. OwnGallery CSS 503 failure stays isolated while OwnGallery remains 503
+    const ownFailHtml = await renderToString(createSSRApp({ render: () => h(OwnGalleryFromStyle) }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(ownFailHtml, '<!---->')
+    assert.equal(ownErrors.length, 1)
+
+    // 2. AppStarter and unkeyed modal open cleanly without requesting OwnGallery's failed CSS
+    const appStarterHtml = await renderToString(createSSRApp({ render: () => h(AppStarterModal) }))
+    const unkeyedHtml = await renderToString(createSSRApp({ render: () => h(UnkeyedModal) }))
+    assert.match(appStarterHtml, /data-app-starter="true"/)
+    assert.match(unkeyedHtml, /data-unkeyed="true"/)
+    assert.equal(appStarterErrors.length, 0)
+    assert.equal(unkeyedErrors.length, 0)
+    assert.deepEqual(dom.insertedHrefs, [])
+
+    // 3. OwnGallery CSS recovers -> another caller with matching cacheKey recovers it and mounts
+    failHrefs.delete('/assets/OwnGallery-iso.css')
+    const sharedOwnHtml = await renderToString(createSSRApp({ render: () => h(OwnGalleryFromIconEditor) }))
+    assert.equal(sharedOwnErrors.length, 0)
+    assert.deepEqual(dom.insertedHrefs, ['/assets/OwnGallery-iso.css'])
+    assert.match(sharedOwnHtml, /data-own-shared="true"/)
+  }
+  finally {
+    if (originalDocument === undefined)
+      delete (globalThis as { document?: unknown }).document
+    else
+      (globalThis as { document?: unknown }).document = originalDocument
+  }
+})
+
+test('defineRecoverableAsyncModal preserves in-flight stylesheet links during overlapping recoveries and concurrent modal opens', async () => {
+  const failHrefs = new Set(['/assets/AppStarter-overlap.css'])
+  const delayedHrefs = new Set<string>()
+  const dom = createDomStub(failHrefs, delayedHrefs)
+  const originalDocument = (globalThis as { document?: unknown }).document
+  ;(globalThis as { document?: unknown }).document = dom.documentStub
+
+  try {
+    const appStarterErrors: Error[] = []
+    const editItemErrors: Error[] = []
+    let appStarterAttempts = 0
+
+    const AppStarter = defineRecoverableAsyncModal({
+      cacheKey: 'AppStarter-overlap',
+      loader: async () => {
+        appStarterAttempts += 1
+        if (appStarterAttempts === 1) {
+          const deadLink = dom.makeLink('/assets/AppStarter-overlap.css')
+          deadLink.rel = 'stylesheet'
+          deadLink.sheet = { cssRules: [] }
+          dom.headLinks.push(deadLink)
+          throw new Error('Unable to preload CSS for /assets/AppStarter-overlap.css')
+        }
+        const loaded = dom.headLinks.find(
+          link => link.href === '/assets/AppStarter-overlap.css' && link.sheet != null,
+        )
+        assert.ok(loaded, 'AppStarter stylesheet must be loaded before resolving')
+        return defineComponent({
+          render: () => h('div', { 'data-app-overlap': 'true' }, 'app-ok'),
+        })
+      },
+      onLoadError: err => appStarterErrors.push(err),
+    })
+
+    const EditItem = defineRecoverableAsyncModal({
+      cacheKey: 'EditItem-overlap',
+      loader: async () => {
+        const okLink = dom.makeLink('/assets/EditItem-overlap.css')
+        okLink.rel = 'stylesheet'
+        okLink.sheet = { cssRules: [{}] }
+        dom.headLinks.push(okLink)
+        return defineComponent({
+          render: () => h('div', { 'data-edit-overlap': 'true' }, 'edit-ok'),
+        })
+      },
+      onLoadError: err => editItemErrors.push(err),
+    })
+
+    // 1. Initial AppStarter CSS 503 failure
+    const failHtml = await renderToString(createSSRApp({ render: () => h(AppStarter) }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(failHtml, '<!---->')
+    assert.equal(appStarterErrors.length, 1)
+    assert.deepEqual(dom.removedHrefs, ['/assets/AppStarter-overlap.css'])
+
+    // 2. Reopen AppStarter with delayed CSS 200, then overlap a second AppStarter open and an EditItem open
+    failHrefs.delete('/assets/AppStarter-overlap.css')
+    delayedHrefs.add('/assets/AppStarter-overlap.css')
+
+    const firstRecoveryPromise = renderToString(createSSRApp({ render: () => h(AppStarter) }))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(dom.pendingDelayedLinks.length, 1)
+    const inFlightLink = dom.pendingDelayedLinks[0]
+
+    const overlappingRecoveryPromise = renderToString(createSSRApp({ render: () => h(AppStarter) }))
+    const concurrentEditItemHtml = await renderToString(createSSRApp({ render: () => h(EditItem) }))
+
+    assert.match(concurrentEditItemHtml, /data-edit-overlap="true"/)
+    assert.equal(editItemErrors.length, 0)
+    // In-flight <link> was neither duplicated nor removed while overlapping call arrived
+    assert.equal(dom.insertedHrefs.length, 1)
+    assert.deepEqual(dom.removedHrefs, ['/assets/AppStarter-overlap.css'])
+    assert.ok(dom.headLinks.includes(inFlightLink))
+
+    // 3. Finish delayed stylesheet load -> both overlapping AppStarter opens resolve and render
+    inFlightLink.trigger('load')
+    const [firstRecoveredHtml, secondRecoveredHtml] = await Promise.all([
+      firstRecoveryPromise,
+      overlappingRecoveryPromise,
+    ])
+    assert.match(firstRecoveredHtml, /data-app-overlap="true"/)
+    assert.match(secondRecoveredHtml, /data-app-overlap="true"/)
+    assert.equal(appStarterErrors.length, 1)
+    assert.deepEqual(dom.removedHrefs, ['/assets/AppStarter-overlap.css'])
+  }
+  finally {
+    if (originalDocument === undefined)
+      delete (globalThis as { document?: unknown }).document
+    else
+      (globalThis as { document?: unknown }).document = originalDocument
   }
 })

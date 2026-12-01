@@ -120,6 +120,7 @@ const appStarterVisible = computed({
 })
 
 const AppStarter = defineRecoverableAsyncModal({
+  cacheKey: 'AppStarter',
   loader: () => import('./components/AppStarter/index.vue'),
   onLoadError: () => {
     notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
@@ -129,6 +130,7 @@ const AppStarter = defineRecoverableAsyncModal({
 })
 
 const EditItem = defineRecoverableAsyncModal({
+  cacheKey: 'EditItem',
   loader: () => import('./components/EditItem/index.vue'),
   onLoadError: () => {
     notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))

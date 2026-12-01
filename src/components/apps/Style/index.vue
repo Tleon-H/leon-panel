@@ -76,6 +76,7 @@ const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
 
 const OwnGallery = defineRecoverableAsyncModal({
+  cacheKey: 'OwnGallery',
   loader: () => import('@/components/apps/OwnGallery/index.vue'),
   onLoadError: () => {
     notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
@@ -84,6 +85,7 @@ const OwnGallery = defineRecoverableAsyncModal({
 })
 
 const PublicGallery = defineRecoverableAsyncModal({
+  cacheKey: 'PublicGallery',
   loader: () => import('@/components/apps/PublicGallery/index.vue'),
   onLoadError: () => {
     notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
