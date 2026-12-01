@@ -71,6 +71,6 @@ type BootLeaseStore interface {
 	// GetBootLease reads the lease state. A missing key gives no evidence of retirement.
 	GetBootLease(bootID string) (BootLeaseState, error)
 
-	// RetireBootLease replaces the lease with a marker on graceful shutdown or boot rotation.
+	// RetireBootLease records a marker that takes precedence over any live lease.
 	RetireBootLease(bootID string, ttl time.Duration) error
 }

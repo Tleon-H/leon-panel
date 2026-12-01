@@ -32,8 +32,8 @@ const (
 	// Peers using shared Redis rely on that boot's lease and retirement marker.
 	EphemeralTokenPrefix = "ep_"
 
-	// BootLivenessKeyPrefix is the isolated top-level Redis key prefix for instance boot leases.
-	// Boot leases live strictly outside the CUserToken hash and use native Redis TTL.
+	// BootLivenessKeyPrefix is the top-level Redis key prefix for boot leases and retirement markers.
+	// Both live outside the CUserToken hash and use native Redis TTL.
 	BootLivenessKeyPrefix = "session_boot_lease:"
 
 	rememberTokenHexLen  = 64
@@ -47,7 +47,7 @@ const (
 
 	// SessionDefaultTTL is the lifetime of a non-remembered login session.
 	SessionDefaultTTL = 12 * time.Hour
-	// Keep retirement evidence through the last temporary session's rounded expiry.
+	// Keep retirement evidence beyond the last issued session's rounded expiry.
 	bootRetirementTTL = SessionDefaultTTL + time.Minute
 
 	// RememberSessionTTL is the persisted lifetime of a "Remember Login" session.
@@ -248,8 +248,7 @@ func IsValidClientToken(cToken string) bool {
 	return ClassifyClientToken(cToken) != ClientTokenInvalid
 }
 
-// BootLivenessKey returns the unprefixed top-level Redis boot-lease key suffix for bootID.
-// When using a Redis BootLeaseStore, call leaseStore.BootLeaseKey(bootID) for the full prefixed key.
+// BootLivenessKey returns the unprefixed Redis key used for retirement and by earlier preview leases.
 func BootLivenessKey(bootID string) string {
 	return BootLivenessKeyPrefix + bootID
 }
@@ -269,6 +268,11 @@ func (g *TokenGuard) IsCurrentBootEphemeralToken(cToken string) bool {
 		return false
 	}
 	return bootID == g.CurrentBootID()
+}
+
+// IsCurrentBootEphemeralToken reports whether the default guard can still issue this token.
+func IsCurrentBootEphemeralToken(cToken string) bool {
+	return defaultGuard.IsCurrentBootEphemeralToken(cToken)
 }
 
 // StartBootLiveness registers this guard's boot ID in a dedicated isolated Redis boot-lease keyspace

@@ -743,7 +743,41 @@ func TestPeerBootLeaseLossIsRetryableThroughHTTP(t *testing.T) {
 	if err := clientCache.RetireBootLease(boot, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	if err := clientCache.SetBootLease(boot, time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	assertCode(1001)
+}
+
+type rotatingSessionCache struct {
+	cache.Cacher[string]
+}
+
+func (c rotatingSessionCache) Set(key, value string, ttl time.Duration) {
+	sessionguard.RotateBootID()
+	c.Cacher.Set(key, value, ttl)
+}
+
+func TestTemporaryLoginDoesNotReturnSessionWrittenAfterBootRotation(t *testing.T) {
+	env := setupPR1AEnv(t)
+	addr := startRouterMiniRESPServer(t)
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+	global.UserToken = cache.NewRedisCache[models.User](rdb, "login_rotation:UserToken", time.Minute, 0)
+	clientCache := cache.NewRedisCache[string](rdb, "login_rotation:CUserToken", time.Hour, 0)
+	global.CUserToken = rotatingSessionCache{clientCache}
+	user := models.User{Username: "temporary_login_user", Password: cmn.PasswordEncryption("fixture-password"), Status: 1, Role: 2}
+	if err := env.db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	const request = `{"username":"temporary_login_user","password":"fixture-password","remember":false}`
+	if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(-1) || response["data"] != nil {
+		t.Fatalf("expected a retry without session data after rotation: %#v", response)
+	}
+	global.CUserToken = clientCache
+	if _, response := env.postJSON(t, "/api/login", "", request); response["code"] != float64(0) {
+		t.Fatalf("temporary sign-in failed after rotation: %#v", response)
+	}
 }
 
 func startRouterMiniRESPServer(t *testing.T) string {

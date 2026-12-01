@@ -210,6 +210,11 @@ func (l LoginApi) Login(c *gin.Context) {
 		}
 	} else {
 		global.CUserToken.Set(cToken, bToken, sessionguard.SessionDefaultTTL)
+		// Only return a shared session if its expiry was set before any retirement of this boot.
+		if global.CUserToken.IsShared() && !sessionguard.IsCurrentBootEphemeralToken(cToken) {
+			apiReturn.Error(c, "The sign-in instance changed. Please retry.")
+			return
+		}
 	}
 
 	c.Set("userInfo", info)

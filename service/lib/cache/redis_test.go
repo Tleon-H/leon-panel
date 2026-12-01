@@ -220,7 +220,7 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	// 4. Boot leases live in an isolated top-level keyspace with native Redis TTL.
 	bootID := "0123456789abcdef"
 	leaseKey := c.BootLeaseKey(bootID)
-	if leaseKey != "app:session_boot_lease:"+bootID {
+	if leaseKey != "app:session_boot_lease:"+bootID+":active" {
 		t.Fatalf("unexpected boot lease key %q", leaseKey)
 	}
 	if err := c.SetBootLease(bootID, 120*time.Millisecond); err != nil {
@@ -259,4 +259,26 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseRetired {
 		t.Fatalf("expected explicit retirement, got state=%v err=%v", state, err)
 	}
+}
+
+func TestBootLeaseTransitionFromPreviewKey(t *testing.T) {
+	_, addr := startTestRESPServer(t)
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+	c := NewRedisCache[string](rdb, "app:CUserToken", time.Hour, 0)
+	const bootID = "0123456789abcdef"
+	// Earlier previews used this key for both live leases and retirement markers.
+	legacyKey := "app:session_boot_lease:" + bootID
+	setPreview := func(value string, want BootLeaseState) {
+		t.Helper()
+		if err := rdb.Set(context.Background(), legacyKey, value, time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if state, err := c.GetBootLease(bootID); err != nil || state != want {
+			t.Fatalf("preview state: got %v and error %v, want %v", state, err, want)
+		}
+	}
+	setPreview("", BootLeaseRetired)
+	// An old live value alone is ambiguous and cannot authorize a session after cutover.
+	setPreview("1", BootLeaseMissing)
 }

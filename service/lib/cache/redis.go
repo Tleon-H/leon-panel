@@ -212,6 +212,11 @@ func (r *RedisCacheStruct[T]) IsShared() bool {
 // BootLeaseKey returns a dedicated top-level Redis key completely outside r.HashKey so client
 // session operations (HGET/HDEL/DEL on CUserToken) can never read, modify, or delete boot leases.
 func (r *RedisCacheStruct[T]) BootLeaseKey(bootID string) string {
+	return r.BootRetirementKey(bootID) + ":active"
+}
+
+// BootRetirementKey retains the previous key so existing empty retirement markers remain valid.
+func (r *RedisCacheStruct[T]) BootRetirementKey(bootID string) string {
 	prefix := strings.TrimSuffix(r.HashKey, "CUserToken")
 	if prefix == r.HashKey && prefix != "" && !strings.HasSuffix(prefix, ":") {
 		prefix += ":"
@@ -221,35 +226,51 @@ func (r *RedisCacheStruct[T]) BootLeaseKey(bootID string) string {
 
 // SetBootLease stores or refreshes an instance boot lease as a top-level Redis string key with native Redis TTL.
 func (r *RedisCacheStruct[T]) SetBootLease(bootID string, ttl time.Duration) error {
-	return r.writeBootLease(bootID, "1", ttl)
+	return r.writeBootLease(bootID, r.BootLeaseKey(bootID), "1", ttl)
 }
 
-// GetBootLease reads the state in one GET while allowing existing live leases to expire normally.
+// GetBootLease reads the active lease before the retirement marker in the same pipeline.
+// A confirmed retirement that precedes the marker read wins over any active value. If the
+// marker is absent, the active lease read provides the decision point for an overlapping retirement.
 func (r *RedisCacheStruct[T]) GetBootLease(bootID string) (BootLeaseState, error) {
-	val, err := r.Redis.Get(r.Ctx, r.BootLeaseKey(bootID)).Result()
-	if errors.Is(err, redis.Nil) {
-		return BootLeaseMissing, nil
-	}
-	if err != nil {
+	pipe := r.Redis.Pipeline()
+	active := pipe.Get(r.Ctx, r.BootLeaseKey(bootID))
+	retired := pipe.Get(r.Ctx, r.BootRetirementKey(bootID))
+	_, err := pipe.Exec(r.Ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
 		return BootLeaseMissing, err
 	}
-	switch val {
-	case "1":
-		return BootLeaseActive, nil
-	case "":
-		return BootLeaseRetired, nil
-	default:
+	marker, err := retired.Result()
+	if err == nil {
+		switch marker {
+		case "":
+			return BootLeaseRetired, nil
+		case "1":
+			// A previous build's active value could have overwritten its own marker.
+			return BootLeaseMissing, nil
+		default:
+			return BootLeaseMissing, errors.New("invalid boot retirement state")
+		}
+	}
+	if !errors.Is(err, redis.Nil) {
+		return BootLeaseMissing, err
+	}
+	if errors.Is(active.Err(), redis.Nil) {
+		return BootLeaseMissing, nil
+	}
+	if active.Val() != "1" {
 		return BootLeaseMissing, errors.New("invalid boot lease state")
 	}
+	return BootLeaseActive, nil
 }
 
 // RetireBootLease records explicit retirement for the remaining lifetime of the boot's sessions.
 func (r *RedisCacheStruct[T]) RetireBootLease(bootID string, ttl time.Duration) error {
 	// An empty value also reads as inactive to builds that only know live leases.
-	return r.writeBootLease(bootID, "", ttl)
+	return r.writeBootLease(bootID, r.BootRetirementKey(bootID), "", ttl)
 }
 
-func (r *RedisCacheStruct[T]) writeBootLease(bootID, value string, ttl time.Duration) error {
+func (r *RedisCacheStruct[T]) writeBootLease(bootID, key, value string, ttl time.Duration) error {
 	if bootID == "" || ttl <= 0 {
 		return errors.New("invalid boot lease parameters")
 	}
@@ -257,7 +278,7 @@ func (r *RedisCacheStruct[T]) writeBootLease(bootID, value string, ttl time.Dura
 	// Bound each operation, including connection acquisition and retries.
 	ctx, cancel := context.WithTimeout(r.Ctx, 2*time.Second)
 	defer cancel()
-	return r.Redis.Set(ctx, r.BootLeaseKey(bootID), value, ttl).Err()
+	return r.Redis.Set(ctx, key, value, ttl).Err()
 }
 
 // Flush 删除当前实例命名空间对应的 Hash 键，并返回底层 Redis 错误供调用方检测与重试

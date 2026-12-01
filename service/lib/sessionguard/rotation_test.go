@@ -1620,7 +1620,7 @@ func TestRememberedSessionSurvivesRestartWithPersistentRedis(t *testing.T) {
 }
 
 func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
-	_, addr := startMiniRESPServer(t)
+	srv, addr := startMiniRESPServer(t)
 
 	dbPath := filepath.Join(t.TempDir(), "multi_inst_ephemeral.db")
 	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{NamingStrategy: schema.NamingStrategy{SingularTable: true}})
@@ -1697,9 +1697,28 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	if state, err := cCacheB.GetBootLease(bootA); err != nil || state != cache.BootLeaseActive {
 		t.Fatalf("expected Instance A lease to be active before shutdown: state=%v err=%v", state, err)
 	}
+	if err := cCacheA.SetBootLease(bootA, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveActive {
+		t.Fatalf("peer rejected the session after a normal renewal: status=%v err=%v", st, err)
+	}
+	renewalStarted := make(chan struct{})
+	finishRenewal := make(chan struct{})
+	renewalResult := make(chan error, 1)
+	go func() {
+		close(renewalStarted)
+		<-finishRenewal
+		renewalResult <- cCacheA.SetBootLease(bootA, 10*time.Second)
+	}()
+	<-renewalStarted
 	stopA()
+	close(finishRenewal)
+	if err := <-renewalResult; err != nil {
+		t.Fatal(err)
+	}
 	if state, err := cCacheB.GetBootLease(bootA); err != nil || state != cache.BootLeaseRetired {
-		t.Fatalf("expected Instance A boot to be marked retired on shutdown: state=%v err=%v", state, err)
+		t.Fatalf("expected Instance A boot to remain retired after the pending renewal: state=%v err=%v", state, err)
 	}
 	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
 		t.Fatalf("Instance B accepted ephemeral token after Instance A shut down: status=%v err=%v", st, err)
@@ -1734,6 +1753,10 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 	}
 	if state, err := cCacheB.GetBootLease(restartedA.CurrentBootID()); err != nil || state != cache.BootLeaseActive {
 		t.Fatalf("peer could not see the new boot lease after rotation: state=%v err=%v", state, err)
+	}
+	srv.AdvanceClock(SessionDefaultTTL)
+	if state, err := cCacheB.GetBootLease(bootA); err != nil || state != cache.BootLeaseRetired {
+		t.Fatalf("retirement must outlast temporary sessions: state=%v err=%v", state, err)
 	}
 }
 
@@ -1773,7 +1796,7 @@ func TestSharedRedisTemporarySessionWindowWithoutRetirement(t *testing.T) {
 				defer stop()
 				heartbeatStopped := issuer.bootLivenessStop
 				srv.AdvanceClock(leaseAge)
-				leaseKey := clientCache.BootLeaseKey(boot)
+				leaseKey := clientCache.BootRetirementKey(boot)
 				srv.SetStringWriteError(leaseKey, "fixture error: "+token+" "+user.Token+" "+user.Username)
 				var logs bytes.Buffer
 				writer := log.Writer()
