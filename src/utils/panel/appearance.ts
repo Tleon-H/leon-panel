@@ -1346,7 +1346,7 @@ export function resolveHomepageThemeVars(
   const chromeTextShadow = useChromeShadow ? '0 2px 16px rgba(0, 0, 0, 0.55)' : 'none'
   const smallTitleShadow = useChromeShadow ? '0 1px 3px rgba(0, 0, 0, 0.88)' : 'none'
 
-  const searchBackground = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
+  const searchSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
     : effectivePaletteSurface === 'obsidian-slate'
       ? '#14171f'
@@ -1364,7 +1364,7 @@ export function resolveHomepageThemeVars(
                   ? 'rgba(255, 252, 246, 0.90)'
                   : LEGACY_DEFAULT_CARD_BG
 
-  const searchIsLight = isLightColor(searchBackground, canvasFallback)
+  const searchIsLight = isLightColor(searchSurface, canvasFallback)
   const searchTextColor = searchIsLight ? '#0f172a' : '#f8fafc'
   const searchBorderColor = effectivePaletteSurface === 'obsidian-slate'
     ? 'rgba(255, 255, 255, 0.11)'
@@ -1388,9 +1388,13 @@ export function resolveHomepageThemeVars(
                       ? 'rgba(147, 197, 253, 0.36)'
                       : 'rgba(255, 255, 255, 0.42)'
   const searchPlaceholderColor = searchIsLight ? '#64748b' : '#94a3b8'
+  const searchRange = compositeBackgroundRange(searchSurface, wallpaperRange)
+  const searchBackground = resolveTextBackground(searchTextColor, searchRange)
+    ?? resolveTextBackground(searchPlaceholderColor, searchRange)
+    ?? searchSurface
 
   const useLightControl = isLightCanvas || (colorMode === 'light' && isLightCard)
-  const controlBackground = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
+  const controlSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
     : effectivePaletteSurface === 'obsidian-slate'
       ? '#14171f'
@@ -1405,8 +1409,10 @@ export function resolveHomepageThemeVars(
               : effectivePaletteSurface === 'midnight-graphite'
                 ? 'rgba(17, 21, 28, 0.88)'
                 : LEGACY_DEFAULT_CARD_BG
-  const controlIsLight = isLightColor(controlBackground, canvasFallback)
+  const controlIsLight = isLightColor(controlSurface, canvasFallback)
   const controlTextColor = controlIsLight ? '#09090b' : '#f8fafc'
+  const controlBackground = resolveTextBackground(controlTextColor, compositeBackgroundRange(controlSurface, wallpaperRange))
+    ?? controlSurface
   const controlBorderColor = effectivePaletteSurface === 'obsidian-slate'
     ? 'rgba(255, 255, 255, 0.11)'
     : effectivePaletteSurface === 'alabaster-paper'

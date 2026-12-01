@@ -1260,6 +1260,12 @@ test('unmarked uploaded, URL, and imported wallpapers protect default text at ei
       const customTitle = resolveSmallTitleColor(legacy, mode)
       assert.equal(customTitle, '#334155')
       assert.ok(contrastRatio(customTitle, resolveTextBackground(customTitle, theme.wallpaperRange) ?? '#000000') >= 4.5)
+      const legacyTheme = resolveHomepageThemeVars(legacy, mode)
+      for (const wallpaper of theme.wallpaperRange) {
+        assert.ok(contrastRatio(legacyTheme.searchTextColor, legacyTheme.searchBackground, wallpaper) >= 4.5)
+        assert.ok(contrastRatio(legacyTheme.cssVars['--leon-search-placeholder'], legacyTheme.searchBackground, wallpaper) >= 4.5)
+        assert.ok(contrastRatio(legacyTheme.controlTextColor, legacyTheme.controlBackground, wallpaper) >= 4.5)
+      }
     }
   }
 })
