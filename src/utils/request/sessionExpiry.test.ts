@@ -130,6 +130,23 @@ test('callers without a session check still leave on 1000 and 1001', () => {
   keptInput(missing)
 })
 
+test('a retryable lease response keeps the temporary login available for retry', () => {
+  const current = page()
+  const initial = beginHomeListLoad(current.list, token, 'refresh')
+  current.list = initial.state
+  deliver(current, { id: initial.requestId as number, identity: token }, 1200)
+  assert.equal(current.token, token)
+  assert.equal(current.route, '/')
+  assert.deepEqual(current.forgotten, [])
+  assert.deepEqual(current.effects, [])
+
+  const retry = beginHomeListLoad(current.list, token, 'refresh')
+  current.list = retry.state
+  deliver(current, { id: retry.requestId as number, identity: token }, 0, refreshed)
+  assert.equal(current.token, token)
+  assert.deepEqual(current.list.items, refreshed)
+})
+
 test('a superseded homepage 1001 or 1000 does not leave the newer successful session', () => {
   const current = page()
   const failedRefresh = beginHomeListLoad(current.list, token, 'refresh')

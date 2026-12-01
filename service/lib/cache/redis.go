@@ -227,29 +227,32 @@ func (r *RedisCacheStruct[T]) SetBootLease(bootID string, ttl time.Duration) err
 	return r.Redis.Set(r.Ctx, r.BootLeaseKey(bootID), "1", ttl).Err()
 }
 
-// HasBootLease checks whether bootID's top-level Redis boot lease exists.
-// Authoritative absence/expiry (redis.Nil) returns (false, nil); transient Redis/network errors
-// return (false, err). Never manually deletes keys on read, avoiding races with keepalive refresh.
-func (r *RedisCacheStruct[T]) HasBootLease(bootID string) (bool, error) {
-	if bootID == "" {
-		return false, nil
-	}
+// GetBootLease reads the state in one GET while allowing existing live leases to expire normally.
+func (r *RedisCacheStruct[T]) GetBootLease(bootID string) (BootLeaseState, error) {
 	val, err := r.Redis.Get(r.Ctx, r.BootLeaseKey(bootID)).Result()
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return false, nil
-		}
-		return false, err
+	if errors.Is(err, redis.Nil) {
+		return BootLeaseMissing, nil
 	}
-	return val != "", nil
+	if err != nil {
+		return BootLeaseMissing, err
+	}
+	switch val {
+	case "1":
+		return BootLeaseActive, nil
+	case "":
+		return BootLeaseRetired, nil
+	default:
+		return BootLeaseMissing, errors.New("invalid boot lease state")
+	}
 }
 
-// DeleteBootLease removes bootID's dedicated top-level Redis boot lease on graceful shutdown or boot rotation.
-func (r *RedisCacheStruct[T]) DeleteBootLease(bootID string) error {
-	if bootID == "" {
-		return nil
+// RetireBootLease records explicit retirement for the remaining lifetime of the boot's sessions.
+func (r *RedisCacheStruct[T]) RetireBootLease(bootID string, ttl time.Duration) error {
+	if bootID == "" || ttl <= 0 {
+		return errors.New("invalid boot lease parameters")
 	}
-	return r.Redis.Del(r.Ctx, r.BootLeaseKey(bootID)).Err()
+	// An empty value also reads as inactive to builds that only know live leases.
+	return r.Redis.Set(r.Ctx, r.BootLeaseKey(bootID), "", ttl).Err()
 }
 
 // Flush 删除当前实例命名空间对应的 Hash 键，并返回底层 Redis 错误供调用方检测与重试

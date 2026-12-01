@@ -52,8 +52,15 @@ type Cacher[T any] interface {
 	Flush() error
 }
 
-// BootLeaseStore manages dedicated top-level Redis instance boot-lease keys with native Redis TTL,
-// completely isolated from client session hash keyspaces (such as CUserToken).
+type BootLeaseState int
+
+const (
+	BootLeaseMissing BootLeaseState = iota
+	BootLeaseActive
+	BootLeaseRetired
+)
+
+// BootLeaseStore manages isolated Redis boot leases and explicit retirement markers.
 type BootLeaseStore interface {
 	// BootLeaseKey returns the isolated top-level Redis key for bootID.
 	BootLeaseKey(bootID string) string
@@ -61,11 +68,9 @@ type BootLeaseStore interface {
 	// SetBootLease creates or refreshes the boot lease using native Redis TTL.
 	SetBootLease(bootID string, ttl time.Duration) error
 
-	// HasBootLease checks whether bootID's lease exists in Redis.
-	// Authoritative absence/expiry returns (false, nil); transient Redis errors return (false, err)
-	// and never delete the lease key on read.
-	HasBootLease(bootID string) (bool, error)
+	// GetBootLease reads the lease state. A missing key gives no evidence of retirement.
+	GetBootLease(bootID string) (BootLeaseState, error)
 
-	// DeleteBootLease explicitly removes bootID's lease on graceful shutdown or boot rotation.
-	DeleteBootLease(bootID string) error
+	// RetireBootLease replaces the lease with a marker on graceful shutdown or boot rotation.
+	RetireBootLease(bootID string, ttl time.Duration) error
 }

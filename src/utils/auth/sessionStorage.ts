@@ -186,18 +186,16 @@ export function shouldPersistAccountSession(remember: boolean | undefined): bool
   return remember !== false
 }
 
-// Treat HTTP 2xx with code 0 (revoked), 1001 (already expired/revoked), or 1000 (missing/invalid)
-// as safely revoked on the server. Network failures, HTTP errors, and backend DB/cache errors (e.g. 1200)
-// return false so callers never silently drop a saved account while its server session may still be active.
+// Require an explicit confirmation from a server that can revoke persisted sessions.
+// Older servers can reply with a bare success even when their cache never held the token.
 export function classifyLogoutTokenResponse(input: {
   ok: boolean
   code?: unknown
   msg?: unknown
+  revoked?: unknown
 }): LogoutTokenResult {
-  const message = (typeof input.msg === 'string' && input.msg.trim() !== '') ? input.msg.trim() : undefined
-  if (!input.ok)
-    return { revoked: false, message }
-  if (input.code === 0 || input.code === 1001 || input.code === 1000)
-    return { revoked: true, message }
-  return { revoked: false, message }
+  if (input.code === 0)
+    return { revoked: input.ok && input.revoked === true, message: undefined }
+  const message = typeof input.msg === 'string' ? input.msg.trim() : ''
+  return { revoked: false, message: message || undefined }
 }

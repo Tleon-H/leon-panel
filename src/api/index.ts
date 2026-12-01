@@ -10,23 +10,18 @@ export function login<T>(data: Login.LoginReqest) {
   })
 }
 
-export function logout<T>() {
-  return post<T>({
-    url: '/logout',
-  })
-}
-
 export async function logoutToken(token: string): Promise<LogoutTokenResult> {
   try {
     const response = await fetch(`${import.meta.env.VITE_GLOB_API_URL}/logout`, {
       method: 'POST',
       headers: { token },
     })
-    const body = await response.json().catch(() => null) as { code?: unknown; msg?: unknown } | null
+    const body = await response.json() as { code?: unknown; msg?: unknown; data?: { revoked?: unknown } } | null
     return classifyLogoutTokenResponse({
       ok: response.ok,
       code: body?.code,
       msg: body?.msg,
+      revoked: body?.data?.revoked,
     })
   }
   catch {

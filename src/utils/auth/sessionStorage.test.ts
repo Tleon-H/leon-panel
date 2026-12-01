@@ -183,28 +183,30 @@ test('removeStoredAuthState clears according to scope and corrupt/expired envelo
   assert.equal(session.getItem(AUTH_TAB_LOGGED_OUT_KEY), null)
 })
 
-test('UserInfo ordinary logout and AccountSwitch forget handle business -1 failure and succeed on retry', () => {
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0 }), { revoked: true, message: undefined })
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: true, message: 'Login expired' })
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1000 }), { revoked: true, message: undefined })
-
+test('logout confirmation requires HTTP success, code zero and a boolean revocation acknowledgement', () => {
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, revoked: true }), { revoked: true, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, msg: 'OK' }), { revoked: false, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 0, revoked: 'true' }), { revoked: false, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1001, msg: 'Login expired' }), { revoked: false, message: 'Login expired' })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1000 }), { revoked: false, message: undefined })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: 1200, msg: 'db error' }), { revoked: false, message: 'db error' })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: -1, msg: 'Failed to revoke session from cache' }), { revoked: false, message: 'Failed to revoke session from cache' })
   assert.deepEqual(classifyLogoutTokenResponse({ ok: true, code: undefined }), { revoked: false, message: undefined })
-  assert.deepEqual(classifyLogoutTokenResponse({ ok: false, code: 0 }), { revoked: false, message: undefined })
+  assert.deepEqual(classifyLogoutTokenResponse({ ok: false, code: 0, revoked: true }), { revoked: false, message: undefined })
+})
 
-  // Simulate UserInfo ordinary logout: business -1 error keeps local session intact; retry with code 0 clears it.
+test('ordinary logout and account removal preserve remembered state until the new server confirms revocation', () => {
   const local = memoryStorage()
   const session = memoryStorage()
   writeStoredAuthState({
-    token: 'ep_user_token',
+    token: 'rm_admin',
     userInfo: { id: 1, username: 'admin@leon.local', name: 'Admin', role: 1 },
     visitMode: 0,
     remember: true,
   }, { local, session })
 
-  const attemptUserInfoLogout = (resp: { code: number; msg?: string }) => {
-    const result = classifyLogoutTokenResponse({ ok: true, code: resp.code, msg: resp.msg })
+  const attemptUserInfoLogout = (resp: { code: number; msg?: string; revoked?: boolean }) => {
+    const result = classifyLogoutTokenResponse({ ok: true, ...resp })
     if (!result.revoked)
       return { cleared: false, error: result.message || 'logoutFailed' }
     removeStoredAuthState({ local, session }, 'all')
@@ -214,16 +216,17 @@ test('UserInfo ordinary logout and AccountSwitch forget handle business -1 failu
   const failedOrdinary = attemptUserInfoLogout({ code: -1, msg: 'Failed to revoke session from cache' })
   assert.equal(failedOrdinary.cleared, false)
   assert.equal(failedOrdinary.error, 'Failed to revoke session from cache')
-  assert.equal(readStoredAuthState({ local, session })?.token, 'ep_user_token')
+  assert.equal(attemptUserInfoLogout({ code: 0, msg: 'OK' }).cleared, false)
+  assert.equal(attemptUserInfoLogout({ code: 1001, msg: 'Login expired' }).cleared, false)
+  assert.equal(readStoredAuthState({ local, session })?.token, 'rm_admin')
 
-  const retriedOrdinary = attemptUserInfoLogout({ code: 0 })
+  const retriedOrdinary = attemptUserInfoLogout({ code: 0, revoked: true })
   assert.equal(retriedOrdinary.cleared, true)
   assert.equal(readStoredAuthState({ local, session }), null)
 
-  // Simulate AccountSwitch forget: business -1 error keeps saved account; retry with code 0 removes it.
   let savedList = rememberAccount([], { id: 1, username: 'admin@leon.local', name: 'Admin', role: 1, token: 'rm_admin' })
-  const attemptAccountSwitchForget = (id: number, resp: { code: number; msg?: string }) => {
-    const result = classifyLogoutTokenResponse({ ok: true, code: resp.code, msg: resp.msg })
+  const attemptAccountSwitchForget = (id: number, resp: { code: number; msg?: string; revoked?: boolean }) => {
+    const result = classifyLogoutTokenResponse({ ok: true, ...resp })
     if (!result.revoked)
       return { forgotten: false, error: result.message || 'forgetFailed' }
     savedList = forgetAccount(savedList, id)
@@ -232,9 +235,11 @@ test('UserInfo ordinary logout and AccountSwitch forget handle business -1 failu
 
   const failedSwitch = attemptAccountSwitchForget(1, { code: -1, msg: 'cache error' })
   assert.equal(failedSwitch.forgotten, false)
+  assert.equal(attemptAccountSwitchForget(1, { code: 0, msg: 'OK' }).forgotten, false)
+  assert.equal(attemptAccountSwitchForget(1, { code: 1001, msg: 'Login expired' }).forgotten, false)
   assert.equal(savedList.length, 1)
 
-  const retriedSwitch = attemptAccountSwitchForget(1, { code: 0 })
+  const retriedSwitch = attemptAccountSwitchForget(1, { code: 0, revoked: true })
   assert.equal(retriedSwitch.forgotten, true)
   assert.equal(savedList.length, 0)
 })
@@ -272,7 +277,7 @@ test('login view, auth store, UserInfo, AccountSwitch, api, and locales wire Rem
   assert.match(loginView, /authStore\.setToken\(session\.token, true\)/)
 
   const userInfo = source('src/components/apps/UserInfo/index.vue')
-  assert.match(userInfo, /classifyLogoutTokenResponse/)
+  assert.match(userInfo, /const result = await logoutToken\(token\)/)
   assert.match(userInfo, /if \(!result\.revoked\)/)
   assert.match(userInfo, /settingUserInfo\.logoutFailed/)
   const logoutFn = userInfo.slice(userInfo.indexOf('async function logoutApi()'), userInfo.indexOf('function handleSaveInfo()'))
@@ -289,6 +294,7 @@ test('login view, auth store, UserInfo, AccountSwitch, api, and locales wire Rem
 
   const apiIndex = source('src/api/index.ts')
   assert.match(apiIndex, /classifyLogoutTokenResponse/)
+  assert.match(apiIndex, /revoked: body\?\.data\?\.revoked/)
 
   const authHelper = source('src/store/modules/auth/helper.ts')
   assert.match(authHelper, /readStoredAuthState/)

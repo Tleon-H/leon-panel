@@ -47,6 +47,8 @@ const (
 
 	// SessionDefaultTTL is the lifetime of a non-remembered login session.
 	SessionDefaultTTL = 12 * time.Hour
+	// Keep retirement evidence through the last temporary session's rounded expiry.
+	bootRetirementTTL = SessionDefaultTTL + time.Minute
 
 	// RememberSessionTTL is the persisted lifetime of a "Remember Login" session.
 	RememberSessionTTL = 30 * 24 * time.Hour
@@ -89,10 +91,10 @@ const (
 type TokenGuard struct {
 	mu                  sync.Mutex
 	bootID              string
+	bootLivenessMu      sync.Mutex
 	bootLeaseStore      cache.BootLeaseStore
 	bootLivenessTTL     time.Duration
 	bootLivenessStop    chan struct{}
-	bootLivenessDone    chan struct{}
 	globalEpoch         uint64
 	tokenEpoch          map[string]uint64
 	revokedAt           map[string]time.Time
@@ -271,13 +273,12 @@ func (g *TokenGuard) IsCurrentBootEphemeralToken(cToken string) bool {
 
 // StartBootLiveness registers this guard's boot ID in a dedicated isolated Redis boot-lease keyspace
 // with native Redis TTL and a background keepalive ticker. Calling the returned stop func (or
-// StopBootLiveness) terminates the keepalive cleanly and immediately deletes the boot lease key.
+// StopBootLiveness) stops the keepalive and records retirement of the boot ID.
 func (g *TokenGuard) StartBootLiveness(
 	cUserTokenCache cache.Cacher[string],
 	ttl time.Duration,
 	refreshInterval time.Duration,
 ) func() {
-	g.StopBootLiveness()
 	if cUserTokenCache == nil || !cUserTokenCache.IsShared() {
 		return func() {}
 	}
@@ -296,20 +297,20 @@ func (g *TokenGuard) StartBootLiveness(
 	}
 
 	stopCh := make(chan struct{})
-	doneCh := make(chan struct{})
 
-	g.mu.Lock()
-	boot := g.bootID
+	g.bootLivenessMu.Lock()
+	if g.bootLivenessStop != nil {
+		g.retireBootLivenessLocked()
+	}
 	g.bootLeaseStore = leaseStore
 	g.bootLivenessTTL = ttl
 	g.bootLivenessStop = stopCh
-	g.bootLivenessDone = doneCh
-	g.mu.Unlock()
-
-	_ = leaseStore.SetBootLease(boot, ttl)
+	// The first write can fail too. Peers retry while the lease is missing,
+	// and the heartbeat keeps trying with the same boot ID.
+	_ = leaseStore.SetBootLease(g.CurrentBootID(), ttl)
+	g.bootLivenessMu.Unlock()
 
 	go func() {
-		defer close(doneCh)
 		ticker := time.NewTicker(refreshInterval)
 		defer ticker.Stop()
 		for {
@@ -317,43 +318,40 @@ func (g *TokenGuard) StartBootLiveness(
 			case <-stopCh:
 				return
 			case <-ticker.C:
+				g.bootLivenessMu.Lock()
+				if g.bootLivenessStop != stopCh {
+					g.bootLivenessMu.Unlock()
+					return
+				}
 				_ = leaseStore.SetBootLease(g.CurrentBootID(), ttl)
+				g.bootLivenessMu.Unlock()
 			}
 		}
 	}()
 
-	var once sync.Once
 	return func() {
-		once.Do(func() {
-			g.stopBootLivenessMatching(stopCh)
-		})
+		g.stopBootLivenessMatching(stopCh)
 	}
 }
 
 func (g *TokenGuard) stopBootLivenessMatching(expectedStop chan struct{}) {
-	g.mu.Lock()
-	if g.bootLivenessStop == nil || (expectedStop != nil && g.bootLivenessStop != expectedStop) {
-		g.mu.Unlock()
-		return
-	}
-	stopCh := g.bootLivenessStop
-	doneCh := g.bootLivenessDone
-	leaseStore := g.bootLeaseStore
-	boot := g.bootID
-	g.bootLivenessStop = nil
-	g.bootLivenessDone = nil
-	g.bootLeaseStore = nil
-	g.bootLivenessTTL = 0
-	g.mu.Unlock()
-
-	close(stopCh)
-	<-doneCh
-	if leaseStore != nil {
-		_ = leaseStore.DeleteBootLease(boot)
+	g.bootLivenessMu.Lock()
+	defer g.bootLivenessMu.Unlock()
+	if g.bootLivenessStop != nil && (expectedStop == nil || g.bootLivenessStop == expectedStop) {
+		g.retireBootLivenessLocked()
 	}
 }
 
-// StopBootLiveness stops the active Redis boot-liveness keepalive (if any) and deletes its key.
+func (g *TokenGuard) retireBootLivenessLocked() {
+	close(g.bootLivenessStop)
+	oldBoot := g.replaceBootID()
+	_ = g.bootLeaseStore.RetireBootLease(oldBoot, bootRetirementTTL)
+	g.bootLivenessStop = nil
+	g.bootLeaseStore = nil
+	g.bootLivenessTTL = 0
+}
+
+// StopBootLiveness stops the active Redis keepalive and retires its boot ID.
 func (g *TokenGuard) StopBootLiveness() {
 	g.stopBootLivenessMatching(nil)
 }
@@ -370,24 +368,26 @@ func StopBootLiveness() {
 
 // RotateBootID assigns a fresh process boot ID and advances globalEpoch, invalidating all prior ephemeral tokens.
 func (g *TokenGuard) RotateBootID() {
+	g.bootLivenessMu.Lock()
+	defer g.bootLivenessMu.Unlock()
+	oldBoot := g.replaceBootID()
+	if g.bootLeaseStore != nil {
+		_ = g.bootLeaseStore.RetireBootLease(oldBoot, bootRetirementTTL)
+		_ = g.bootLeaseStore.SetBootLease(g.CurrentBootID(), g.bootLivenessTTL)
+	}
+}
+
+func (g *TokenGuard) replaceBootID() string {
 	nextBoot := newBootID()
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	for nextBoot == g.bootID {
 		nextBoot = newBootID()
 	}
 	oldBoot := g.bootID
-	leaseStore := g.bootLeaseStore
-	livenessTTL := g.bootLivenessTTL
 	g.bootID = nextBoot
 	g.globalEpoch++
-	g.mu.Unlock()
-
-	if leaseStore != nil {
-		_ = leaseStore.DeleteBootLease(oldBoot)
-		if livenessTTL > 0 {
-			_ = leaseStore.SetBootLease(nextBoot, livenessTTL)
-		}
-	}
+	return oldBoot
 }
 
 // RotateBootID rotates the default process guard's boot ID (used on flush/restore and restart simulation tests).
@@ -932,8 +932,8 @@ func ResolveTokenUser(
 //   - Persistent Remember Login tokens (RememberTokenPrefix "rm_") ALWAYS verify the authoritative
 //     user_session row in db (even on hot cache hits), preventing logout resurrection across processes,
 //     Redis Delete failures, or in-flight read races while preserving separate devices for the same user.
-//   - Ephemeral non-remembered tokens (EphemeralTokenPrefix "ep_") must match this guard's current
-//     boot ID so server restarts consistently invalidate them under both memory cache and persistent Redis.
+//   - Ephemeral non-remembered tokens (EphemeralTokenPrefix "ep_") belong to this boot or a
+//     peer with a live Redis lease. Confirmed retirement invalidates them across restarts.
 //   - Unprefixed legacy/test tokens check CUserToken first and fall back to user_session on miss.
 func (g *TokenGuard) ResolveSession(
 	db *gorm.DB,
@@ -957,35 +957,12 @@ func (g *TokenGuard) ResolveSession(
 		return g.resolvePersistedSession(db, userTokenCache, cUserTokenCache, cToken, loadFromDB)
 	}
 
-	// Ephemeral non-remembered tokens:
-	//   - Under memory-only cache, must match this process's current boot ID.
-	//   - Under shared Redis, either match this process's boot ID OR belong to a live peer whose
-	//     isolated top-level Redis boot lease exists (verified via BootLeaseStore.HasBootLease).
-	//   - Transient Redis read/network errors fail closed for THIS request only (TokenResolveTransientError)
-	//     and NEVER delete the shared temporary session key.
-	//   - Only when Redis authoritatively confirms (err == nil && !peerAlive) that the issuing peer's
-	//     boot lease is absent do we delete the stale temporary session key.
 	if tokenKind == ClientTokenEphemeral {
 		tokenBootID, _ := ExtractEphemeralBootID(cToken)
-		if tokenBootID != g.CurrentBootID() {
-			if !cUserTokenCache.IsShared() {
-				cUserTokenCache.Delete(cToken)
-				return models.User{}, TokenResolveInvalid, nil
-			}
-			leaseStore, ok := cUserTokenCache.(cache.BootLeaseStore)
-			if !ok {
-				return models.User{}, TokenResolveTransientError, errors.New("shared session cache does not support isolated boot leases")
-			}
-			peerAlive, leaseErr := leaseStore.HasBootLease(tokenBootID)
-			if leaseErr != nil {
-				// Transient Redis error: fail closed for this request WITHOUT deleting cToken.
-				return models.User{}, TokenResolveTransientError, leaseErr
-			}
-			if !peerAlive {
-				// Authoritative lease absence: issuing instance shut down, restarted, or lease TTL expired.
-				cUserTokenCache.Delete(cToken)
-				return models.User{}, TokenResolveInvalid, nil
-			}
+		peerBoot := tokenBootID != g.CurrentBootID()
+		if peerBoot && !cUserTokenCache.IsShared() {
+			cUserTokenCache.Delete(cToken)
+			return models.User{}, TokenResolveInvalid, nil
 		}
 		checkNow := g.now()
 		g.mu.Lock()
@@ -1002,6 +979,24 @@ func (g *TokenGuard) ResolveSession(
 		}
 		if !ok || bToken == "" {
 			return models.User{}, TokenResolveInvalid, nil
+		}
+		if peerBoot {
+			leaseStore, ok := cUserTokenCache.(cache.BootLeaseStore)
+			if !ok {
+				return models.User{}, TokenResolveTransientError, errors.New("shared session cache does not support isolated boot leases")
+			}
+			state, leaseErr := leaseStore.GetBootLease(tokenBootID)
+			if leaseErr != nil {
+				return models.User{}, TokenResolveTransientError, leaseErr
+			}
+			if state == cache.BootLeaseRetired {
+				cUserTokenCache.Delete(cToken)
+				return models.User{}, TokenResolveInvalid, nil
+			}
+			if state != cache.BootLeaseActive {
+				// The issuer may still be online. Preserve the mapping until its own TTL.
+				return models.User{}, TokenResolveTransientError, errors.New("Issuing instance lease is temporarily unavailable")
+			}
 		}
 		return g.ResolveTokenUser(userTokenCache, cUserTokenCache, cToken, bToken, loadFromDB)
 	}
@@ -1236,16 +1231,7 @@ func FlushInstanceSessionNamespace(
 
 	defaultGuard.mu.Lock()
 	defaultGuard.globalEpoch++
-	leaseStore := defaultGuard.bootLeaseStore
-	livenessTTL := defaultGuard.bootLivenessTTL
-	newBoot := defaultGuard.bootID
 	defaultGuard.mu.Unlock()
-
-	// Re-register this live instance's new boot ID in the isolated lease keyspace so future
-	// ephemeral sessions from this process stay routable across peers.
-	if leaseStore != nil && livenessTTL > 0 {
-		_ = leaseStore.SetBootLease(newBoot, livenessTTL)
-	}
 	return nil
 }
 

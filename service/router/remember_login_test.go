@@ -600,7 +600,7 @@ func TestLogoutDBFailureDoesNotPoisonRetryAndRevokesAcrossInstances(t *testing.T
 	// MUST NOT short-circuit with false 1001; MUST succeed (code 0) and delete the DB row!
 	failDelete.Store(false)
 	_, retryLogout := env.postJSON(t, "/api/logout", cToken, `{}`)
-	if retryLogout["code"] != float64(0) {
+	if !logoutWasConfirmed(retryLogout) {
 		t.Fatalf("expected retry logout on same instance to succeed with code 0, got %#v", retryLogout)
 	}
 	var countAfterRetry int64
@@ -628,6 +628,109 @@ func TestLogoutDBFailureDoesNotPoisonRetryAndRevokesAcrossInstances(t *testing.T
 	}
 }
 
+func logoutWasConfirmed(resp map[string]interface{}) bool {
+	data, _ := resp["data"].(map[string]interface{})
+	return resp["code"] == float64(0) && data["revoked"] == true
+}
+
+func TestRememberedLogoutAcrossMixedRedisVersions(t *testing.T) {
+	env := setupPR1AEnv(t)
+	addr := startRouterMiniRESPServer(t)
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	oldRedis := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close(); _ = oldRedis.Close() })
+	global.UserToken = cache.NewRedisCache[models.User](rdb, "mixed:UserToken", time.Minute, 0)
+	global.CUserToken = cache.NewRedisCache[string](rdb, "mixed:CUserToken", 72*time.Hour, 0)
+	oldCache := cache.NewRedisCache[string](oldRedis, "mixed:CUserToken", 72*time.Hour, 0)
+	user := models.User{
+		Username: "mixed_version_user",
+		Password: cmn.PasswordEncryption("testPass123"),
+		Status:   1,
+		Role:     2,
+	}
+	if err := env.db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, login := env.postJSON(t, "/api/login", "", `{"username":"mixed_version_user","password":"testPass123","remember":true}`)
+	if login["code"] != float64(0) {
+		t.Fatalf("remembered login failed: %#v", login)
+	}
+	token := login["data"].(map[string]interface{})["token"].(string)
+	if _, visible, err := oldCache.GetErr(token); err != nil || visible {
+		t.Fatalf("remembered login was exposed in the v0.4.1 session hash: visible=%v err=%v", visible, err)
+	}
+
+	// Model the v0.4.1 logout contract against the same Redis hash.
+	legacyLogout := func(w http.ResponseWriter, r *http.Request) {
+		oldCache.Delete(r.Header.Get("token"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":0,"msg":"OK"}`)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+	request.Header.Set("token", token)
+	response := httptest.NewRecorder()
+	legacyLogout(response, request)
+	var legacy map[string]interface{}
+	if err := json.Unmarshal(response.Body.Bytes(), &legacy); err != nil || legacy["code"] != float64(0) || logoutWasConfirmed(legacy) {
+		t.Fatalf("expected v0.4.1 to return only bare success: response=%s err=%v", response.Body.String(), err)
+	}
+	if _, info := env.postJSON(t, "/api/user/getInfo", token, `{}`); info["code"] != float64(0) {
+		t.Fatalf("new instance lost the remembered session after a legacy response: %#v", info)
+	}
+	if _, visible, err := oldCache.GetErr(token); err != nil || visible {
+		t.Fatalf("new instance backfilled a persisted session into shared Redis: visible=%v err=%v", visible, err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, result := env.postJSON(t, "/api/logout", token, `{}`); !logoutWasConfirmed(result) {
+			t.Fatalf("new logout did not confirm revocation (attempt %d): %#v", i+1, result)
+		}
+		if _, err := models.FindUserSessionByToken(env.db, token); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("new logout confirmed before the session was removed: %v", err)
+		}
+	}
+	if _, info := env.postJSON(t, "/api/user/getInfo", token, `{}`); info["code"] != float64(1001) {
+		t.Fatalf("new instance accepted the revoked session: %#v", info)
+	}
+}
+
+func TestPeerBootLeaseLossIsRetryableThroughHTTP(t *testing.T) {
+	env := setupPR1AEnv(t)
+	addr := startRouterMiniRESPServer(t)
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = rdb.Close() })
+	global.UserToken = cache.NewRedisCache[models.User](rdb, "lease_http:UserToken", time.Minute, 0)
+	clientCache := cache.NewRedisCache[string](rdb, "lease_http:CUserToken", time.Hour, 0)
+	global.CUserToken = clientCache
+	user := models.User{Username: "temporary_peer_user", Password: "test-hash", Token: "temporary-peer-user-token", Status: 1, Role: 2}
+	if err := env.db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	issuer := sessionguard.NewTokenGuard()
+	boot := issuer.CurrentBootID()
+	token, err := issuer.BuildEphemeralToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCache.Set(token, user.Token, sessionguard.SessionDefaultTTL)
+	assertCode := func(code float64) {
+		t.Helper()
+		for _, path := range []string{"/api/user/getInfo", "/api/user/getAuthInfo"} {
+			if _, response := env.postJSON(t, path, token, `{}`); response["code"] != code {
+				t.Fatalf("%s got %#v, want code %v", path, response, code)
+			}
+		}
+	}
+	assertCode(1200)
+	if err := clientCache.SetBootLease(boot, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(0)
+	if err := clientCache.RetireBootLease(boot, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(1001)
+}
+
 func startRouterMiniRESPServer(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -637,10 +740,10 @@ func startRouterMiniRESPServer(t *testing.T) string {
 	t.Cleanup(func() { _ = ln.Close() })
 
 	var (
-		mu      sync.Mutex
-		hashes  = make(map[string]map[string]string)
+		mu       sync.Mutex
+		hashes   = make(map[string]map[string]string)
 		stringsM = make(map[string]string)
-		expiry  = make(map[string]time.Time)
+		expiry   = make(map[string]time.Time)
 	)
 
 	go func() {
@@ -843,7 +946,7 @@ func TestCraftedCredentialsCannotDeleteBootLeaseOrOtherSessions(t *testing.T) {
 		sessionguard.BootLivenessKey(aliceBootID),
 		"session_boot_alive:" + aliceBootID,
 		"router_sec:CUserToken",
-		bob.Token,                        // Bob's internal 32-char bToken
+		bob.Token,                         // Bob's internal 32-char bToken
 		models.HashSessionToken(bobRmTok), // Bob's internal user_session token_hash
 		"ep_" + aliceBootID + "_bad",
 		"rm_not_valid_hex",
@@ -859,8 +962,8 @@ func TestCraftedCredentialsCannotDeleteBootLeaseOrOtherSessions(t *testing.T) {
 	}
 
 	// Verify instance boot lease is STILL intact in Redis!
-	if alive, err := redisCCache.HasBootLease(aliceBootID); err != nil || !alive {
-		t.Fatalf("crafted logout/auth compromised boot lease for bootID %s: alive=%v err=%v", aliceBootID, alive, err)
+	if state, err := redisCCache.GetBootLease(aliceBootID); err != nil || state != cache.BootLeaseActive {
+		t.Fatalf("crafted logout/auth compromised boot lease for bootID %s: state=%v err=%v", aliceBootID, state, err)
 	}
 	// Verify Alice's ephemeral session STILL works on this instance AND a live peer instance!
 	if _, infoResp := env.postJSON(t, "/api/user/getInfo", aliceEpTok, `{}`); infoResp["code"] != float64(0) {
@@ -883,7 +986,7 @@ func TestCraftedCredentialsCannotDeleteBootLeaseOrOtherSessions(t *testing.T) {
 	if _, legInfo := env.postJSON(t, "/api/user/getInfo", legacyTok, `{}`); legInfo["code"] != float64(0) {
 		t.Fatalf("legitimate pre-PR #13 legacy token failed auth: %#v", legInfo)
 	}
-	if _, legLogout := env.postJSON(t, "/api/logout", legacyTok, `{}`); legLogout["code"] != float64(0) {
+	if _, legLogout := env.postJSON(t, "/api/logout", legacyTok, `{}`); !logoutWasConfirmed(legLogout) {
 		t.Fatalf("legitimate pre-PR #13 legacy token failed logout: %#v", legLogout)
 	}
 	if _, legAfter := env.postJSON(t, "/api/user/getInfo", legacyTok, `{}`); legAfter["code"] != float64(1001) {

@@ -33,6 +33,7 @@ type miniRESPServer struct {
 	failHashWriteKeys map[string]string
 	failHashReadKeys  map[string]string
 	failGetKeys       map[string]string
+	failSetKeys       map[string]string
 	ln                net.Listener
 }
 
@@ -50,6 +51,7 @@ func startMiniRESPServer(t *testing.T) (*miniRESPServer, string) {
 		failHashWriteKeys: make(map[string]string),
 		failHashReadKeys:  make(map[string]string),
 		failGetKeys:       make(map[string]string),
+		failSetKeys:       make(map[string]string),
 		ln:                ln,
 	}
 	go srv.acceptLoop()
@@ -95,6 +97,16 @@ func (s *miniRESPServer) SetGetError(key string, errMsg string) {
 		return
 	}
 	s.failGetKeys[key] = errMsg
+}
+
+func (s *miniRESPServer) SetStringWriteError(key string, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errMsg == "" {
+		delete(s.failSetKeys, key)
+		return
+	}
+	s.failSetKeys[key] = errMsg
 }
 
 func (s *miniRESPServer) acceptLoop() {
@@ -245,6 +257,11 @@ func (s *miniRESPServer) handleConn(conn net.Conn) {
 			_, _ = fmt.Fprintf(conn, ":%d\r\n", removed)
 		case "SET":
 			if len(args) >= 3 {
+				if msg, fail := s.failSetKeys[args[1]]; fail {
+					_, _ = fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+					s.mu.Unlock()
+					continue
+				}
 				s.strings[args[1]] = args[2]
 				delete(s.stringExpiry, args[1])
 				for i := 3; i+1 < len(args); i += 2 {
@@ -1578,13 +1595,12 @@ func TestNonRememberedRestartInvalidationMatchesAcrossMemoryAndPersistentRedis(t
 		t.Fatal("precondition: expected persistent Redis to still hold ephemeral token across server restart")
 	}
 
-	// After restart on Boot 2:
-	// - remember=false (ephemeralTok) MUST be rejected despite surviving in persistent Redis!
-	if _, st, err := boot2Guard.ResolveSession(db, userCache, cCache, ephemeralTok, loadFromDB); err != nil || st != TokenResolveInvalid {
+	// Without a retirement marker the restarted process denies access with a retryable result.
+	if _, st, err := boot2Guard.ResolveSession(db, userCache, cCache, ephemeralTok, loadFromDB); err == nil || st != TokenResolveTransientError {
 		t.Fatalf("non-remembered ephemeral token survived server restart under persistent Redis: status=%v err=%v", st, err)
 	}
-	if _, leftInRedis := cCache.Get(ephemeralTok); leftInRedis {
-		t.Fatal("expected Boot 2 to evict stale pre-restart ephemeral token from Redis")
+	if _, leftInRedis := cCache.Get(ephemeralTok); !leftInRedis {
+		t.Fatal("expected Boot 2 to preserve the mapping until its TTL without confirmation of retirement")
 	}
 	// - remember=true (rememberedTok) MUST stay valid across server restart!
 	if got, st, err := boot2Guard.ResolveSession(db, userCache, cCache, rememberedTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != dave.ID {
@@ -1661,17 +1677,18 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 		t.Fatalf("live Instance A failed after routing through Instance B: got=%+v status=%v err=%v", got, st, err)
 	}
 
-	// 2. Instance A shuts down gracefully (isolated top-level lease removed) -> BOTH Instance B AND restarted Instance A reject epTok!
+	// 2. Instance A shuts down gracefully and confirms retirement for peers and its replacement.
 	// Also verify the boot lease NEVER lived inside CUserToken hash.
 	if _, inHash, err := cCacheB.GetErr(cCacheA.BootLeaseKey(instA.CurrentBootID())); err != nil || inHash {
 		t.Fatalf("boot lease must NEVER be stored inside CUserToken hash: inHash=%v err=%v", inHash, err)
 	}
-	if alive, err := cCacheB.HasBootLease(instA.CurrentBootID()); err != nil || !alive {
-		t.Fatalf("expected Instance A top-level boot lease to be active before shutdown: alive=%v err=%v", alive, err)
+	bootA := instA.CurrentBootID()
+	if state, err := cCacheB.GetBootLease(bootA); err != nil || state != cache.BootLeaseActive {
+		t.Fatalf("expected Instance A lease to be active before shutdown: state=%v err=%v", state, err)
 	}
 	stopA()
-	if alive, err := cCacheB.HasBootLease(instA.CurrentBootID()); err != nil || alive {
-		t.Fatalf("expected Instance A top-level boot lease to be deleted on shutdown: alive=%v err=%v", alive, err)
+	if state, err := cCacheB.GetBootLease(bootA); err != nil || state != cache.BootLeaseRetired {
+		t.Fatalf("expected Instance A boot to be marked retired on shutdown: state=%v err=%v", state, err)
 	}
 	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveInvalid {
 		t.Fatalf("Instance B accepted ephemeral token after Instance A shut down: status=%v err=%v", st, err)
@@ -1689,19 +1706,18 @@ func TestSharedRedisMultiInstanceEphemeralRoutingAndShutdown(t *testing.T) {
 		t.Fatalf("restarted Instance A accepted pre-restart ephemeral token: status=%v err=%v", st, err)
 	}
 
-	// 3. Simulated crash (native Redis TTL expires without graceful shutdown) -> Instance B rejects stale ephemeral token!
-	crashedA := NewTokenGuard()
-	crashedTok, err := crashedA.BuildEphemeralToken()
+	// 3. Rotating a live boot retires the old ID and publishes the new lease.
+	beforeRotation, err := restartedA.BuildEphemeralToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cCacheA.Set(crashedTok, eva.Token, SessionDefaultTTL)
-	if err := cCacheA.SetBootLease(crashedA.CurrentBootID(), 100*time.Millisecond); err != nil {
-		t.Fatal(err)
+	cCacheA.Set(beforeRotation, eva.Token, SessionDefaultTTL)
+	restartedA.RotateBootID()
+	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, beforeRotation, loadFromDB); err != nil || st != TokenResolveInvalid {
+		t.Fatalf("peer accepted a token from a rotated boot: status=%v err=%v", st, err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, crashedTok, loadFromDB); err != nil || st != TokenResolveInvalid {
-		t.Fatalf("Instance B accepted ephemeral token after issuing instance native Redis lease TTL expired: status=%v err=%v", st, err)
+	if state, err := cCacheB.GetBootLease(restartedA.CurrentBootID()); err != nil || state != cache.BootLeaseActive {
+		t.Fatalf("peer could not see the new boot lease after rotation: state=%v err=%v", state, err)
 	}
 }
 
@@ -1794,8 +1810,8 @@ func TestTokenFormatValidationAndBootLeaseIsolation(t *testing.T) {
 	}
 
 	// Boot lease and legitimate ephemeral session MUST remain untouched!
-	if alive, err := cCache.HasBootLease(instA.CurrentBootID()); err != nil || !alive {
-		t.Fatalf("crafted credentials compromised Instance A boot lease: alive=%v err=%v", alive, err)
+	if state, err := cCache.GetBootLease(instA.CurrentBootID()); err != nil || state != cache.BootLeaseActive {
+		t.Fatalf("crafted credentials compromised Instance A boot lease: state=%v err=%v", state, err)
 	}
 	if got, st, err := instA.ResolveSession(db, userCache, cCache, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != user.ID {
 		t.Fatalf("crafted credentials broke legitimate ephemeral session: got=%+v status=%v err=%v", got, st, err)
@@ -1844,11 +1860,12 @@ func TestTransientRedisErrorsDoNotDeleteSharedEphemeralSession(t *testing.T) {
 	}
 
 	instA := NewTokenGuard()
+	bootA := instA.CurrentBootID()
+	leaseKeyA := cCacheA.BootLeaseKey(bootA)
+	srv.SetStringWriteError(leaseKeyA, "READONLY transient failure")
 	stopA := instA.StartBootLiveness(cCacheA, 180*time.Millisecond, 40*time.Millisecond)
 	defer stopA()
 	instB := NewTokenGuard()
-	stopB := instB.StartBootLiveness(cCacheB, 180*time.Millisecond, 40*time.Millisecond)
-	defer stopB()
 
 	epTok, err := instA.BuildEphemeralToken()
 	if err != nil {
@@ -1856,9 +1873,66 @@ func TestTransientRedisErrorsDoNotDeleteSharedEphemeralSession(t *testing.T) {
 	}
 	cCacheA.Set(epTok, user.Token, SessionDefaultTTL)
 
+	waitForLease := func(want cache.BootLeaseState) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if state, err := cCacheB.GetBootLease(bootA); err == nil && state == want {
+				return
+			}
+		}
+		t.Fatalf("boot lease did not reach state %v", want)
+	}
+	assertRetryable := func() {
+		t.Helper()
+		if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err == nil || st != TokenResolveTransientError {
+			t.Fatalf("expected missing lease to be retryable: status=%v err=%v", st, err)
+		}
+		if got, st, err := instA.ResolveSession(db, userCacheA, cCacheA, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != user.ID {
+			t.Fatalf("peer did not preserve the issuer's active session: status=%v err=%v", st, err)
+		}
+	}
+	assertRecovered := func() {
+		t.Helper()
+		srv.SetStringWriteError(leaseKeyA, "")
+		waitForLease(cache.BootLeaseActive)
+		if got, st, err := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); err != nil || st != TokenResolveActive || got.ID != user.ID {
+			t.Fatalf("peer could not use the same session after lease recovery: status=%v err=%v", st, err)
+		}
+	}
+
+	// Both the initial lease write and later refreshes can fail without revoking the session.
+	waitForLease(cache.BootLeaseMissing)
+	assertRetryable()
+	assertRecovered()
+	srv.SetStringWriteError(leaseKeyA, "READONLY transient failure")
+	waitForLease(cache.BootLeaseMissing)
+	assertRetryable()
+
+	// A missing lease never extends a session past its own expiry or prevents explicit logout.
+	for _, expired := range []bool{true, false} {
+		tok, err := instA.BuildEphemeralToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			payload := fmt.Sprintf(`{"Value":%q,"IsExpiration":true,"ExpirationTimeStamp":%d}`, user.Token, time.Now().Add(-time.Second).Unix())
+			if err := rdbA.HSet(context.Background(), cCacheA.HashKey, tok, payload).Err(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cCacheA.Set(tok, user.Token, SessionDefaultTTL)
+			if err := instA.RevokeClientSession(cCacheA, tok); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, st, err := instB.ResolveSession(db, userCacheB, cCacheB, tok, loadFromDB); err != nil || st != TokenResolveInvalid {
+			t.Fatalf("expected invalid session during outage (expired=%v): status=%v err=%v", expired, st, err)
+		}
+	}
+	assertRecovered()
+
 	// 1. Transient Redis error during peer boot-lease lookup:
 	// Instance B MUST fail closed with TokenResolveTransientError and MUST NOT delete epTok!
-	leaseKeyA := cCacheA.BootLeaseKey(instA.CurrentBootID())
 	srv.SetGetError(leaseKeyA, "LOADING Redis is loading the dataset")
 	if _, st, resErr := instB.ResolveSession(db, userCacheB, cCacheB, epTok, loadFromDB); resErr == nil || st != TokenResolveTransientError {
 		t.Fatalf("expected TokenResolveTransientError on peer lease read failure, got status=%v err=%v", st, resErr)

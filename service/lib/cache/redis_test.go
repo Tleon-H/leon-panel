@@ -233,24 +233,30 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	if err := c.DeleteErr(leaseKey); err != nil {
 		t.Fatal(err)
 	}
-	if alive, err := c.HasBootLease(bootID); err != nil || !alive {
-		t.Fatalf("HDEL on CUserToken must not affect top-level boot lease: alive=%v err=%v", alive, err)
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseActive {
+		t.Fatalf("HDEL on CUserToken must not affect top-level boot lease: state=%v err=%v", state, err)
 	}
 
-	// Transient GET error on lease key returns (false, err) without deleting it.
+	// A transient GET error leaves the lease intact.
 	srv.mu.Lock()
 	srv.failGetKey[leaseKey] = "READONLY transient"
 	srv.mu.Unlock()
-	if alive, err := c.HasBootLease(bootID); err == nil || alive {
-		t.Fatalf("expected transient lease lookup error, got alive=%v err=%v", alive, err)
+	if state, err := c.GetBootLease(bootID); err == nil || state != BootLeaseMissing {
+		t.Fatalf("expected transient lease lookup error, got state=%v err=%v", state, err)
 	}
 	srv.mu.Lock()
 	delete(srv.failGetKey, leaseKey)
 	srv.mu.Unlock()
 
-	// Wait for native Redis TTL to expire naturally -> authoritative (false, nil).
+	// Native Redis TTL expiry and explicit retirement are distinct states.
 	time.Sleep(180 * time.Millisecond)
-	if alive, err := c.HasBootLease(bootID); err != nil || alive {
-		t.Fatalf("expected native Redis TTL to expire boot lease cleanly (false, nil), got alive=%v err=%v", alive, err)
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseMissing {
+		t.Fatalf("expected native Redis TTL to leave lease missing, got state=%v err=%v", state, err)
+	}
+	if err := c.RetireBootLease(bootID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseRetired {
+		t.Fatalf("expected explicit retirement, got state=%v err=%v", state, err)
 	}
 }
