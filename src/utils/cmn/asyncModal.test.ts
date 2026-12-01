@@ -550,3 +550,84 @@ test('shared PublicGallery cacheKey recovers CSS bidirectionally between sidebar
     }
   }
 })
+
+test('shared cacheKey deduplicates in-flight initial loads so delayed CSS 503 fails both callers and recovers cleanly on retry', async () => {
+  const cssHref = '/assets/PublicGallery-inflight-race.css'
+  const failHrefs = new Set([cssHref])
+  const dom = createDomStub(failHrefs)
+  const originalDocument = (globalThis as { document?: unknown }).document
+  ;(globalThis as { document?: unknown }).document = dom.documentStub
+
+  try {
+    let rejectFirstCss!: (err: Error) => void
+    const firstCssPending = new Promise<never>((_resolve, reject) => {
+      rejectFirstCss = reject
+    })
+
+    let entryACalls = 0
+    let entryBCalls = 0
+    const entryAErrors: Error[] = []
+    const entryBErrors: Error[] = []
+
+    const EntryA = defineRecoverableAsyncModal({
+      cacheKey: 'PublicGallery-inflight-race',
+      loader: async () => {
+        entryACalls += 1
+        const deadLink = dom.makeLink(cssHref)
+        deadLink.rel = 'stylesheet'
+        deadLink.sheet = { cssRules: [] }
+        dom.headLinks.push(deadLink)
+        return await firstCssPending
+      },
+      onLoadError: err => entryAErrors.push(err),
+    })
+
+    const EntryB = defineRecoverableAsyncModal({
+      cacheKey: 'PublicGallery-inflight-race',
+      loader: async () => {
+        entryBCalls += 1
+        const loaded = dom.headLinks.find(link => link.href === cssHref && link.sheet != null)
+        assert.ok(loaded, 'EntryB retry must preload recovered CSS before resolving')
+        return defineComponent({
+          render: () => h('div', { 'data-entry-b-recovered': 'true' }, 'entry-b-ok'),
+        })
+      },
+      onLoadError: err => entryBErrors.push(err),
+    })
+
+    // 1. EntryA starts first CSS load (slow 503); before it settles, EntryB opens with the same cacheKey
+    const entryAPromise = renderToString(createSSRApp({ render: () => h(EntryA) }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(entryACalls, 1)
+
+    const entryBPromise = renderToString(createSSRApp({ render: () => h(EntryB) }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    // EntryB must reuse EntryA's in-flight promise instead of calling its own raw loader prematurely
+    assert.equal(entryBCalls, 0)
+
+    // 2. EntryA's delayed CSS returns 503 -> both EntryA and EntryB fail cleanly and record failed CSS
+    rejectFirstCss(new Error(`Unable to preload CSS for ${cssHref}`))
+    const [entryAHtml, entryBHtml] = await Promise.all([entryAPromise, entryBPromise])
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(entryAHtml, '<!---->')
+    assert.equal(entryBHtml, '<!---->')
+    assert.equal(entryAErrors.length, 1)
+    assert.equal(entryBErrors.length, 1)
+    assert.deepEqual(dom.removedHrefs, [cssHref])
+
+    // 3. CSS recovers to 200 -> reopening via EntryB alone preloads CSS and renders styled component
+    failHrefs.delete(cssHref)
+    const entryBRecoveredHtml = await renderToString(createSSRApp({ render: () => h(EntryB) }))
+    assert.equal(entryBCalls, 1)
+    assert.equal(entryBErrors.length, 1)
+    assert.deepEqual(dom.insertedHrefs, [cssHref])
+    assert.match(entryBRecoveredHtml, /data-entry-b-recovered="true"/)
+    assert.match(entryBRecoveredHtml, /entry-b-ok/)
+  }
+  finally {
+    if (originalDocument === undefined)
+      delete (globalThis as { document?: unknown }).document
+    else
+      (globalThis as { document?: unknown }).document = originalDocument
+  }
+})
