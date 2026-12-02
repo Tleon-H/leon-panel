@@ -27,24 +27,97 @@ test('isSafeModeActive recognizes safe=1 in both search query and hash query and
   )
 })
 
-test('safe mode skips mounted legacy assets while normal startup loads CSS before JS', async () => {
-  const assets: string[] = []
-  function appendChild(element: EventTarget & { href?: string; src?: string }) {
-    assets.push(element.href ?? element.src ?? '')
-    element.dispatchEvent(new Event(element.href ? 'error' : 'load'))
+test('safe mode and meta="none" skip legacy assets, while normal mode preloads JS in parallel and enforces CSS -> JS order', async () => {
+  type MockElement = EventTarget & { href?: string; src?: string; rel?: string; as?: string }
+  function createMockDoc(metaContent?: string | null) {
+    const headAppended: MockElement[] = []
+    const bodyAppended: MockElement[] = []
+    const doc = {
+      createElement: () => new EventTarget(),
+      querySelector: (selector: string) => {
+        if (metaContent != null && selector.includes('leon-legacy-custom'))
+          return { getAttribute: () => metaContent }
+        return null
+      },
+      head: { appendChild: (el: MockElement) => headAppended.push(el) },
+      body: { appendChild: (el: MockElement) => bodyAppended.push(el) },
+    } as unknown as Document
+    return { doc, headAppended, bodyAppended }
   }
-  const doc = {
-    createElement: () => new EventTarget(),
-    head: { appendChild },
-    body: { appendChild },
-  } as unknown as Document
 
-  await loadLegacyCustomAssets({ search: '?safe=1' }, doc)
-  await loadLegacyCustomAssets({ hash: '#/?safe=1' }, doc)
-  assert.deepEqual(assets, [])
+  // Safe mode skips even when meta declares css,js
+  {
+    const { doc, headAppended, bodyAppended } = createMockDoc('css,js')
+    await loadLegacyCustomAssets({ search: '?safe=1' }, doc)
+    await loadLegacyCustomAssets({ search: '?safe=true' }, doc)
+    await loadLegacyCustomAssets({ hash: '#/?safe=1' }, doc)
+    await loadLegacyCustomAssets({ hash: '#/login?safe=true' }, doc)
+    assert.equal(headAppended.length, 0)
+    assert.equal(bodyAppended.length, 0)
+  }
 
-  await loadLegacyCustomAssets({ search: '' }, doc)
-  assert.deepEqual(assets, ['/custom/index.css', '/custom/index.js'])
+  // Meta content="none" produces zero network requests
+  {
+    const { doc, headAppended, bodyAppended } = createMockDoc('none')
+    await loadLegacyCustomAssets({ search: '' }, doc)
+    assert.equal(headAppended.length, 0)
+    assert.equal(bodyAppended.length, 0)
+  }
+
+  // Meta content="css" loads only CSS
+  {
+    const { doc, headAppended, bodyAppended } = createMockDoc('css')
+    const p = loadLegacyCustomAssets({ search: '' }, doc)
+    assert.equal(headAppended.length, 1)
+    assert.equal(headAppended[0].rel, 'stylesheet')
+    assert.equal(headAppended[0].href, '/custom/index.css')
+    assert.equal(bodyAppended.length, 0)
+    headAppended[0].dispatchEvent(new Event('load'))
+    await p
+  }
+
+  // Meta content="js" loads only JS
+  {
+    const { doc, headAppended, bodyAppended } = createMockDoc('js')
+    const p = loadLegacyCustomAssets({ search: '' }, doc)
+    assert.equal(headAppended.length, 0)
+    assert.equal(bodyAppended.length, 1)
+    assert.equal(bodyAppended[0].src, '/custom/index.js')
+    bodyAppended[0].dispatchEvent(new Event('load'))
+    await p
+  }
+
+  // Absent meta (or "css,js"): preload script starts immediately alongside stylesheet,
+  // while <script src="/custom/index.js"> waits until CSS settles!
+  for (const meta of [null, 'css,js']) {
+    const { doc, headAppended, bodyAppended } = createMockDoc(meta)
+    let settled = false
+    const pending = loadLegacyCustomAssets({ search: '' }, doc).then(() => {
+      settled = true
+    })
+
+    // Preload for JS and stylesheet for CSS are both appended immediately in parallel,
+    // while executable <script> is NOT appended yet.
+    assert.equal(headAppended.length, 2)
+    assert.equal(headAppended[0].rel, 'preload')
+    assert.equal(headAppended[0].as, 'script')
+    assert.equal(headAppended[0].href, '/custom/index.js')
+    assert.equal(headAppended[1].rel, 'stylesheet')
+    assert.equal(headAppended[1].href, '/custom/index.css')
+    assert.equal(bodyAppended.length, 0)
+    assert.equal(settled, false)
+
+    // Once CSS settles, executable <script> is appended
+    headAppended[1].dispatchEvent(new Event('load'))
+    await Promise.resolve()
+    assert.equal(bodyAppended.length, 1)
+    assert.equal(bodyAppended[0].src, '/custom/index.js')
+    assert.equal(settled, false)
+
+    bodyAppended[0].dispatchEvent(new Event('load'))
+    await pending
+    assert.equal(settled, true)
+  }
 })
 
 test('safeMode blocks both CSS generation and JS execution while normal mode executes once per snippet hash and isolates errors', () => {

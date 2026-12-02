@@ -2,6 +2,16 @@ import type { App } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { setupPageGuard } from './permission'
+import { isHomeEntryHash, prefetchHomeRoute as prefetchHomeWithLoader } from './prefetch'
+
+export { isHomeEntryHash }
+
+export function prefetchHomeRoute(
+  locationLike: Pick<Location, 'hash'> | null | undefined = typeof window !== 'undefined' ? window.location : undefined,
+  loader: () => Promise<unknown> = () => import('@/views/home/index.vue'),
+): Promise<unknown> | undefined {
+  return prefetchHomeWithLoader(locationLike, loader)
+}
 
 const routes: RouteRecordRaw[] = [
   {
