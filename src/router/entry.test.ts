@@ -34,16 +34,20 @@ test('hash routes and the Go entry list describe the same pages', () => {
   assert.doesNotMatch(source('service/main.go'), /127\.0\.0\.1/)
 })
 
-test('startup entry downloads main, legacy assets, and home prefetch in parallel and awaits main+legacy before bootstrap', async () => {
+test('startup entry preloads passively, awaits boot CSS and legacy assets before evaluating main, and bootstraps cleanly', async () => {
   const entrySource = source('src/entry.ts')
   const mainSource = source('src/main.ts')
   const routerSource = source('src/router/index.ts')
 
-  assert.match(entrySource, /import\(['"]\.\/main['"]\)/)
   assert.match(entrySource, /loadLegacyCustomAssets\(window\.location\)/)
-  assert.match(entrySource, /prefetchHomeRoute\(window\.location,/)
-  assert.match(entrySource, /Promise\.all\(\[import\(['"]\.\/main['"]\), legacyPromise\]\)/)
+  assert.match(entrySource, /prefetchHomeRoute\(window\.location,\s*preloadHomeNetworkAssets\)/)
+  assert.match(entrySource, /await Promise\.all\(\[loadBootStylesNonBlocking\(\),\s*legacyPromise\]\)/)
+  assert.match(entrySource, /const \{\s*bootstrap\s*\} = await import\(['"]\.\/main['"]\)/)
   assert.match(entrySource, /await bootstrap\(\)/)
+  assert.doesNotMatch(entrySource, /import\(['"]\.\/views\/home\/index\.vue['"]\)/)
+  const awaitGateIdx = entrySource.indexOf('await Promise.all([loadBootStylesNonBlocking(), legacyPromise])')
+  const importMainIdx = entrySource.indexOf('await import(\'./main\')')
+  assert.ok(awaitGateIdx !== -1 && importMainIdx > awaitGateIdx, 'main.ts must be imported only after legacyPromise settles')
   assert.match(mainSource, /export async function bootstrap\(/)
   assert.doesNotMatch(mainSource, /views\/home/)
 

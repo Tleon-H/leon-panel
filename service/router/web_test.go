@@ -606,6 +606,56 @@ func TestIndexLegacyCustomMetaInjectionAndETagInvalidation(t *testing.T) {
 	if afterDelete.Code != http.StatusOK || !strings.Contains(afterDelete.Body.String(), `content="js"`) {
 		t.Fatalf("deleting index.css did not invalidate ETag: code=%d body=%q", afterDelete.Code, afterDelete.Body.String())
 	}
+	if lm := afterDelete.Header().Get("Last-Modified"); lm != "" {
+		t.Fatalf("dynamic root must omit Last-Modified, got %q", lm)
+	}
+	etagJS := afterDelete.Header().Get("ETag")
+	if etagJS == "" {
+		t.Fatalf("missing ETag on dynamic root")
+	}
+
+	// 5. Remove entire web/custom directory -> If-Modified-Since (old or future) must NOT return stale 304,
+	//    old ETag must return 200 content="none", and new ETag must return 304 with no-cache + Vary.
+	if err := os.RemoveAll(filepath.Join(webPath, "custom")); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat)
+	futureTime := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	for _, ims := range []string{oldTime, futureTime} {
+		imsResp := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+			"If-Modified-Since": ims,
+		})
+		if imsResp.Code != http.StatusOK || !strings.Contains(imsResp.Body.String(), `content="none"`) {
+			t.Fatalf("If-Modified-Since (%q) after removing custom dir = %d body=%q", ims, imsResp.Code, imsResp.Body.String())
+		}
+		if lm := imsResp.Header().Get("Last-Modified"); lm != "" {
+			t.Fatalf("dynamic root after custom dir delete still emitted Last-Modified=%q", lm)
+		}
+	}
+
+	oldETagResp := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+		"If-None-Match": etagJS,
+	})
+	if oldETagResp.Code != http.StatusOK || !strings.Contains(oldETagResp.Body.String(), `content="none"`) {
+		t.Fatalf("old ETag after removing custom dir = %d body=%q", oldETagResp.Code, oldETagResp.Body.String())
+	}
+	etagAfterDirDelete := oldETagResp.Header().Get("ETag")
+	if etagAfterDirDelete == "" || etagAfterDirDelete == etagJS {
+		t.Fatalf("expected updated ETag after removing custom dir, got %q (was %q)", etagAfterDirDelete, etagJS)
+	}
+
+	newETag304 := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+		"If-None-Match": etagAfterDirDelete,
+	})
+	if newETag304.Code != http.StatusNotModified {
+		t.Fatalf("new ETag status = %d, want 304", newETag304.Code)
+	}
+	if newETag304.Header().Get("Cache-Control") != IndexCacheControl {
+		t.Fatalf("304 Cache-Control = %q, want %q", newETag304.Header().Get("Cache-Control"), IndexCacheControl)
+	}
+	if !hasVaryToken(newETag304.Header(), "Accept-Encoding") {
+		t.Fatalf("304 missing Vary: Accept-Encoding")
+	}
 }
 
 func hasVaryToken(h http.Header, want string) bool {

@@ -22,10 +22,18 @@ function bootPreloadPlugin(): PluginOption {
           viteMetadata?: { importedCss?: Set<string> }
         }
 
-        const mainChunk = Object.values(bundle).find(
-          (item): item is ChunkItem =>
-            item.type === 'chunk' && item.facadeModuleId?.replace(/\\/g, '/').endsWith('/src/main.ts') === true,
-        )
+        const findDynamicChunk = (moduleSuffix: string) =>
+          Object.values(bundle).find(
+            (item): item is ChunkItem =>
+              item.type === 'chunk'
+              && item.isDynamicEntry
+              && (
+                item.facadeModuleId?.replace(/\\/g, '/').endsWith(moduleSuffix) === true
+                || item.moduleIds.some(id => id.replace(/\\/g, '/').endsWith(moduleSuffix))
+              ),
+          )
+
+        const mainChunk = findDynamicChunk('/src/main.ts')
         if (!mainChunk)
           return html
 
@@ -81,15 +89,7 @@ function bootPreloadPlugin(): PluginOption {
           }
         }
 
-        const homeChunk = Object.values(bundle).find(
-          (item): item is ChunkItem =>
-            item.type === 'chunk'
-            && item.isDynamicEntry
-            && (
-              item.facadeModuleId?.replace(/\\/g, '/').endsWith('/src/views/home/index.vue') === true
-              || item.moduleIds.some(id => id.replace(/\\/g, '/').endsWith('/src/views/home/index.vue'))
-            ),
-        )
+        const homeChunk = findDynamicChunk('/src/views/home/index.vue')
         if (homeChunk) {
           const homeDeps = collectDeps(homeChunk.fileName)
           const jsList = homeDeps.js.filter(href => !seenHrefs.has(href)).join(',')

@@ -41,36 +41,36 @@ function loadBootStylesNonBlocking(): Promise<void> {
 
 function preloadHomeNetworkAssets(): Promise<unknown> {
   const raw = document.head.querySelector<HTMLMetaElement>('meta[name="leon-home-preload"]')?.content
-  if (raw) {
-    const [jsPart = '', cssPart = ''] = raw.split('|')
-    const js = jsPart.split(',').filter(Boolean)
-    const css = cssPart.split(',').filter(Boolean)
-    for (const href of js) {
-      const link = document.createElement('link')
-      link.rel = 'modulepreload'
-      link.crossOrigin = ''
-      link.href = href
-      document.head.appendChild(link)
-    }
-    for (const href of css) {
-      const link = document.createElement('link')
-      link.rel = 'preload'
-      link.as = 'style'
-      link.href = href
-      document.head.appendChild(link)
-    }
+  if (!raw)
     return Promise.resolve()
+
+  const [jsPart = '', cssPart = ''] = raw.split('|')
+  const js = jsPart.split(',').filter(Boolean)
+  const css = cssPart.split(',').filter(Boolean)
+  for (const href of js) {
+    const link = document.createElement('link')
+    link.rel = 'modulepreload'
+    link.crossOrigin = ''
+    link.href = href
+    document.head.appendChild(link)
   }
-  return import('./views/home/index.vue')
+  for (const href of css) {
+    const link = document.createElement('link')
+    link.rel = 'preload'
+    link.as = 'style'
+    link.href = href
+    document.head.appendChild(link)
+  }
+  return Promise.resolve()
 }
 
 async function start() {
   prefetchHomeRoute(window.location, preloadHomeNetworkAssets)
 
   const legacyPromise = loadLegacyCustomAssets(window.location)
-  await loadBootStylesNonBlocking()
+  await Promise.all([loadBootStylesNonBlocking(), legacyPromise])
 
-  const [{ bootstrap }] = await Promise.all([import('./main'), legacyPromise])
+  const { bootstrap } = await import('./main')
   await bootstrap()
 }
 

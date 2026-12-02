@@ -310,25 +310,15 @@ func uploadSecurityHeadersMiddleware(c *gin.Context) {
 	c.Next()
 }
 
-func detectLegacyCustomAssets(webPath string) (string, int, time.Time) {
-	var latest time.Time
+func detectLegacyCustomAssets(webPath string) (string, int) {
 	hasCSS := false
 	hasJS := false
 
-	if dirInfo, err := os.Stat(filepath.Join(webPath, "custom")); err == nil && dirInfo.IsDir() {
-		latest = dirInfo.ModTime()
-	}
 	if cssInfo, err := os.Stat(filepath.Join(webPath, "custom", "index.css")); err == nil && !cssInfo.IsDir() {
 		hasCSS = true
-		if cssInfo.ModTime().After(latest) {
-			latest = cssInfo.ModTime()
-		}
 	}
 	if jsInfo, err := os.Stat(filepath.Join(webPath, "custom", "index.js")); err == nil && !jsInfo.IsDir() {
 		hasJS = true
-		if jsInfo.ModTime().After(latest) {
-			latest = jsInfo.ModTime()
-		}
 	}
 
 	mask := 0
@@ -342,9 +332,9 @@ func detectLegacyCustomAssets(webPath string) (string, int, time.Time) {
 		parts = append(parts, "js")
 	}
 	if len(parts) == 0 {
-		return "none", mask, latest
+		return "none", mask
 	}
-	return strings.Join(parts, ","), mask, latest
+	return strings.Join(parts, ","), mask
 }
 
 func serveIndexHandler(webPath string) gin.HandlerFunc {
@@ -361,20 +351,17 @@ func serveIndexHandler(webPath string) gin.HandlerFunc {
 			return
 		}
 
-		metaContent, mask, customMod := detectLegacyCustomAssets(webPath)
-		effectiveMod := info.ModTime()
-		if customMod.After(effectiveMod) {
-			effectiveMod = customMod
-		}
-
+		metaContent, mask := detectLegacyCustomAssets(webPath)
+		modTime := info.ModTime()
 		if bytes.Contains(raw, []byte(legacyCustomMetaPlaceholder)) {
 			metaTag := fmt.Sprintf(`<meta name="leon-legacy-custom" content="%s">`, metaContent)
 			raw = bytes.ReplaceAll(raw, []byte(legacyCustomMetaPlaceholder), []byte(metaTag))
+			modTime = time.Time{}
 		}
 
-		etag := fmt.Sprintf(`W/"%x-%x-%d"`, info.Size(), effectiveMod.UnixNano(), mask)
+		etag := fmt.Sprintf(`W/"%x-%x-%d"`, info.Size(), info.ModTime().UnixNano(), mask)
 		c.Header("ETag", etag)
-		http.ServeContent(c.Writer, c.Request, "index.html", effectiveMod, bytes.NewReader(raw))
+		http.ServeContent(c.Writer, c.Request, "index.html", modTime, bytes.NewReader(raw))
 	}
 }
 
