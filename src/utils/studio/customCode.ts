@@ -77,7 +77,9 @@ export async function loadLegacyCustomAssets(location: LocationLike, doc: Docume
   if (isSafeModeActive(location))
     return
 
-  function load(element: HTMLLinkElement | HTMLScriptElement, parent: HTMLElement): Promise<void> {
+  function load(element: HTMLLinkElement | HTMLScriptElement, parent: HTMLElement | null): Promise<void> {
+    if (!parent)
+      return Promise.resolve()
     return new Promise((resolve) => {
       element.addEventListener('load', () => resolve(), { once: true })
       element.addEventListener('error', () => resolve(), { once: true })
@@ -88,11 +90,15 @@ export async function loadLegacyCustomAssets(location: LocationLike, doc: Docume
   const stylesheet = doc.createElement('link')
   stylesheet.rel = 'stylesheet'
   stylesheet.href = '/custom/index.css'
-  await load(stylesheet, doc.head)
 
   const script = doc.createElement('script')
   script.src = '/custom/index.js'
-  await load(script, doc.body)
+  script.async = true
+
+  await Promise.all([
+    load(stylesheet, doc.head),
+    load(script, doc.body || doc.head),
+  ])
 }
 
 export function defaultCustomCodeConfig(): LeonCustomCodeConfig {

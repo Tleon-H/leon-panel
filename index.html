@@ -15,8 +15,46 @@
 </head>
 
 <body class="dark:bg-black">
+	<script>
+		(function () {
+			try {
+				var now = Date.now();
+				var read = function (key) {
+					var raw = window.localStorage.getItem(key);
+					if (!raw) return null;
+					var parsed = JSON.parse(raw);
+					if (!parsed || (parsed.expire != null && parsed.expire < now)) return null;
+					return parsed.data || null;
+				};
+				var appSetting = read('appSetting');
+				var theme = appSetting && appSetting.theme;
+				var isDark = theme === 'dark'
+					? true
+					: theme === 'light'
+						? false
+						: !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+				var panel = read('panelStorage');
+				var surface = (panel && panel.panelConfig && panel.panelConfig.cardSurface) || 'obsidian-slate';
+				var isPrecision = surface === 'obsidian-slate' || surface === 'alabaster-paper';
+				var bg = isDark
+					? (isPrecision ? '#0b0d11' : '#09090b')
+					: (surface === 'bauhaus-grid' ? '#f4f1ea' : (isPrecision ? '#f4f4f1' : '#f5f5f3'));
+				var root = document.documentElement;
+				root.classList.toggle('dark', isDark);
+				root.style.colorScheme = isDark ? 'dark' : 'light';
+				root.style.setProperty('--leon-ui-canvas', bg);
+				var meta = document.querySelector('meta[name="theme-color"]');
+				if (meta) meta.setAttribute('content', bg);
+			} catch (_) {}
+		})();
+	</script>
 	<div id="app">
 		<style>
+			html,
+			body {
+				background-color: var(--leon-ui-canvas, #f4f4f1);
+			}
+
 			.leon-boot-wrap {
 				display: flex;
 				flex-direction: column;
@@ -24,10 +62,12 @@
 				align-items: center;
 				gap: 18px;
 				height: 100vh;
-				background-color: #f4f4f1;
+				background-color: var(--leon-ui-canvas, #f4f4f1);
 				background-image: radial-gradient(ellipse 70% 55% at 50% 0%, rgba(14, 165, 233, 0.08), transparent 70%);
 				color: #0f172a;
 				font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
+				opacity: 0;
+				animation: leon-boot-reveal 0.22s ease-out 0.3s forwards;
 			}
 
 			.leon-boot-box {
@@ -79,6 +119,15 @@
 				animation: leon-boot-slide 1s ease-in-out infinite;
 			}
 
+			@keyframes leon-boot-reveal {
+				from {
+					opacity: 0;
+				}
+				to {
+					opacity: 1;
+				}
+			}
+
 			@keyframes leon-boot-blink {
 				0%, 100% {
 					opacity: 1;
@@ -97,29 +146,33 @@
 				}
 			}
 
-			@media (prefers-color-scheme: dark) {
-				body {
-					background: #0b0d11;
-				}
+			html.dark body,
+			html.dark body.dark\:bg-black {
+				background-color: var(--leon-ui-canvas, #0b0d11);
+			}
 
-				.leon-boot-wrap {
-					background-color: #0b0d11;
-					background-image: radial-gradient(ellipse 70% 55% at 50% 0%, rgba(14, 165, 233, 0.12), transparent 70%);
-					color: #f8fafc;
-				}
+			html.dark .leon-boot-wrap {
+				background-color: var(--leon-ui-canvas, #0b0d11);
+				background-image: radial-gradient(ellipse 70% 55% at 50% 0%, rgba(14, 165, 233, 0.12), transparent 70%);
+				color: #f8fafc;
+			}
 
-				.leon-boot-box {
-					border-color: rgba(255, 255, 255, 0.10);
-					background: #14171f;
-					box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-				}
+			html.dark .leon-boot-box {
+				border-color: rgba(255, 255, 255, 0.10);
+				background: #14171f;
+				box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+			}
 
-				.leon-boot-track {
-					background: rgba(255, 255, 255, 0.10);
-				}
+			html.dark .leon-boot-track {
+				background: rgba(255, 255, 255, 0.10);
 			}
 
 			@media (prefers-reduced-motion: reduce) {
+				.leon-boot-wrap {
+					animation-duration: 0.01ms;
+					animation-delay: 0.3s;
+				}
+
 				.leon-boot-dot,
 				.leon-boot-bar {
 					animation: none;

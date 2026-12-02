@@ -27,24 +27,40 @@ test('isSafeModeActive recognizes safe=1 in both search query and hash query and
   )
 })
 
-test('safe mode skips mounted legacy assets while normal startup loads CSS before JS', async () => {
-  const assets: string[] = []
-  function appendChild(element: EventTarget & { href?: string; src?: string }) {
-    assets.push(element.href ?? element.src ?? '')
-    element.dispatchEvent(new Event(element.href ? 'error' : 'load'))
-  }
+test('safe mode skips mounted legacy assets while normal startup loads CSS and JS concurrently without blocking', async () => {
+  type MockElement = EventTarget & { href?: string; src?: string; rel?: string; async?: boolean }
+  const appended: MockElement[] = []
   const doc = {
     createElement: () => new EventTarget(),
-    head: { appendChild },
-    body: { appendChild },
+    head: { appendChild: (el: MockElement) => appended.push(el) },
+    body: { appendChild: (el: MockElement) => appended.push(el) },
   } as unknown as Document
 
   await loadLegacyCustomAssets({ search: '?safe=1' }, doc)
+  await loadLegacyCustomAssets({ search: '?safe=true' }, doc)
   await loadLegacyCustomAssets({ hash: '#/?safe=1' }, doc)
-  assert.deepEqual(assets, [])
+  await loadLegacyCustomAssets({ hash: '#/login?safe=true' }, doc)
+  assert.deepEqual(appended, [])
 
-  await loadLegacyCustomAssets({ search: '' }, doc)
-  assert.deepEqual(assets, ['/custom/index.css', '/custom/index.js'])
+  let settled = false
+  const pending = loadLegacyCustomAssets({ search: '' }, doc).then(() => {
+    settled = true
+  })
+
+  // Both CSS and JS must be appended immediately in parallel before either settles
+  assert.deepEqual(appended.map(el => el.href ?? el.src), ['/custom/index.css', '/custom/index.js'])
+  assert.equal(appended[0].rel, 'stylesheet')
+  assert.equal(appended[1].async, true)
+  assert.equal(settled, false)
+
+  // Resolving CSS alone does not complete until JS also settles (and vice versa)
+  appended[0].dispatchEvent(new Event('error'))
+  await Promise.resolve()
+  assert.equal(settled, false)
+
+  appended[1].dispatchEvent(new Event('load'))
+  await pending
+  assert.equal(settled, true)
 })
 
 test('safeMode blocks both CSS generation and JS execution while normal mode executes once per snippet hash and isolates errors', () => {

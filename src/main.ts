@@ -6,7 +6,7 @@ import { setupStore } from './store'
 import { setupRouter } from './router'
 import 'virtual:svg-icons-register' // svg图标注册
 
-async function bootstrap() {
+export async function bootstrap() {
   const app = createApp(App)
   setupAssets()
 
@@ -19,5 +19,3 @@ async function bootstrap() {
   await setupRouter(app)
   app.mount('#app')
 }
-
-bootstrap()

@@ -1,8 +1,13 @@
 package router
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
+	pathpkg "path"
+	"strconv"
 	"strings"
+	"sync"
 
 	"leon-panel/global"
 	"leon-panel/lib/cmn"
@@ -23,7 +28,234 @@ const (
 	// 同时不影响页面通过 <img> 引用同源图片或 SVG 的正常渲染。
 	UploadContentSecurityPolicy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
 	UploadContentTypeOptions    = "nosniff"
+
+	IndexCacheControl = "no-cache"
+	AssetCacheControl = "public, max-age=31536000, immutable"
 )
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
+func isCompressibleStaticPath(reqPath string) bool {
+	if reqPath == "/" {
+		return true
+	}
+	switch strings.ToLower(pathpkg.Ext(reqPath)) {
+	case ".html", ".js", ".mjs", ".css", ".svg", ".json", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func acceptsGzipEncoding(header string) bool {
+	for _, item := range strings.Split(header, ",") {
+		parts := strings.Split(strings.TrimSpace(item), ";")
+		coding := strings.TrimSpace(parts[0])
+		if !strings.EqualFold(coding, "gzip") && !strings.EqualFold(coding, "x-gzip") {
+			continue
+		}
+		q := 1.0
+		for _, param := range parts[1:] {
+			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil || parsed <= 0 {
+				q = 0
+			} else {
+				q = parsed
+			}
+		}
+		if q > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func addVaryAcceptEncoding(h http.Header) {
+	for _, existing := range h.Values("Vary") {
+		for _, token := range strings.Split(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "Accept-Encoding") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
+}
+
+type cacheControlResponseWriter struct {
+	gin.ResponseWriter
+	cacheControl string
+	committed    bool
+}
+
+func (w *cacheControlResponseWriter) prepareHeaders() {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	code := w.Status()
+	if code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified {
+		w.Header().Set("Cache-Control", w.cacheControl)
+	}
+}
+
+func (w *cacheControlResponseWriter) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *cacheControlResponseWriter) WriteHeaderNow() {
+	w.prepareHeaders()
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *cacheControlResponseWriter) Write(p []byte) (int, error) {
+	if !w.Written() {
+		if w.Status() == 0 {
+			w.ResponseWriter.WriteHeader(http.StatusOK)
+		}
+		w.prepareHeaders()
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *cacheControlResponseWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func staticCacheControlMiddleware(cacheControl string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.Next()
+			return
+		}
+		origWriter := c.Writer
+		cw := &cacheControlResponseWriter{
+			ResponseWriter: origWriter,
+			cacheControl:   cacheControl,
+		}
+		c.Writer = cw
+		defer func() {
+			cw.prepareHeaders()
+			c.Writer = origWriter
+		}()
+		c.Next()
+	}
+}
+
+type gzipResponseWriter struct {
+	gin.ResponseWriter
+	request     *http.Request
+	acceptsGzip bool
+	committed   bool
+	compressing bool
+	gz          *gzip.Writer
+}
+
+func (w *gzipResponseWriter) prepareHeaders() {
+	if w.committed {
+		return
+	}
+	w.committed = true
+
+	code := w.Status()
+	if code == http.StatusOK || code == http.StatusNotModified {
+		addVaryAcceptEncoding(w.Header())
+	}
+
+	shouldCompress := w.acceptsGzip &&
+		code == http.StatusOK &&
+		w.request.Header.Get("Range") == "" &&
+		w.Header().Get("Content-Encoding") == ""
+
+	if shouldCompress {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Del("Content-Length")
+		if w.request.Method == http.MethodGet {
+			gz := gzipWriterPool.Get().(*gzip.Writer)
+			gz.Reset(w.ResponseWriter)
+			w.gz = gz
+			w.compressing = true
+		}
+	}
+}
+
+func (w *gzipResponseWriter) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *gzipResponseWriter) WriteHeaderNow() {
+	w.prepareHeaders()
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !w.Written() {
+		if w.Status() == 0 {
+			w.ResponseWriter.WriteHeader(http.StatusOK)
+		}
+		w.prepareHeaders()
+	}
+	if w.compressing && w.gz != nil {
+		return w.gz.Write(p)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *gzipResponseWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *gzipResponseWriter) Flush() {
+	if w.compressing && w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	w.ResponseWriter.Flush()
+}
+
+func (w *gzipResponseWriter) close() {
+	w.prepareHeaders()
+	if w.gz != nil {
+		_ = w.gz.Close()
+		w.gz.Reset(io.Discard)
+		gzipWriterPool.Put(w.gz)
+		w.gz = nil
+		w.compressing = false
+	}
+}
+
+func staticGzipMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !isCompressibleStaticPath(c.Request.URL.Path) {
+			c.Next()
+			return
+		}
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.Next()
+			return
+		}
+
+		origWriter := c.Writer
+		gw := &gzipResponseWriter{
+			ResponseWriter: origWriter,
+			request:        c.Request,
+			acceptsGzip:    acceptsGzipEncoding(c.Request.Header.Get("Accept-Encoding")),
+		}
+		c.Writer = gw
+		defer func() {
+			gw.close()
+			c.Writer = origWriter
+		}()
+
+		c.Next()
+	}
+}
 
 func uploadSecurityHeadersMiddleware(c *gin.Context) {
 	c.Header("Content-Security-Policy", UploadContentSecurityPolicy)
@@ -41,12 +273,20 @@ func NewEngine(webPath, sourcePath string) *gin.Engine {
 	panel.Init(routerGroup)
 	openness.Init(routerGroup)
 
-	engine.StaticFile("/", webPath+"/index.html")
-	engine.Static("/assets", webPath+"/assets")
-	engine.Static("/custom", webPath+"/custom")
+	rootGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(IndexCacheControl))
+	rootGroup.StaticFile("/", webPath+"/index.html")
+
+	assetsGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(AssetCacheControl))
+	assetsGroup.Static("/assets", webPath+"/assets")
+
+	customGroup := engine.Group("/", staticGzipMiddleware())
+	customGroup.Static("/custom", webPath+"/custom")
+
+	svgGroup := engine.Group("/", staticGzipMiddleware())
+	svgGroup.StaticFile("/favicon.svg", webPath+"/favicon.svg")
+	svgGroup.StaticFile("/favicon-black.svg", webPath+"/favicon-black.svg")
+
 	engine.StaticFile("/favicon.ico", webPath+"/favicon.ico")
-	engine.StaticFile("/favicon.svg", webPath+"/favicon.svg")
-	engine.StaticFile("/favicon-black.svg", webPath+"/favicon-black.svg")
 	engine.StaticFile("/apple-touch-icon.png", webPath+"/apple-touch-icon.png")
 	engine.StaticFile("/pwa-192x192.png", webPath+"/pwa-192x192.png")
 	engine.StaticFile("/pwa-512x512.png", webPath+"/pwa-512x512.png")

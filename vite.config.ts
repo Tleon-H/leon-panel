@@ -1,10 +1,10 @@
 import path from 'path'
-import { version } from './package.json'
 import type { PluginOption } from 'vite'
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
+import { version } from './package.json'
 
 function setupPlugins(env: ImportMetaEnv): PluginOption[] {
   return [
@@ -58,15 +58,28 @@ export default defineConfig((env) => {
         },
       },
     },
+    esbuild: {
+      drop: ['console'],
+    },
     build: {
       reportCompressedSize: false,
       sourcemap: false,
       commonjsOptions: {
         ignoreTryCatch: false,
       },
-      terserOptions: {
-        compress: {
-          drop_console: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (
+              id.includes('/node_modules/vue/')
+              || id.includes('/node_modules/@vue/')
+              || id.includes('/node_modules/pinia/')
+              || id.includes('/node_modules/vue-router/')
+              || id.includes('/node_modules/vue-i18n/')
+              || id.includes('/node_modules/vue-demi/')
+            )
+              return 'vue-vendor'
+          },
         },
       },
     },
