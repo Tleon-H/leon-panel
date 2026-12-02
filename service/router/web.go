@@ -1,13 +1,18 @@
 package router
 
 import (
+	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	pathpkg "path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"leon-panel/global"
 	"leon-panel/lib/cmn"
@@ -32,6 +37,8 @@ const (
 	IndexCacheControl     = "no-cache"
 	WallpaperCacheControl = "no-cache"
 	AssetCacheControl     = "public, max-age=31536000, immutable"
+
+	legacyCustomMetaPlaceholder = "<!--LEON_LEGACY_CUSTOM_META-->"
 )
 
 func assetCacheControlForPath(reqPath string) string {
@@ -59,29 +66,60 @@ func isCompressibleStaticPath(reqPath string) bool {
 	}
 }
 
-func acceptsGzipEncoding(header string) bool {
-	for _, item := range strings.Split(header, ",") {
-		parts := strings.Split(strings.TrimSpace(item), ";")
-		coding := strings.TrimSpace(parts[0])
-		if !strings.EqualFold(coding, "gzip") && !strings.EqualFold(coding, "x-gzip") {
+func parseEncodingQuality(params []string) (float64, bool) {
+	q := 1.0
+	for _, param := range params {
+		k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
 			continue
 		}
-		q := 1.0
-		for _, param := range parts[1:] {
-			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
-			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil || parsed < 0 || parsed > 1 {
+			return 0, false
+		}
+		q = parsed
+	}
+	return q, true
+}
+
+func acceptsGzipEncoding(headers []string) bool {
+	hasExplicit := false
+	explicitQ := 0.0
+	hasWildcard := false
+	wildcardQ := 0.0
+
+	for _, header := range headers {
+		for _, item := range strings.Split(header, ",") {
+			parts := strings.Split(strings.TrimSpace(item), ";")
+			coding := strings.TrimSpace(parts[0])
+			if coding == "" {
 				continue
 			}
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-			if err != nil || parsed <= 0 {
-				q = 0
-			} else {
-				q = parsed
+			isGzip := strings.EqualFold(coding, "gzip") || strings.EqualFold(coding, "x-gzip")
+			isWild := coding == "*"
+			if !isGzip && !isWild {
+				continue
+			}
+			q, ok := parseEncodingQuality(parts[1:])
+			if isGzip {
+				hasExplicit = true
+				if ok && q > explicitQ {
+					explicitQ = q
+				}
+			} else if isWild {
+				hasWildcard = true
+				if ok && q > wildcardQ {
+					wildcardQ = q
+				}
 			}
 		}
-		if q > 0 {
-			return true
-		}
+	}
+
+	if hasExplicit {
+		return explicitQ > 0
+	}
+	if hasWildcard {
+		return wildcardQ > 0
 	}
 	return false
 }
@@ -174,17 +212,17 @@ func (w *gzipResponseWriter) prepareHeaders() {
 	w.committed = true
 
 	code := w.Status()
-	if code == http.StatusOK || code == http.StatusNotModified {
+	if code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified {
 		addVaryAcceptEncoding(w.Header())
 	}
 
 	shouldCompress := w.acceptsGzip &&
 		code == http.StatusOK &&
-		w.request.Header.Get("Range") == "" &&
 		w.Header().Get("Content-Encoding") == ""
 
 	if shouldCompress {
 		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Accept-Ranges", "none")
 		w.Header().Del("Content-Length")
 		if w.request.Method == http.MethodGet {
 			gz := gzipWriterPool.Get().(*gzip.Writer)
@@ -254,7 +292,7 @@ func staticGzipMiddleware() gin.HandlerFunc {
 		gw := &gzipResponseWriter{
 			ResponseWriter: origWriter,
 			request:        c.Request,
-			acceptsGzip:    acceptsGzipEncoding(c.Request.Header.Get("Accept-Encoding")),
+			acceptsGzip:    acceptsGzipEncoding(c.Request.Header.Values("Accept-Encoding")),
 		}
 		c.Writer = gw
 		defer func() {
@@ -272,6 +310,74 @@ func uploadSecurityHeadersMiddleware(c *gin.Context) {
 	c.Next()
 }
 
+func detectLegacyCustomAssets(webPath string) (string, int, time.Time) {
+	var latest time.Time
+	hasCSS := false
+	hasJS := false
+
+	if dirInfo, err := os.Stat(filepath.Join(webPath, "custom")); err == nil && dirInfo.IsDir() {
+		latest = dirInfo.ModTime()
+	}
+	if cssInfo, err := os.Stat(filepath.Join(webPath, "custom", "index.css")); err == nil && !cssInfo.IsDir() {
+		hasCSS = true
+		if cssInfo.ModTime().After(latest) {
+			latest = cssInfo.ModTime()
+		}
+	}
+	if jsInfo, err := os.Stat(filepath.Join(webPath, "custom", "index.js")); err == nil && !jsInfo.IsDir() {
+		hasJS = true
+		if jsInfo.ModTime().After(latest) {
+			latest = jsInfo.ModTime()
+		}
+	}
+
+	mask := 0
+	var parts []string
+	if hasCSS {
+		mask |= 1
+		parts = append(parts, "css")
+	}
+	if hasJS {
+		mask |= 2
+		parts = append(parts, "js")
+	}
+	if len(parts) == 0 {
+		return "none", mask, latest
+	}
+	return strings.Join(parts, ","), mask, latest
+}
+
+func serveIndexHandler(webPath string) gin.HandlerFunc {
+	indexPath := filepath.Join(webPath, "index.html")
+	return func(c *gin.Context) {
+		info, err := os.Stat(indexPath)
+		if err != nil || info.IsDir() {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		raw, err := os.ReadFile(indexPath)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+
+		metaContent, mask, customMod := detectLegacyCustomAssets(webPath)
+		effectiveMod := info.ModTime()
+		if customMod.After(effectiveMod) {
+			effectiveMod = customMod
+		}
+
+		if bytes.Contains(raw, []byte(legacyCustomMetaPlaceholder)) {
+			metaTag := fmt.Sprintf(`<meta name="leon-legacy-custom" content="%s">`, metaContent)
+			raw = bytes.ReplaceAll(raw, []byte(legacyCustomMetaPlaceholder), []byte(metaTag))
+		}
+
+		etag := fmt.Sprintf(`W/"%x-%x-%d"`, info.Size(), effectiveMod.UnixNano(), mask)
+		c.Header("ETag", etag)
+		http.ServeContent(c.Writer, c.Request, "index.html", effectiveMod, bytes.NewReader(raw))
+	}
+}
+
 // NewEngine 组装接口、静态文件和前端入口。上传目录按统一的公开 URL 前缀挂载，并兼容历史旧前缀，均附加安全响应头。
 func NewEngine(webPath, sourcePath string) *gin.Engine {
 	engine := gin.Default()
@@ -283,7 +389,9 @@ func NewEngine(webPath, sourcePath string) *gin.Engine {
 	openness.Init(routerGroup)
 
 	rootGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(func(string) string { return IndexCacheControl }))
-	rootGroup.StaticFile("/", webPath+"/index.html")
+	indexHandler := serveIndexHandler(webPath)
+	rootGroup.GET("/", indexHandler)
+	rootGroup.HEAD("/", indexHandler)
 
 	assetsGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(assetCacheControlForPath))
 	assetsGroup.Static("/assets", webPath+"/assets")

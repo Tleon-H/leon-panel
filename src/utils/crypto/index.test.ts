@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import CryptoJS from 'crypto-js'
 import { deCrypto, enCrypto } from './index.ts'
@@ -44,4 +45,22 @@ test('deCrypto returns null for empty ciphertext and never yields a value for wr
   catch (err) {
     assert.ok(err instanceof Error)
   }
+})
+
+test('isolated process importing only crypto/index.ts handles CJK + emoji round-trip and legacy ciphertext without loading full crypto-js barrel', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { enCrypto, deCrypto } from './src/utils/crypto/index.ts';
+    const payload = { title: '你好 Leon 🚀✨', tags: ['中文', '日本語', '🔐'] };
+    const encrypted = enCrypto(payload);
+    assert.deepEqual(deCrypto(encrypted), payload);
+    assert.deepEqual(deCrypto(${JSON.stringify(LEGACY_CIPHERTEXT)}), ${JSON.stringify(LEGACY_PAYLOAD)});
+    console.log('ISOLATED_OK');
+  `
+  const out = execFileSync(
+    process.execPath,
+    ['--experimental-strip-types', '--import', './scripts/register-ts-extension.mjs', '--input-type=module', '-e', script],
+    { encoding: 'utf8' },
+  )
+  assert.match(out, /ISOLATED_OK/)
 })

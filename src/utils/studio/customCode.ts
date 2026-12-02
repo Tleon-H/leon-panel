@@ -73,8 +73,30 @@ export function buildSafeModeExitUrl(locationLike: LocationLike): string {
   return `${pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`
 }
 
+export const LEGACY_CUSTOM_META_NAME = 'leon-legacy-custom'
+
+function parseLegacyCustomMeta(doc: Document): { css: boolean; js: boolean } {
+  const metaContent = doc.querySelector?.(`meta[name="${LEGACY_CUSTOM_META_NAME}"]`)?.getAttribute('content')
+  if (metaContent == null)
+    return { css: true, js: true }
+
+  const trimmed = metaContent.trim().toLowerCase()
+  if (!trimmed || trimmed === 'none')
+    return { css: false, js: false }
+
+  const tokens = new Set(trimmed.split(',').map(token => token.trim()).filter(Boolean))
+  return {
+    css: tokens.has('css'),
+    js: tokens.has('js'),
+  }
+}
+
 export async function loadLegacyCustomAssets(location: LocationLike, doc: Document = document): Promise<void> {
   if (isSafeModeActive(location))
+    return
+
+  const { css: wantCss, js: wantJs } = parseLegacyCustomMeta(doc)
+  if (!wantCss && !wantJs)
     return
 
   function load(element: HTMLLinkElement | HTMLScriptElement, parent: HTMLElement | null): Promise<void> {
@@ -87,18 +109,26 @@ export async function loadLegacyCustomAssets(location: LocationLike, doc: Docume
     })
   }
 
-  const stylesheet = doc.createElement('link')
-  stylesheet.rel = 'stylesheet'
-  stylesheet.href = '/custom/index.css'
+  if (wantCss && wantJs && doc.head) {
+    const preloadScript = doc.createElement('link')
+    preloadScript.rel = 'preload'
+    preloadScript.as = 'script'
+    preloadScript.href = '/custom/index.js'
+    doc.head.appendChild(preloadScript)
+  }
 
-  const script = doc.createElement('script')
-  script.src = '/custom/index.js'
-  script.async = true
+  if (wantCss) {
+    const stylesheet = doc.createElement('link')
+    stylesheet.rel = 'stylesheet'
+    stylesheet.href = '/custom/index.css'
+    await load(stylesheet, doc.head)
+  }
 
-  await Promise.all([
-    load(stylesheet, doc.head),
-    load(script, doc.body || doc.head),
-  ])
+  if (wantJs) {
+    const script = doc.createElement('script')
+    script.src = '/custom/index.js'
+    await load(script, doc.body || doc.head)
+  }
 }
 
 export function defaultCustomCodeConfig(): LeonCustomCodeConfig {

@@ -31,10 +31,14 @@ export function useTheme() {
   watch(
     () => isDark.value,
     (dark) => {
-      if (dark)
+      if (dark) {
         document.documentElement.classList.add('dark')
-      else
+        document.documentElement.classList.remove('light')
+      }
+      else {
         document.documentElement.classList.remove('dark')
+        document.documentElement.classList.add('light')
+      }
       document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
     },
     { immediate: true },

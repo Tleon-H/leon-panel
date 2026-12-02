@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -366,6 +367,15 @@ func TestStaticCacheControlAndGzipNegotiation(t *testing.T) {
 		if headGz.Header().Get("Cache-Control") != AssetCacheControl {
 			t.Fatalf("HEAD Cache-Control = %q", headGz.Header().Get("Cache-Control"))
 		}
+		if headGz.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("HEAD Content-Encoding = %q, want gzip", headGz.Header().Get("Content-Encoding"))
+		}
+		if headGz.Header().Get("Accept-Ranges") != "none" {
+			t.Fatalf("HEAD Accept-Ranges = %q, want none", headGz.Header().Get("Accept-Ranges"))
+		}
+		if !hasVaryToken(headGz.Header(), "Accept-Encoding") {
+			t.Fatalf("HEAD missing Vary: Accept-Encoding")
+		}
 		if headGz.Header().Get("Content-Length") != "" {
 			t.Fatalf("HEAD gzip response must not carry uncompressed Content-Length=%q", headGz.Header().Get("Content-Length"))
 		}
@@ -385,11 +395,39 @@ func TestStaticCacheControlAndGzipNegotiation(t *testing.T) {
 		if rangeResp.Header().Get("Content-Encoding") != "" {
 			t.Fatalf("Range response must not be gzipped, got %q", rangeResp.Header().Get("Content-Encoding"))
 		}
+		if !hasVaryToken(rangeResp.Header(), "Accept-Encoding") {
+			t.Fatalf("206 Partial Content missing Vary: Accept-Encoding")
+		}
 		if rangeResp.Body.String() != largeJS[:7] {
 			t.Fatalf("Range body = %q, want %q", rangeResp.Body.String(), largeJS[:7])
 		}
 		if rangeResp.Header().Get("Cache-Control") != AssetCacheControl {
 			t.Fatalf("Range Cache-Control = %q", rangeResp.Header().Get("Cache-Control"))
+		}
+
+		// Range + mismatched If-Range falls back to 200 OK and MUST be gzipped cleanly.
+		ifRangeResp := requestWithHeaders(engine, http.MethodGet, "/assets/bundle.js", map[string]string{
+			"Accept-Encoding": "gzip",
+			"Range":           "bytes=0-6",
+			"If-Range":        "Wed, 21 Oct 2015 07:28:00 GMT",
+		})
+		if ifRangeResp.Code != http.StatusOK {
+			t.Fatalf("If-Range fallback status = %d, want 200", ifRangeResp.Code)
+		}
+		if ifRangeResp.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("If-Range fallback Content-Encoding = %q, want gzip", ifRangeResp.Header().Get("Content-Encoding"))
+		}
+		if ifRangeResp.Header().Get("Accept-Ranges") != "none" {
+			t.Fatalf("If-Range fallback Accept-Ranges = %q, want none", ifRangeResp.Header().Get("Accept-Ranges"))
+		}
+		if !hasVaryToken(ifRangeResp.Header(), "Accept-Encoding") {
+			t.Fatalf("If-Range fallback missing Vary: Accept-Encoding")
+		}
+		if ifRangeResp.Header().Get("Content-Length") != "" {
+			t.Fatalf("If-Range fallback must clear Content-Length, got %q", ifRangeResp.Header().Get("Content-Length"))
+		}
+		if got := gunzipBody(t, ifRangeResp.Body.Bytes()); got != largeJS {
+			t.Fatalf("If-Range fallback gunzipped mismatch: got %d bytes", len(got))
 		}
 
 		future := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
@@ -413,6 +451,161 @@ func TestStaticCacheControlAndGzipNegotiation(t *testing.T) {
 			t.Fatalf("304 missing Vary: Accept-Encoding")
 		}
 	})
+
+	t.Run("multi-line and wildcard Accept-Encoding precedence", func(t *testing.T) {
+		// Multi-line Accept-Encoding: identity;q=0 + gzip -> gzipped
+		recMulti := httptest.NewRecorder()
+		reqMulti := httptest.NewRequest(http.MethodGet, "/assets/bundle.js", nil)
+		reqMulti.Header.Add("Accept-Encoding", "identity;q=0")
+		reqMulti.Header.Add("Accept-Encoding", "gzip")
+		engine.ServeHTTP(recMulti, reqMulti)
+		if recMulti.Code != http.StatusOK || recMulti.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("multi-line Accept-Encoding = %d ce=%q", recMulti.Code, recMulti.Header().Get("Content-Encoding"))
+		}
+		if got := gunzipBody(t, recMulti.Body.Bytes()); got != largeJS {
+			t.Fatalf("multi-line gunzipped mismatch")
+		}
+
+		// Wildcard: identity;q=0, *;q=1 -> gzipped
+		wildAccept := requestWithHeaders(engine, http.MethodGet, "/assets/bundle.js", map[string]string{
+			"Accept-Encoding": "identity;q=0, *;q=1",
+		})
+		if wildAccept.Code != http.StatusOK || wildAccept.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("wildcard accept = %d ce=%q", wildAccept.Code, wildAccept.Header().Get("Content-Encoding"))
+		}
+		if got := gunzipBody(t, wildAccept.Body.Bytes()); got != largeJS {
+			t.Fatalf("wildcard gunzipped mismatch")
+		}
+
+		// Explicit gzip;q=0 overrides *;q=1 -> identity
+		wildReject := requestWithHeaders(engine, http.MethodGet, "/assets/bundle.js", map[string]string{
+			"Accept-Encoding": "gzip;q=0, *;q=1",
+		})
+		if wildReject.Code != http.StatusOK || wildReject.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("explicit q=0 over wildcard = %d ce=%q", wildReject.Code, wildReject.Header().Get("Content-Encoding"))
+		}
+		if wildReject.Body.String() != largeJS {
+			t.Fatalf("explicit q=0 body mismatch")
+		}
+	})
+
+	t.Run("0-byte static js file and concurrent gzip pool safety", func(t *testing.T) {
+		writeFile(t, filepath.Join(webPath, "assets", "empty.js"), "")
+		getEmpty := requestWithHeaders(engine, http.MethodGet, "/assets/empty.js", map[string]string{
+			"Accept-Encoding": "gzip",
+		})
+		if getEmpty.Code != http.StatusOK || getEmpty.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("0-byte GET = %d ce=%q", getEmpty.Code, getEmpty.Header().Get("Content-Encoding"))
+		}
+		if got := gunzipBody(t, getEmpty.Body.Bytes()); got != "" {
+			t.Fatalf("0-byte gunzipped = %q, want empty", got)
+		}
+
+		headEmpty := requestWithHeaders(engine, http.MethodHead, "/assets/empty.js", map[string]string{
+			"Accept-Encoding": "gzip",
+		})
+		if headEmpty.Code != http.StatusOK || headEmpty.Body.Len() != 0 {
+			t.Fatalf("0-byte HEAD = %d len=%d", headEmpty.Code, headEmpty.Body.Len())
+		}
+
+		const workers = 64
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp := requestWithHeaders(engine, http.MethodGet, "/assets/bundle.js", map[string]string{
+					"Accept-Encoding": "gzip",
+				})
+				if resp.Code != http.StatusOK || resp.Header().Get("Content-Encoding") != "gzip" {
+					errs <- http.ErrNotSupported
+					return
+				}
+				r, err := gzip.NewReader(bytes.NewReader(resp.Body.Bytes()))
+				if err != nil {
+					errs <- err
+					return
+				}
+				out, err := io.ReadAll(r)
+				_ = r.Close()
+				if err != nil || string(out) != largeJS {
+					errs <- io.ErrUnexpectedEOF
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent gzip failed: %v", err)
+		}
+	})
+}
+
+func TestIndexLegacyCustomMetaInjectionAndETagInvalidation(t *testing.T) {
+	webPath, uploadPath := siteFixture(t)
+	indexFile := filepath.Join(webPath, "index.html")
+	writeFile(t, indexFile, "<html><head><!--LEON_LEGACY_CUSTOM_META--></head><body>OK</body></html>")
+	_ = os.RemoveAll(filepath.Join(webPath, "custom"))
+
+	engine := NewEngine(webPath, uploadPath)
+
+	assertMeta := func(wantContent string) string {
+		t.Helper()
+		resp := get(engine, "/")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET / = %d", resp.Code)
+		}
+		wantTag := `<meta name="leon-legacy-custom" content="` + wantContent + `">`
+		if !strings.Contains(resp.Body.String(), wantTag) {
+			t.Fatalf("body missing %s: %q", wantTag, resp.Body.String())
+		}
+		if strings.Contains(resp.Body.String(), legacyCustomMetaPlaceholder) {
+			t.Fatalf("placeholder was not replaced")
+		}
+		etag := resp.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("missing ETag on /")
+		}
+		return etag
+	}
+
+	// 1. Neither custom file exists -> content="none" and matching If-None-Match returns 304
+	etagNone := assertMeta("none")
+	notMod := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+		"If-None-Match": etagNone,
+	})
+	if notMod.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match with unchanged custom state = %d, want 304", notMod.Code)
+	}
+
+	// 2. Add /custom/index.css -> ETag changes, If-None-Match invalidates to 200 with content="css"
+	writeFile(t, filepath.Join(webPath, "custom", "index.css"), "body{}")
+	staleCheck := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+		"If-None-Match": etagNone,
+	})
+	if staleCheck.Code != http.StatusOK || !strings.Contains(staleCheck.Body.String(), `content="css"`) {
+		t.Fatalf("adding index.css did not invalidate ETag: code=%d body=%q", staleCheck.Code, staleCheck.Body.String())
+	}
+	etagCSS := assertMeta("css")
+
+	// 3. Add /custom/index.js -> content="css,js"
+	writeFile(t, filepath.Join(webPath, "custom", "index.js"), "window.__c=1;")
+	etagBoth := assertMeta("css,js")
+	if etagBoth == etagCSS {
+		t.Fatalf("ETag did not change when index.js was added")
+	}
+
+	// 4. Delete /custom/index.css -> content="js" and old ETag invalidates
+	if err := os.Remove(filepath.Join(webPath, "custom", "index.css")); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := requestWithHeaders(engine, http.MethodGet, "/", map[string]string{
+		"If-None-Match": etagBoth,
+	})
+	if afterDelete.Code != http.StatusOK || !strings.Contains(afterDelete.Body.String(), `content="js"`) {
+		t.Fatalf("deleting index.css did not invalidate ETag: code=%d body=%q", afterDelete.Code, afterDelete.Body.String())
+	}
 }
 
 func hasVaryToken(h http.Header, want string) bool {
