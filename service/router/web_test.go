@@ -229,6 +229,7 @@ func TestStaticCacheControlAndGzipNegotiation(t *testing.T) {
 	writeFile(t, filepath.Join(webPath, "assets", "bundle.js"), largeJS)
 	writeFile(t, filepath.Join(webPath, "assets", "bundle.css"), largeCSS)
 	writeFile(t, filepath.Join(webPath, "assets", "icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+	writeFile(t, filepath.Join(webPath, "assets", "wallpapers", "obsidian-slate.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
 	writeFile(t, filepath.Join(webPath, "assets", "logo.png"), "binary-png-payload")
 	writeFile(t, filepath.Join(webPath, "assets", "font.woff2"), "binary-woff2-payload")
 	writeFile(t, filepath.Join(webPath, "assets", "archive.gz"), "already-gz")
@@ -251,6 +252,14 @@ func TestStaticCacheControlAndGzipNegotiation(t *testing.T) {
 		}
 		if got := assetResp.Header().Get("Cache-Control"); got != AssetCacheControl {
 			t.Fatalf("/assets/bundle.js Cache-Control = %q, want %q", got, AssetCacheControl)
+		}
+
+		wallpaperResp := get(engine, "/assets/wallpapers/obsidian-slate.svg")
+		if wallpaperResp.Code != http.StatusOK {
+			t.Fatalf("GET /assets/wallpapers/obsidian-slate.svg = %d", wallpaperResp.Code)
+		}
+		if got := wallpaperResp.Header().Get("Cache-Control"); got != WallpaperCacheControl {
+			t.Fatalf("/assets/wallpapers/obsidian-slate.svg Cache-Control = %q, want %q", got, WallpaperCacheControl)
 		}
 
 		missingAsset := get(engine, "/assets/does-not-exist.js")

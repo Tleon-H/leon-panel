@@ -29,9 +29,17 @@ const (
 	UploadContentSecurityPolicy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
 	UploadContentTypeOptions    = "nosniff"
 
-	IndexCacheControl = "no-cache"
-	AssetCacheControl = "public, max-age=31536000, immutable"
+	IndexCacheControl     = "no-cache"
+	WallpaperCacheControl = "no-cache"
+	AssetCacheControl     = "public, max-age=31536000, immutable"
 )
+
+func assetCacheControlForPath(reqPath string) string {
+	if strings.HasPrefix(reqPath, "/assets/wallpapers/") {
+		return WallpaperCacheControl
+	}
+	return AssetCacheControl
+}
 
 var gzipWriterPool = sync.Pool{
 	New: func() any {
@@ -91,8 +99,8 @@ func addVaryAcceptEncoding(h http.Header) {
 
 type cacheControlResponseWriter struct {
 	gin.ResponseWriter
-	cacheControl string
-	committed    bool
+	resolveCacheControl func() string
+	committed           bool
 }
 
 func (w *cacheControlResponseWriter) prepareHeaders() {
@@ -102,7 +110,7 @@ func (w *cacheControlResponseWriter) prepareHeaders() {
 	w.committed = true
 	code := w.Status()
 	if code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified {
-		w.Header().Set("Cache-Control", w.cacheControl)
+		w.Header().Set("Cache-Control", w.resolveCacheControl())
 	}
 }
 
@@ -129,16 +137,17 @@ func (w *cacheControlResponseWriter) WriteString(s string) (int, error) {
 	return w.Write([]byte(s))
 }
 
-func staticCacheControlMiddleware(cacheControl string) gin.HandlerFunc {
+func staticCacheControlMiddleware(resolve func(reqPath string) string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 			c.Next()
 			return
 		}
 		origWriter := c.Writer
+		reqPath := c.Request.URL.Path
 		cw := &cacheControlResponseWriter{
-			ResponseWriter: origWriter,
-			cacheControl:   cacheControl,
+			ResponseWriter:      origWriter,
+			resolveCacheControl: func() string { return resolve(reqPath) },
 		}
 		c.Writer = cw
 		defer func() {
@@ -273,10 +282,10 @@ func NewEngine(webPath, sourcePath string) *gin.Engine {
 	panel.Init(routerGroup)
 	openness.Init(routerGroup)
 
-	rootGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(IndexCacheControl))
+	rootGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(func(string) string { return IndexCacheControl }))
 	rootGroup.StaticFile("/", webPath+"/index.html")
 
-	assetsGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(AssetCacheControl))
+	assetsGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(assetCacheControlForPath))
 	assetsGroup.Static("/assets", webPath+"/assets")
 
 	customGroup := engine.Group("/", staticGzipMiddleware())
