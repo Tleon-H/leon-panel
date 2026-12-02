@@ -2,7 +2,7 @@
 import { VueDraggable } from 'vue-draggable-plus'
 import { NBackTop, NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppIcon, AppStarter, EditItem } from './components'
+import { AppIcon } from './components'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { deletes, getListByGroupId, saveSort } from '@/api/panel/itemIcon'
@@ -10,6 +10,7 @@ import { getList as getGroupList, saveDesktopLayout } from '@/api/panel/itemIcon
 import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/search/filterIcons'
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
+import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
@@ -106,6 +107,9 @@ const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.
 const previewPresetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const activePreviewPreset = computed(() => (panelState.previewPresetId ? APPEARANCE_PRESETS[panelState.previewPresetId] : null))
 const activePreviewScopes = computed<AppearancePresetScopes>(() => panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES)
+const appStarterMounted = ref(false)
+const editItemMounted = ref(false)
+
 const appStarterVisible = computed({
   get: () => settingModalShow.value && !panelState.isPreviewingAppearance,
   set: (visible: boolean) => {
@@ -114,6 +118,36 @@ const appStarterVisible = computed({
       settingInitialApp.value = undefined
   },
 })
+
+const AppStarter = defineRecoverableAsyncModal({
+  cacheKey: 'AppStarter',
+  loader: () => import('./components/AppStarter/index.vue'),
+  onLoadError: () => {
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
+    appStarterVisible.value = false
+    appStarterMounted.value = false
+  },
+})
+
+const EditItem = defineRecoverableAsyncModal({
+  cacheKey: 'EditItem',
+  loader: () => import('./components/EditItem/index.vue'),
+  onLoadError: () => {
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
+    editItemInfoShow.value = false
+    editItemMounted.value = false
+  },
+})
+
+watch(appStarterVisible, (visible) => {
+  if (visible)
+    appStarterMounted.value = true
+}, { immediate: true })
+
+watch(editItemInfoShow, (visible) => {
+  if (visible)
+    editItemMounted.value = true
+}, { immediate: true })
 
 const dockItems = computed<Array<{ groupIndex: number; item: ItemCard }>>(() => {
   if (activePanelConfig.value.layoutMode !== 'dock')
@@ -1761,7 +1795,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         </NButton>
       </NButtonGroup>
 
-      <AppStarter v-model:visible="appStarterVisible" :initial-app="settingInitialApp" />
+      <AppStarter v-if="appStarterMounted" v-model:visible="appStarterVisible" :initial-app="settingInitialApp" />
     </div>
 
     <NBackTop
@@ -1781,6 +1815,7 @@ function handleDraftItemSave(draft: Panel.Info) {
     </NBackTop>
 
     <EditItem
+      v-if="editItemMounted"
       v-model:visible="editItemInfoShow"
       :item-info="editItemInfoData"
       :item-group-id="currentAddItenIconGroupId"

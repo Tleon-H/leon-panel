@@ -1,5 +1,5 @@
 import CryptoJS from 'crypto-js'
-import moment from 'moment'
+import { buildTimeString } from '@/utils/cmn/time'
 
 const VERSION = 1 // 当前配置文件版本
 const ALLOW_LOW_VERSION = 1 // 最小支持的配置文件版本号
@@ -58,7 +58,7 @@ export function exportJson(appVersion?: string): ExportJsonResult {
   const jsonData: JsonStructure = {
     version: VERSION,
     appName: APPNAME,
-    exportTime: moment().format('YYYY-MM-DD HH:mm:ss'),
+    exportTime: buildTimeString('YYYY-MM-DD HH:mm:ss'),
     appVersion: appVersion || '',
     md5: '',
   }
@@ -83,7 +83,7 @@ export function exportJson(appVersion?: string): ExportJsonResult {
         const blob = new Blob([jsonString], { type: 'application/json' })
         const link = document.createElement('a')
         link.href = URL.createObjectURL(blob)
-        link.download = `LeonPanel-Data${moment().format('YYYYMMDDHHmm')}.leon-panel.json`
+        link.download = `LeonPanel-Data${buildTimeString('YYYYMMDDHHmm')}.leon-panel.json`
         link.click()
       }
     },

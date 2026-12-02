@@ -1,7 +1,7 @@
-import moment from 'moment'
 import { h } from 'vue'
 import type { NotificationReactive } from 'naive-ui'
 import { NButton, createDiscreteApi } from 'naive-ui'
+import { buildTimeString, formatDate, timeFormat } from './time'
 import { useAuthStore, useNoticeStore, useUserStore } from '@/store'
 import { getAuthInfo } from '@/api/system/user'
 import { staleAuthProfile } from '@/utils/request/sessionExpiry'
@@ -14,21 +14,8 @@ const userStore = useUserStore()
 const authStore = useAuthStore()
 
 const { notification } = createDiscreteApi(['notification'])
-/**
- * 生成指定时间格式
- * @param format 时间格式 默认：'YYYY-MM-DD HH:mm:ss'
- * @returns string
- */
-export function buildTimeString(format?: string): string {
-  if (!format)
-    format = 'YYYY-MM-DD HH:mm:ss'
 
-  return moment().format(format)
-}
-
-export function timeFormat(timeString?: string) {
-  return moment(timeString).format('YYYY-MM-DD HH:mm:ss')
-}
+export { buildTimeString, formatDate, timeFormat }
 
 /**
  * 创建新的公告

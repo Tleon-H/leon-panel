@@ -16,13 +16,12 @@ import {
   NUpload,
   useMessage,
 } from 'naive-ui'
-import OwnGallery from '@/components/apps/OwnGallery/index.vue'
-import PublicGallery from '@/components/apps/PublicGallery/index.vue'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
@@ -75,6 +74,24 @@ const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwi
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
+
+const OwnGallery = defineRecoverableAsyncModal({
+  cacheKey: 'OwnGallery',
+  loader: () => import('@/components/apps/OwnGallery/index.vue'),
+  onLoadError: () => {
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
+    showOwnWallpapers.value = false
+  },
+})
+
+const PublicGallery = defineRecoverableAsyncModal({
+  cacheKey: 'PublicGallery',
+  loader: () => import('@/components/apps/PublicGallery/index.vue'),
+  onLoadError: () => {
+    notifyAsyncModalLoadError(ms, t('common.networkError'), t('common.refresh'))
+    showPublicWallpapers.value = false
+  },
+})
 const showColorFineTune = ref(false)
 const previewCollapsed = ref(false)
 const activeSection = ref('presets')
@@ -1028,10 +1045,10 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
           </div>
 
           <NModal v-model:show="showOwnWallpapers" preset="card" :title="$t('apps.ownGallery.title')" style="width: min(720px, 96vw);">
-            <OwnGallery selectable @select="useOwnWallpaper" />
+            <OwnGallery v-if="showOwnWallpapers" selectable @select="useOwnWallpaper" />
           </NModal>
           <NModal v-model:show="showPublicWallpapers" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(720px, 96vw);">
-            <PublicGallery locked-category="wallpaper" selectable @select="usePublicWallpaper" />
+            <PublicGallery v-if="showPublicWallpapers" locked-category="wallpaper" selectable @select="usePublicWallpaper" />
           </NModal>
         </NCard>
 

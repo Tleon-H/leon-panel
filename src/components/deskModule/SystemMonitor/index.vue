@@ -260,7 +260,7 @@ function handleRightMenuSelect(key: string | number) {
               :icon-text-color="monitorSmallTitleColor"
             />
           </div>
-        </vuedraggable>
+        </VueDraggable>
       </template>
 
       <!-- 编辑栏 -->
