@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="td-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e5effb" />
+      <stop offset="48%" stop-color="#d4e6fb" />
+      <stop offset="100%" stop-color="#bedbfa" />
+    </linearGradient>
+    <radialGradient id="td-pearl-tl" cx="18%" cy="14%" r="60%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72" />
+      <stop offset="55%" stop-color="#e6f1fd" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#d4e6fb" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="td-sky-br" cx="82%" cy="82%" r="62%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.36" />
+      <stop offset="50%" stop-color="#93c5fd" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#cfe4fb" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="td-fold-1" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32" />
+      <stop offset="38%" stop-color="#0ea5e9" stop-opacity="0.40" />
+      <stop offset="72%" stop-color="#60a5fa" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.24" />
+    </linearGradient>
+    <linearGradient id="td-fold-2" x1="0%" y1="90%" x2="100%" y2="10%">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.24" />
+      <stop offset="48%" stop-color="#38bdf8" stop-opacity="0.36" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.62" />
+    </linearGradient>
+    <linearGradient id="td-fold-3" x1="15%" y1="100%" x2="95%" y2="10%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#3b82f6" stop-opacity="0.36" />
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.24" />
+    </linearGradient>
+    <linearGradient id="td-sheen-line" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38" />
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.60" />
+    </linearGradient>
+    <filter id="td-soft" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="22" />
+    </filter>
+    <filter id="td-crest-blur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="6.5" />
+    </filter>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#td-base)" />
+  <rect width="1920" height="1080" fill="url(#td-pearl-tl)" />
+  <rect width="1920" height="1080" fill="url(#td-sky-br)" />
+
+  <!-- Upper soft satin fold -->
+  <path
+    d="M -180 510 C 240 300, 640 400, 1060 215 C 1410 60, 1710 100, 2060 -70 L 2060 390 C 1660 530, 1290 430, 880 580 C 470 730, 130 670, -180 830 Z"
+    fill="url(#td-fold-2)"
+    filter="url(#td-soft)"
+  />
+
+  <!-- Center sweeping glacial silk ribbon passing directly behind search & service cards -->
+  <path
+    d="M -160 850 C 260 630, 650 725, 1090 490 C 1435 305, 1720 320, 2060 130 L 2060 620 C 1660 770, 1310 690, 910 860 C 510 1030, 160 960, -160 1120 Z"
+    fill="url(#td-fold-1)"
+    filter="url(#td-soft)"
+  />
+
+  <!-- Lower sapphire mist fold behind bottom cards & dock -->
+  <path
+    d="M 140 1130 C 560 910, 920 960, 1330 770 C 1630 630, 1840 610, 2080 470 L 2080 1160 Z"
+    fill="url(#td-fold-3)"
+    filter="url(#td-soft)"
+  />
+
+  <!-- Soft luminous satin ridge highlights -->
+  <path
+    d="M -160 845 C 260 625, 650 720, 1090 485 C 1435 300, 1720 315, 2060 125"
+    fill="none"
+    stroke="url(#td-sheen-line)"
+    stroke-width="18"
+    filter="url(#td-crest-blur)"
+  />
+  <path
+    d="M -180 505 C 240 295, 640 395, 1060 210 C 1410 55, 1710 95, 2060 -75"
+    fill="none"
+    stroke="url(#td-sheen-line)"
+    stroke-width="13"
+    opacity="0.78"
+    filter="url(#td-crest-blur)"
+  />
+</svg>

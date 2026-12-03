@@ -157,6 +157,11 @@ const sandboxMaskStyle = computed(() => {
 
 const sandboxCardStyle = computed(() => {
   const card = activeHomepageTheme.value.card
+  const blurFilter = card.blur > 0
+    ? (card.isLiquidGlass
+        ? `blur(${card.blur}px) saturate(185%) brightness(${card.isLightCard ? '1.04' : '1.08'})`
+        : `blur(${card.blur}px)`)
+    : 'none'
   return {
     backgroundColor: card.backgroundColor,
     borderColor: card.borderColor,
@@ -165,7 +170,8 @@ const sandboxCardStyle = computed(() => {
     borderRadius: `${card.borderRadius}px`,
     boxShadow: card.shadow,
     color: card.defaultTextColor,
-    backdropFilter: card.blur > 0 ? `blur(${card.blur}px)` : 'none',
+    backdropFilter: blurFilter,
+    WebkitBackdropFilter: blurFilter,
   }
 })
 
@@ -180,7 +186,7 @@ const iconBadgeOptions: Array<{ id: IconBadgeStyleId; labelKey: string }> = [
   { id: 'outline', labelKey: 'apps.baseSettings.iconBadgeOutline' },
 ]
 
-const quickAccentColors = ['#0ea5e9', '#2563eb', '#ff4f00', '#10b981', '#8b5cf6', '#eab308']
+const quickAccentColors = ['#0071e3', '#0ea5e9', '#2563eb', '#ff4f00', '#10b981', '#8b5cf6']
 
 function cloneSnapshot(): StyleUndoSnapshot {
   return {
@@ -688,6 +694,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
         :class="{
           'leon-fx-grid-overlay': studioStore.config.effects.gridOverlay,
           'leon-tone-light': activeHomepageTheme.isLightCanvas,
+          'leon-glass-surface': activeHomepageTheme.card.isLiquidGlass,
         }"
         :style="sandboxCanvasStyle"
         data-testid="modular-live-sandbox"
@@ -770,10 +777,12 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
               <div class="leon-hover-demo-wrap">
                 <div
                   class="leon-hover-demo-card"
+                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
                       <SvgIcon icon="lucide:container" class="text-[20px] text-white" />
@@ -793,10 +802,12 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
               <div class="leon-hover-demo-wrap">
                 <div
                   class="leon-hover-demo-card"
+                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">
                       <SvgIcon icon="lucide:play-circle" class="text-[20px] text-white" />

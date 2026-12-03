@@ -45,7 +45,7 @@ const isImageIcon = computed(() => props.itemInfo?.icon?.itemType === 2 && Boole
 const isFullBleedImage = computed(() => isImageIcon.value && resolveIconImageFit(props.itemInfo?.icon?.imageFit) === 'cover')
 
 const infoCardStyle = computed(() => ({
-  background: cardAppearance.value.backgroundColor,
+  backgroundColor: cardAppearance.value.backgroundColor,
   borderColor: cardAppearance.value.borderColor,
   borderRadius: cardAppearance.value.borderRadius,
   backdropFilter: cardAppearance.value.backdropFilter,
@@ -90,9 +90,12 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
       :class="{
         'leon-card-light': cardAppearance.isLightSurface,
         'leon-card-no-shadow': !cardAppearance.useTextShadow,
+        'leon-card-custom-bg': cardAppearance.hasCustomBackground,
+        'leon-glass-surface': homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground,
       }"
       :style="infoCardStyle"
     >
+      <span v-if="!cardAppearance.hasCustomBackground" class="lp-glass-rim" aria-hidden="true" />
       <span class="leon-card-corner" aria-hidden="true" />
       <!-- 图标 -->
       <div class="app-icon-info-icon w-[66px] h-[68px] shrink-0">
@@ -146,10 +149,19 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
     <div v-if="style === PanelPanelConfigStyleEnum.icon" class="app-icon-small min-w-0 w-full">
       <div
         class="app-icon-small-icon leon-themed-small-tile flex items-center justify-center overflow-hidden rounded-2xl w-[70px] h-[70px] mx-auto transition-all duration-200"
-        :class="[iconBadgeClass, { 'leon-card-light': cardAppearance.isLightSurface, 'leon-small-tile-fullbleed': isFullBleedImage }]"
+        :class="[
+          iconBadgeClass,
+          {
+            'leon-card-light': cardAppearance.isLightSurface,
+            'leon-card-custom-bg': cardAppearance.hasCustomBackground,
+            'leon-glass-surface': homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground && !isFullBleedImage,
+            'leon-small-tile-fullbleed': isFullBleedImage,
+          },
+        ]"
         :style="smallIconTileStyle"
         :title="itemInfo?.description || itemInfo?.title"
       >
+        <span v-if="!cardAppearance.hasCustomBackground && !isFullBleedImage" class="lp-glass-rim" aria-hidden="true" />
         <ItemIcon
           :item-icon="itemInfo?.icon"
           :fallback-text="itemInfo?.title"

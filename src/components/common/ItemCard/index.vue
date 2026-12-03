@@ -15,16 +15,14 @@ interface Prop {
 const props = withDefaults(defineProps<Prop>(), {})
 
 const propClass = ref(props.class)
-const surfaceStyle = computed(() => {
-  const usesThemeSurface = isLegacyDefaultCardBackground(props.backgroundColor)
-  return {
-    backgroundColor: usesThemeSurface ? 'var(--leon-card-bg, #2a2a2a6b)' : props.backgroundColor,
-    borderRadius: 'var(--leon-card-radius, 16px)',
-    borderColor: usesThemeSurface ? 'var(--leon-card-border, transparent)' : 'rgba(255, 255, 255, 0.16)',
-    backdropFilter: usesThemeSurface ? 'blur(var(--leon-card-blur, 0px))' : 'none',
-    WebkitBackdropFilter: usesThemeSurface ? 'blur(var(--leon-card-blur, 0px))' : 'none',
-  }
-})
+const usesThemeSurface = computed(() => isLegacyDefaultCardBackground(props.backgroundColor))
+const surfaceStyle = computed(() => ({
+  backgroundColor: usesThemeSurface.value ? 'var(--leon-card-bg, #2a2a2a6b)' : props.backgroundColor,
+  borderRadius: 'var(--leon-card-radius, 16px)',
+  borderColor: usesThemeSurface.value ? 'var(--leon-card-border, transparent)' : 'rgba(255, 255, 255, 0.16)',
+  backdropFilter: usesThemeSurface.value ? 'var(--leon-card-backdrop, blur(var(--leon-card-blur, 0px)))' : 'none',
+  WebkitBackdropFilter: usesThemeSurface.value ? 'var(--leon-card-backdrop, blur(var(--leon-card-blur, 0px)))' : 'none',
+}))
 </script>
 
 <template>
@@ -33,9 +31,10 @@ const surfaceStyle = computed(() => {
     <div
       v-if="cardTypeStyle === PanelPanelConfigStyleEnum.info"
       class="item-card-info leon-themed-card w-full transition-all duration-200 flex"
-      :class="propClass"
+      :class="[propClass, { 'leon-card-custom-bg': !usesThemeSurface }]"
       :style="surfaceStyle"
     >
+      <span v-if="usesThemeSurface" class="lp-glass-rim" aria-hidden="true" />
       <slot name="info" />
     </div>
 
@@ -46,9 +45,10 @@ const surfaceStyle = computed(() => {
     >
       <div
         class="item-card-small-icon leon-themed-small-tile overflow-hidden w-[70px] h-[70px] mx-auto transition-all duration-200"
-        :class="propClass"
+        :class="[propClass, { 'leon-card-custom-bg': !usesThemeSurface }]"
         :style="surfaceStyle"
       >
+        <span v-if="usesThemeSurface" class="lp-glass-rim" aria-hidden="true" />
         <slot name="small" />
       </div>
 

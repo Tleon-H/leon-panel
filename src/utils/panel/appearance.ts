@@ -1,4 +1,6 @@
 export type AppearancePresetId =
+  | 'tahoe-daylight'
+  | 'midnight-prism'
   | 'obsidian-slate'
   | 'alabaster-paper'
   | 'bauhaus-grid'
@@ -108,6 +110,7 @@ export interface CardSurfaceTokens {
   isLightCard: boolean
   isFlatGeometric?: boolean
   isPrecisionSurface?: boolean
+  isLiquidGlass?: boolean
 }
 
 export interface HomepageThemeResolution {
@@ -151,6 +154,8 @@ export const DEFAULT_APPEARANCE_SCOPES: AppearancePresetScopes = {
 }
 
 export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
+  'tahoe-daylight',
+  'midnight-prism',
   'obsidian-slate',
   'alabaster-paper',
   'bauhaus-grid',
@@ -164,6 +169,8 @@ export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
 ]
 
 export const PRESET_COUNTERPART_MAP: Record<AppearancePresetId, AppearancePresetId> = {
+  'tahoe-daylight': 'midnight-prism',
+  'midnight-prism': 'tahoe-daylight',
   'obsidian-slate': 'alabaster-paper',
   'alabaster-paper': 'obsidian-slate',
   'bauhaus-grid': 'mono-ink',
@@ -177,6 +184,74 @@ export const PRESET_COUNTERPART_MAP: Record<AppearancePresetId, AppearancePreset
 }
 
 export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefinition> = {
+  'tahoe-daylight': {
+    id: 'tahoe-daylight',
+    nameKey: 'apps.baseSettings.presets.tahoeDaylight.name',
+    descKey: 'apps.baseSettings.presets.tahoeDaylight.desc',
+    swatch: {
+      canvas: 'linear-gradient(135deg, #e5effb 0%, #d4e6fb 52%, #bedbfa 100%)',
+      card: 'rgba(255, 255, 255, 0.28)',
+      border: 'rgba(255, 255, 255, 0.78)',
+      text: '#0f172a',
+      accent: '#0071e3',
+    },
+    wallpaper: {
+      backgroundImageSrc: '/assets/wallpapers/tahoe-daylight.svg',
+      backgroundBlur: 0,
+      backgroundMaskNumber: 0,
+      wallpaperTone: 'light',
+    },
+    cardStyle: {
+      cardSurface: 'tahoe-daylight',
+      cardBackgroundColor: 'rgba(255, 255, 255, 0.20)',
+      cardBorderColor: 'rgba(255, 255, 255, 0.62)',
+      cardBlur: 10,
+      cardBorderRadius: 18,
+      cardAccentColor: '#0071e3',
+    },
+    iconStyle: {
+      iconStyle: 0,
+      iconBadgeStyle: 'glass',
+      iconTextColor: '#0f172a',
+      iconTextInfoHideDescription: false,
+      iconTextIconHideTitle: false,
+      iconMonochrome: false,
+    },
+  },
+  'midnight-prism': {
+    id: 'midnight-prism',
+    nameKey: 'apps.baseSettings.presets.midnightPrism.name',
+    descKey: 'apps.baseSettings.presets.midnightPrism.desc',
+    swatch: {
+      canvas: 'linear-gradient(135deg, #030712 0%, #071226 52%, #0a2042 100%)',
+      card: 'rgba(18, 28, 48, 0.30)',
+      border: 'rgba(186, 230, 253, 0.34)',
+      text: '#f8fafc',
+      accent: '#0071e3',
+    },
+    wallpaper: {
+      backgroundImageSrc: '/assets/wallpapers/midnight-prism.svg',
+      backgroundBlur: 0,
+      backgroundMaskNumber: 0,
+      wallpaperTone: 'dark',
+    },
+    cardStyle: {
+      cardSurface: 'midnight-prism',
+      cardBackgroundColor: 'rgba(18, 28, 48, 0.24)',
+      cardBorderColor: 'rgba(186, 230, 253, 0.28)',
+      cardBlur: 10,
+      cardBorderRadius: 18,
+      cardAccentColor: '#0071e3',
+    },
+    iconStyle: {
+      iconStyle: 0,
+      iconBadgeStyle: 'glass',
+      iconTextColor: '#f8fafc',
+      iconTextInfoHideDescription: false,
+      iconTextIconHideTitle: false,
+      iconMonochrome: false,
+    },
+  },
   'obsidian-slate': {
     id: 'obsidian-slate',
     nameKey: 'apps.baseSettings.presets.obsidianSlate.name',
@@ -517,6 +592,38 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
 }
 
 const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
+  'tahoe-daylight': {
+    surface: 'tahoe-daylight',
+    backgroundColor: 'rgba(255, 255, 255, 0.20)',
+    borderColor: 'rgba(255, 255, 255, 0.62)',
+    borderWidth: '1px',
+    blur: 10,
+    borderRadius: 18,
+    accentColor: '#0071e3',
+    shadow: '0 10px 28px rgba(15, 35, 68, 0.10), inset 0 1px 1px rgba(255, 255, 255, 0.72), inset 0 -1px 2px rgba(15, 23, 42, 0.08)',
+    hoverShadow: '0 16px 38px rgba(15, 35, 68, 0.15), inset 0 1px 1px rgba(255, 255, 255, 0.85), inset 0 -1px 2px rgba(15, 23, 42, 0.08)',
+    hoverBorderColor: 'rgba(255, 255, 255, 0.88)',
+    defaultTextColor: '#0f172a',
+    secondaryTextColor: '#334155',
+    isLightCard: true,
+    isLiquidGlass: true,
+  },
+  'midnight-prism': {
+    surface: 'midnight-prism',
+    backgroundColor: 'rgba(18, 28, 48, 0.24)',
+    borderColor: 'rgba(186, 230, 253, 0.28)',
+    borderWidth: '1px',
+    blur: 10,
+    borderRadius: 18,
+    accentColor: '#0071e3',
+    shadow: '0 12px 32px rgba(2, 6, 23, 0.36), inset 0 1px 1px rgba(255, 255, 255, 0.32), inset 0 -1px 2px rgba(0, 0, 0, 0.42)',
+    hoverShadow: '0 18px 42px rgba(2, 6, 23, 0.50), 0 0 22px rgba(56, 189, 248, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.46)',
+    hoverBorderColor: 'rgba(186, 230, 253, 0.56)',
+    defaultTextColor: '#f8fafc',
+    secondaryTextColor: '#cbd5e1',
+    isLightCard: false,
+    isLiquidGlass: true,
+  },
   'default': {
     surface: 'default',
     backgroundColor: LEGACY_DEFAULT_CARD_BG,
@@ -658,6 +765,7 @@ const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
     defaultTextColor: '#f8fafc',
     secondaryTextColor: 'rgba(226, 232, 240, 0.88)',
     isLightCard: false,
+    isLiquidGlass: true,
   },
   'mist-paper': {
     surface: 'mist-paper',
@@ -692,7 +800,9 @@ const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
 }
 
 export function isAppearancePresetId(value: unknown): value is AppearancePresetId {
-  return value === 'obsidian-slate'
+  return value === 'tahoe-daylight'
+    || value === 'midnight-prism'
+    || value === 'obsidian-slate'
     || value === 'alabaster-paper'
     || value === 'bauhaus-grid'
     || value === 'swiss-paper'
@@ -702,6 +812,16 @@ export function isAppearancePresetId(value: unknown): value is AppearancePresetI
     || value === 'ocean-glass'
     || value === 'mist-paper'
     || value === 'midnight-graphite'
+}
+
+export function isLiquidGlassSurface(surface?: CardSurfacePresetId | null, blur?: number): boolean {
+  if (surface === 'tahoe-daylight' || surface === 'midnight-prism' || surface === 'ocean-glass')
+    return true
+  if (surface === 'mist-paper' || surface === 'midnight-graphite')
+    return blur === undefined ? true : blur > 0
+  if (surface === 'default')
+    return typeof blur === 'number' && blur > 0
+  return false
 }
 
 export function isPrecisionSurface(surface?: CardSurfacePresetId | null): boolean {
@@ -1187,6 +1307,8 @@ function resolveCanvasFallbackForSurface(
     : paletteSurface
 
   if (isLightCanvas) {
+    if (refSurface === 'tahoe-daylight')
+      return '#e3effc'
     if (refSurface === 'alabaster-paper')
       return '#f4f4f1'
     if (refSurface === 'bauhaus-grid')
@@ -1197,6 +1319,8 @@ function resolveCanvasFallbackForSurface(
       return '#eceef0'
     return '#eef2f5'
   }
+  if (refSurface === 'midnight-prism')
+    return '#060d1c'
   if (refSurface === 'obsidian-slate')
     return '#0b0d11'
   if (refSurface === 'mono-ink')
@@ -1272,15 +1396,16 @@ export function resolveHomepageThemeVars(
       ? DEFAULT_LIGHT_SURFACE_TOKENS
       : SURFACE_DEFAULTS[PRESET_COUNTERPART_MAP[surface]]
 
+  const blur = config.cardBlur ?? base.blur
   const isFlat = isFlatGeometricSurface(surface)
   const isPrecision = isPrecisionSurface(surface)
+  const isLiquidGlass = isLiquidGlassSurface(surface, blur)
   const canvasFallback = resolveCanvasFallbackForSurface(effectivePaletteSurface, isLightCanvas, effectiveWallpaperPresetId)
   const wallpaperBackdrop = compositeColorOver(wallpaperMaskColor, isDarkScrimmedCustomWallpaper ? '#ffffff' : canvasFallback)
   const wallpaperRange = (colorMode && rawBgSrc && !builtinWallpaperId)
     ? compositeBackgroundRange(wallpaperMaskColor, ['#000000', '#ffffff'])
     : undefined
 
-  const blur = config.cardBlur ?? base.blur
   const borderRadius = config.cardBorderRadius ?? base.borderRadius
   const accentColor = config.cardAccentColor || base.accentColor
 
@@ -1328,6 +1453,7 @@ export function resolveHomepageThemeVars(
     isLightCard,
     isFlatGeometric: isFlat,
     isPrecisionSurface: isPrecision,
+    isLiquidGlass,
   }
 
   const preferredChromeText = isLightCanvas ? '#0f172a' : '#ffffff'
@@ -1348,46 +1474,54 @@ export function resolveHomepageThemeVars(
 
   const searchSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
-    : effectivePaletteSurface === 'obsidian-slate'
-      ? '#14171f'
-      : effectivePaletteSurface === 'mono-ink'
-        ? '#121215'
-        : effectivePaletteSurface === 'blueprint-slate'
-          ? '#11192b'
-          : isLightCard
-            ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.94)')
-            : effectivePaletteSurface === 'ocean-glass'
-              ? 'rgba(15, 42, 74, 0.62)'
-              : effectivePaletteSurface === 'midnight-graphite'
-                ? 'rgba(17, 21, 28, 0.90)'
-                : isLightCanvas
-                  ? 'rgba(255, 252, 246, 0.90)'
-                  : LEGACY_DEFAULT_CARD_BG
+    : effectivePaletteSurface === 'tahoe-daylight'
+      ? 'rgba(255, 255, 255, 0.24)'
+      : effectivePaletteSurface === 'midnight-prism'
+        ? 'rgba(18, 28, 48, 0.26)'
+        : effectivePaletteSurface === 'obsidian-slate'
+          ? '#14171f'
+          : effectivePaletteSurface === 'mono-ink'
+            ? '#121215'
+            : effectivePaletteSurface === 'blueprint-slate'
+              ? '#11192b'
+              : isLightCard
+                ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.94)')
+                : effectivePaletteSurface === 'ocean-glass'
+                  ? 'rgba(15, 42, 74, 0.62)'
+                  : effectivePaletteSurface === 'midnight-graphite'
+                    ? 'rgba(17, 21, 28, 0.90)'
+                    : isLightCanvas
+                      ? 'rgba(255, 252, 246, 0.90)'
+                      : LEGACY_DEFAULT_CARD_BG
 
   const searchIsLight = isLightColor(searchSurface, canvasFallback)
   const searchTextColor = searchIsLight ? '#0f172a' : '#f8fafc'
-  const searchBorderColor = effectivePaletteSurface === 'obsidian-slate'
-    ? 'rgba(255, 255, 255, 0.11)'
-    : effectivePaletteSurface === 'alabaster-paper'
-      ? 'rgba(15, 23, 42, 0.12)'
-      : effectivePaletteSurface === 'bauhaus-grid'
-        ? '#18181b'
-        : effectivePaletteSurface === 'swiss-paper'
-          ? '#d4d4d8'
-          : effectivePaletteSurface === 'nordic-stone'
-            ? '#cbd5e1'
-            : effectivePaletteSurface === 'mono-ink'
-              ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
-              : effectivePaletteSurface === 'blueprint-slate'
-                ? '#23314b'
-                : searchIsLight
-                  ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.52)')
-                  : effectivePaletteSurface === 'midnight-graphite'
-                    ? 'rgba(56, 189, 248, 0.34)'
-                    : effectivePaletteSurface === 'ocean-glass'
-                      ? 'rgba(147, 197, 253, 0.36)'
-                      : 'rgba(255, 255, 255, 0.42)'
-  const searchPlaceholderColor = searchIsLight ? '#64748b' : '#94a3b8'
+  const searchBorderColor = effectivePaletteSurface === 'tahoe-daylight'
+    ? 'rgba(255, 255, 255, 0.62)'
+    : effectivePaletteSurface === 'midnight-prism'
+      ? 'rgba(186, 230, 253, 0.30)'
+      : effectivePaletteSurface === 'obsidian-slate'
+        ? 'rgba(255, 255, 255, 0.11)'
+        : effectivePaletteSurface === 'alabaster-paper'
+          ? 'rgba(15, 23, 42, 0.12)'
+          : effectivePaletteSurface === 'bauhaus-grid'
+            ? '#18181b'
+            : effectivePaletteSurface === 'swiss-paper'
+              ? '#d4d4d8'
+              : effectivePaletteSurface === 'nordic-stone'
+                ? '#cbd5e1'
+                : effectivePaletteSurface === 'mono-ink'
+                  ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
+                  : effectivePaletteSurface === 'blueprint-slate'
+                    ? '#23314b'
+                    : searchIsLight
+                      ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.52)')
+                      : effectivePaletteSurface === 'midnight-graphite'
+                        ? 'rgba(56, 189, 248, 0.34)'
+                        : effectivePaletteSurface === 'ocean-glass'
+                          ? 'rgba(147, 197, 253, 0.36)'
+                          : 'rgba(255, 255, 255, 0.42)'
+  const searchPlaceholderColor = searchIsLight ? '#475569' : '#cbd5e1'
   const searchRange = compositeBackgroundRange(searchSurface, wallpaperRange)
   const searchBackground = resolveTextBackground(searchTextColor, searchRange)
     ?? resolveTextBackground(searchPlaceholderColor, searchRange)
@@ -1396,44 +1530,52 @@ export function resolveHomepageThemeVars(
   const useLightControl = isLightCanvas || (colorMode === 'light' && isLightCard)
   const controlSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
-    : effectivePaletteSurface === 'obsidian-slate'
-      ? '#14171f'
-      : effectivePaletteSurface === 'mono-ink'
-        ? '#121215'
-        : effectivePaletteSurface === 'blueprint-slate'
-          ? '#11192b'
-          : useLightControl
-            ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.92)')
-            : effectivePaletteSurface === 'ocean-glass'
-              ? 'rgba(15, 42, 74, 0.72)'
-              : effectivePaletteSurface === 'midnight-graphite'
-                ? 'rgba(17, 21, 28, 0.88)'
-                : LEGACY_DEFAULT_CARD_BG
+    : effectivePaletteSurface === 'tahoe-daylight'
+      ? 'rgba(255, 255, 255, 0.26)'
+      : effectivePaletteSurface === 'midnight-prism'
+        ? 'rgba(18, 28, 48, 0.28)'
+        : effectivePaletteSurface === 'obsidian-slate'
+          ? '#14171f'
+          : effectivePaletteSurface === 'mono-ink'
+            ? '#121215'
+            : effectivePaletteSurface === 'blueprint-slate'
+              ? '#11192b'
+              : useLightControl
+                ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.92)')
+                : effectivePaletteSurface === 'ocean-glass'
+                  ? 'rgba(15, 42, 74, 0.72)'
+                  : effectivePaletteSurface === 'midnight-graphite'
+                    ? 'rgba(17, 21, 28, 0.88)'
+                    : LEGACY_DEFAULT_CARD_BG
   const controlIsLight = isLightColor(controlSurface, canvasFallback)
   const controlTextColor = controlIsLight ? '#09090b' : '#f8fafc'
   const controlBackground = resolveTextBackground(controlTextColor, compositeBackgroundRange(controlSurface, wallpaperRange))
     ?? controlSurface
-  const controlBorderColor = effectivePaletteSurface === 'obsidian-slate'
-    ? 'rgba(255, 255, 255, 0.11)'
-    : effectivePaletteSurface === 'alabaster-paper'
-      ? 'rgba(15, 23, 42, 0.11)'
-      : effectivePaletteSurface === 'bauhaus-grid'
-        ? '#18181b'
-        : effectivePaletteSurface === 'swiss-paper'
-          ? '#d4d4d8'
-          : effectivePaletteSurface === 'nordic-stone'
-            ? '#cbd5e1'
-            : effectivePaletteSurface === 'mono-ink'
-              ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
-              : effectivePaletteSurface === 'blueprint-slate'
-                ? '#23314b'
-                : controlIsLight
-                  ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.46)')
-                  : effectivePaletteSurface === 'midnight-graphite'
-                    ? 'rgba(56, 189, 248, 0.32)'
-                    : effectivePaletteSurface === 'ocean-glass'
-                      ? 'rgba(147, 197, 253, 0.32)'
-                      : 'rgba(255, 255, 255, 0.16)'
+  const controlBorderColor = effectivePaletteSurface === 'tahoe-daylight'
+    ? 'rgba(255, 255, 255, 0.58)'
+    : effectivePaletteSurface === 'midnight-prism'
+      ? 'rgba(186, 230, 253, 0.28)'
+      : effectivePaletteSurface === 'obsidian-slate'
+        ? 'rgba(255, 255, 255, 0.11)'
+        : effectivePaletteSurface === 'alabaster-paper'
+          ? 'rgba(15, 23, 42, 0.11)'
+          : effectivePaletteSurface === 'bauhaus-grid'
+            ? '#18181b'
+            : effectivePaletteSurface === 'swiss-paper'
+              ? '#d4d4d8'
+              : effectivePaletteSurface === 'nordic-stone'
+                ? '#cbd5e1'
+                : effectivePaletteSurface === 'mono-ink'
+                  ? (surface === 'bauhaus-grid' ? '#3f3f46' : '#27272a')
+                  : effectivePaletteSurface === 'blueprint-slate'
+                    ? '#23314b'
+                    : controlIsLight
+                      ? (effectivePaletteSurface === 'default' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.46)')
+                      : effectivePaletteSurface === 'midnight-graphite'
+                        ? 'rgba(56, 189, 248, 0.32)'
+                        : effectivePaletteSurface === 'ocean-glass'
+                          ? 'rgba(147, 197, 253, 0.32)'
+                          : 'rgba(255, 255, 255, 0.16)'
 
   const iconBadgeStyle = config.iconBadgeStyle ?? 'default'
   const iconBadgeBackground = isLightCard
@@ -1466,6 +1608,9 @@ export function resolveHomepageThemeVars(
     '--leon-card-border-width': card.borderWidth,
     '--leon-card-hover-border': card.hoverBorderColor,
     '--leon-card-blur': `${card.blur}px`,
+    '--leon-card-backdrop': card.blur > 0
+      ? (isLiquidGlass ? `blur(${card.blur}px) saturate(185%) brightness(${isLightCard ? '1.04' : '1.08'})` : `blur(${card.blur}px)`)
+      : 'none',
     '--leon-card-radius': `${card.borderRadius}px`,
     '--leon-card-shadow': card.shadow,
     '--leon-card-hover-shadow': card.hoverShadow,
@@ -1710,7 +1855,11 @@ export function resolveCardAppearance(
     backgroundColor,
     borderColor: hasCustomBackground ? 'rgba(255, 255, 255, 0.16)' : theme.card.borderColor,
     borderRadius: `${theme.card.borderRadius}px`,
-    backdropFilter: (!hasCustomBackground && theme.card.blur > 0) ? `blur(${theme.card.blur}px)` : 'none',
+    backdropFilter: (!hasCustomBackground && theme.card.blur > 0)
+      ? (theme.card.isLiquidGlass
+          ? `blur(${theme.card.blur}px) saturate(185%) brightness(${isLightSurface ? '1.04' : '1.08'})`
+          : `blur(${theme.card.blur}px)`)
+      : 'none',
     textColor,
     secondaryTextColor,
     textBackground,

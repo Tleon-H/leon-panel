@@ -8,7 +8,7 @@ const LOCAL_NAME = 'panelStorage'
 export const DEFAULT_FOOTER_HTML = '<div class="flex justify-center text-slate-400 text-xs" style="margin-top:80px">Powered by <a href="https://github.com/Tleon-H/leon-panel" target="_blank" class="ml-[5px]">Leon Panel</a></div>'
 
 export function defaultStatePanelConfig(): Panel.panelConfig {
-  const preset = APPEARANCE_PRESETS['obsidian-slate']
+  const preset = APPEARANCE_PRESETS['midnight-prism']
   return normalizePanelAppearance<Panel.panelConfig>({
     backgroundImageSrc: preset.wallpaper.backgroundImageSrc,
     backgroundBlur: preset.wallpaper.backgroundBlur,

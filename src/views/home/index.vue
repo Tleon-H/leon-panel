@@ -1090,6 +1090,7 @@ function handleDraftItemSave(draft: Panel.Info) {
       {
         'leon-flat-geometric': homepageTheme.card.isFlatGeometric,
         'leon-precision-surface': homepageTheme.card.isPrecisionSurface,
+        'leon-glass-surface': homepageTheme.card.isLiquidGlass,
         'leon-fx-grid-overlay': studioStore.config.effects.gridOverlay,
         'leon-fx-no-hard-shadow': !studioStore.config.effects.hardShadowHover,
         'leon-fx-reduce-motion': studioStore.config.effects.reduceMotion,
@@ -1217,7 +1218,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           <div class="flex mx-[auto] items-center justify-center gap-3 leon-chrome-text">
             <div class="logo flex items-center gap-2.5">
               <img
-                v-if="homepageTheme.card.isFlatGeometric || homepageTheme.card.isPrecisionSurface"
+                v-if="homepageTheme.card.isFlatGeometric || homepageTheme.card.isPrecisionSurface || homepageTheme.card.isLiquidGlass"
                 :src="brandLogoSvg"
                 alt="Leon Panel"
                 class="leon-header-emblem"
@@ -1237,7 +1238,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           >
             {{ studioStore.config.effects.clockGreeting }}
           </div>
-          <div v-if="activePanelConfig.searchBoxShow" class="flex flex-col mt-[20px] mx-auto sm:w-full lg:w-[76%]">
+          <div v-if="activePanelConfig.searchBoxShow" class="flex flex-col mt-[20px] mx-auto w-full sm:w-full lg:w-[70%] max-w-[680px]">
             <SearchBox
               :background="homepageTheme.searchBackground"
               :text-color="homepageTheme.searchTextColor"
@@ -1705,6 +1706,7 @@ function handleDraftItemSave(draft: Panel.Info) {
       aria-label="Quick Dock"
       data-testid="home-dock-bar"
     >
+      <span class="lp-glass-rim" aria-hidden="true" />
       <span class="leon-dock-label">DOCK</span>
       <button
         v-for="entry in dockItems"
@@ -1724,6 +1726,7 @@ function handleDraftItemSave(draft: Panel.Info) {
 
     <!-- 悬浮按钮 -->
     <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
+      <span class="lp-glass-rim" aria-hidden="true" />
       <NButtonGroup vertical>
         <!-- 网络模式切换按钮组 -->
         <NButton
@@ -1758,6 +1761,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           :color="desktopEditMode ? homepageTheme.card.accentColor : homepageTheme.controlBackground"
           :text-color="desktopEditMode ? '#ffffff' : homepageTheme.controlTextColor"
           class="leon-control-btn"
+          :class="{ 'is-active': desktopEditMode }"
           :title="desktopEditMode ? $t('panelHome.editModeSave') : $t('panelHome.editModeEnter')"
           data-testid="home-toggle-edit-mode"
           @click="toggleDesktopEditMode"
@@ -1806,6 +1810,7 @@ function handleDraftItemSave(draft: Panel.Info) {
       style="background-color:transparent;border: none;box-shadow: none;"
     >
       <div class="leon-floating-dock">
+        <span class="lp-glass-rim" aria-hidden="true" />
         <NButton :color="homepageTheme.controlBackground" :text-color="homepageTheme.controlTextColor" class="leon-control-btn">
           <template #icon>
             <SvgIcon class="text-[18px]" icon="lucide:arrow-up" />

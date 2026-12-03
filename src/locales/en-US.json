@@ -142,6 +142,14 @@
         "previewBannerTip": "Exiting preview restores your previous appearance without saving.",
         "selectAtLeastOne": "Select at least one item to apply",
         "applied": "Applied \"{name}\" ({scopes})",
+        "tahoeDaylight": {
+          "name": "Tahoe Daylight",
+          "desc": "Luminous pearl-ice fluid ribbons, crystal-clear optical glass, and diagonal specular rims"
+        },
+        "midnightPrism": {
+          "name": "Midnight Prism (Default)",
+          "desc": "Deep obsidian ocean canvas, aurora prism ribbons, translucent optical glass, and crisp hierarchy"
+        },
         "obsidianSlate": {
           "name": "Obsidian Slate",
           "desc": "Deep obsidian canvas, 1px specular layered cards, and precision squircle icon trays"
