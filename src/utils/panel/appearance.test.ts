@@ -1515,7 +1515,8 @@ test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity opt
   // Verify specular rim element & tokens are wired across cards, search, dock, and login
   const less = source('src/styles/leon-panel.less')
   assert.match(less, /--lp-glass-rim-gradient/)
-  assert.match(less, /\.lp-glass-rim\s*\{/)
+  assert.match(less, /\.lp-glass-rim\s*\{[^}]*position:\s*absolute/)
+  assert.match(less, /\[data-leon-hover-fx='spotlight'\]\s+\.leon-themed-card\s*>\s*\*:not\(\.lp-glass-rim\)/)
   assert.match(source('src/views/home/components/AppIcon/index.vue'), /lp-glass-rim/)
   assert.match(source('src/components/common/ItemCard/index.vue'), /lp-glass-rim/)
   assert.match(source('src/components/deskModule/SearchBox/index.vue'), /lp-glass-rim/)

@@ -1249,9 +1249,9 @@
   opacity: 1;
 }
 
-[data-leon-hover-fx='spotlight'] .leon-themed-card > *,
-[data-leon-hover-fx='spotlight'] .leon-themed-small-tile > *,
-[data-leon-hover-fx='spotlight'] .leon-hover-demo-card > * {
+[data-leon-hover-fx='spotlight'] .leon-themed-card > *:not(.lp-glass-rim):not(.leon-card-corner),
+[data-leon-hover-fx='spotlight'] .leon-themed-small-tile > *:not(.lp-glass-rim):not(.leon-card-corner),
+[data-leon-hover-fx='spotlight'] .leon-hover-demo-card > *:not(.lp-glass-rim):not(.leon-card-corner) {
   position: relative;
   z-index: 1;
 }
@@ -1799,7 +1799,7 @@
 
 .lp-glass-rim {
   display: none;
-  position: absolute;
+  position: absolute !important;
   inset: 0;
   border-radius: inherit;
   padding: 1.25px;
