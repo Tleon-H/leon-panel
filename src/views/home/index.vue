@@ -1707,21 +1707,23 @@ function handleDraftItemSave(draft: Panel.Info) {
       data-testid="home-dock-bar"
     >
       <span class="lp-glass-rim" aria-hidden="true" />
-      <span class="leon-dock-label">DOCK</span>
-      <button
-        v-for="entry in dockItems"
-        :key="entry.item.id || entry.item.title"
-        type="button"
-        class="leon-dock-item"
-        :title="entry.item.title"
-        @click="handleItemClick(entry.groupIndex, entry.item)"
-      >
-        <ItemIcon
-          :item-icon="entry.item.icon"
-          :fallback-text="entry.item.title"
-          :size="36"
-        />
-      </button>
+      <div class="leon-dock-track">
+        <span class="leon-dock-label">DOCK</span>
+        <button
+          v-for="entry in dockItems"
+          :key="entry.item.id || entry.item.title"
+          type="button"
+          class="leon-dock-item"
+          :title="entry.item.title"
+          @click="handleItemClick(entry.groupIndex, entry.item)"
+        >
+          <ItemIcon
+            :item-icon="entry.item.icon"
+            :fallback-text="entry.item.title"
+            :size="36"
+          />
+        </button>
+      </div>
     </nav>
 
     <!-- 悬浮按钮 -->

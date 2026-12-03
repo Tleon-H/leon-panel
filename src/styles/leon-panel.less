@@ -996,9 +996,8 @@
   z-index: 45;
   display: flex;
   align-items: center;
-  gap: 8px;
   max-width: calc(100vw - 24px);
-  overflow-x: auto;
+  overflow: hidden;
   padding: 8px 12px;
   background: var(--leon-control-bg, #ffffff);
   color: var(--leon-control-text, #09090b);
@@ -1006,6 +1005,22 @@
   border-radius: var(--leon-card-radius, 0px);
   box-shadow: 4px 4px 0 0 var(--leon-control-border, #18181b);
   backdrop-filter: blur(var(--leon-card-blur, 0px));
+}
+
+.leon-dock-track {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.leon-dock-track::-webkit-scrollbar {
+  display: none;
 }
 
 .leon-dock-label {
@@ -1971,6 +1986,11 @@
     var(--lp-glass-shadow),
     inset 0 1px 1px var(--lp-glass-bevel-top),
     inset 0 -1px 2px var(--lp-glass-bevel-bottom);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-dock-label {
+  border-radius: 999px;
+  padding: 3px 8px;
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-dock-item {
