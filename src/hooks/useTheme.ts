@@ -3,6 +3,7 @@ import { computed, watch } from 'vue'
 import { darkTheme, useOsTheme } from 'naive-ui'
 import { useAppStore, usePanelState } from '@/store'
 import type { ThemeColorMode } from '@/utils/panel/appearance'
+import { isFlatGeometricSurface, isLiquidGlassSurface, isPrecisionSurface } from '@/utils/panel/appearance'
 import { buildNaiveThemeBundle, resolveThemeColorMode, resolveThemeIsDark } from '@/utils/panel/naiveTheme'
 import { syncApiMessageTheme } from '@/utils/request/apiMessage'
 
@@ -40,6 +41,24 @@ export function useTheme() {
         document.documentElement.classList.add('light')
       }
       document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+    },
+    { immediate: true },
+  )
+
+  watch(
+    () => [panelState.activePanelConfig.cardSurface, panelState.activePanelConfig.cardBlur] as const,
+    ([cardSurface, cardBlur]) => {
+      const root = document.documentElement
+      const surface = cardSurface ?? 'default'
+      const kind = isFlatGeometricSurface(surface)
+        ? 'flat-geometric'
+        : isLiquidGlassSurface(surface, cardBlur)
+          ? 'liquid-glass'
+          : isPrecisionSurface(surface)
+            ? 'precision'
+            : 'default'
+      root.setAttribute('data-leon-surface', surface)
+      root.setAttribute('data-leon-surface-kind', kind)
     },
     { immediate: true },
   )

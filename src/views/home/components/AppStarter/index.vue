@@ -409,4 +409,27 @@ onUnmounted(() => {
 .dark .leon-starter-nav-item.is-active {
   background-color: #191d27;
 }
+
+[data-leon-surface-kind='liquid-glass'] .app-starter-modal-content .n-layout,
+[data-leon-surface-kind='liquid-glass'] .app-starter-modal-content .n-layout-sider,
+[data-leon-surface-kind='liquid-glass'] .app-starter-modal-content .n-layout-content {
+  background-color: transparent !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-starter-layout {
+  border-color: var(--lp-glass-modal-border, rgba(148, 163, 184, 0.24));
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-starter-nav {
+  background-color: var(--lp-glass-sidebar-bg) !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item:hover,
+[data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item.is-active {
+  background-color: var(--lp-glass-inner-card-bg) !important;
+  border-color: var(--lp-glass-modal-border, rgba(148, 163, 184, 0.24));
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 var(--lp-glass-bevel-top);
+}
 </style>

@@ -33,6 +33,8 @@ declare namespace Panel {
     }
 
     type AppearancePresetId =
+        | 'tahoe-daylight'
+        | 'midnight-prism'
         | 'obsidian-slate'
         | 'alabaster-paper'
         | 'bauhaus-grid'

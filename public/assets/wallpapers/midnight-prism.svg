@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="mp2-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#030712" />
+      <stop offset="48%" stop-color="#061022" />
+      <stop offset="100%" stop-color="#091a38" />
+    </linearGradient>
+    <radialGradient id="mp2-aurora-tr" cx="82%" cy="18%" r="60%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.38" />
+      <stop offset="45%" stop-color="#1d4ed8" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#030712" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="mp2-indigo-bl" cx="18%" cy="84%" r="58%">
+      <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.36" />
+      <stop offset="50%" stop-color="#0284c7" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#030712" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="mp2-fold-main" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#312e81" stop-opacity="0.62" />
+      <stop offset="40%" stop-color="#0284c7" stop-opacity="0.68" />
+      <stop offset="76%" stop-color="#0ea5e9" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.28" />
+    </linearGradient>
+    <linearGradient id="mp2-fold-upper" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1e1b4b" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#0369a1" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.34" />
+    </linearGradient>
+    <linearGradient id="mp2-fold-lower" x1="15%" y1="100%" x2="95%" y2="10%">
+      <stop offset="0%" stop-color="#0f172a" stop-opacity="0.45" />
+      <stop offset="50%" stop-color="#2563eb" stop-opacity="0.56" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.38" />
+    </linearGradient>
+    <linearGradient id="mp2-crest-ice" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.32" />
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.86" />
+      <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.90" />
+    </linearGradient>
+    <filter id="mp2-soft" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="24" />
+    </filter>
+    <filter id="mp2-crest-blur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="8" />
+    </filter>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#mp2-base)" />
+  <rect width="1920" height="1080" fill="url(#mp2-aurora-tr)" />
+  <rect width="1920" height="1080" fill="url(#mp2-indigo-bl)" />
+
+  <!-- Upper obsidian-indigo silk fold -->
+  <path
+    d="M -160 520 C 260 320, 620 410, 1060 220 C 1400 75, 1700 110, 2060 -50 L 2060 380 C 1660 520, 1290 425, 880 575 C 470 725, 140 655, -160 820 Z"
+    fill="url(#mp2-fold-upper)"
+    filter="url(#mp2-soft)"
+  />
+
+  <!-- Center sculpted aurora-prism ribbon passing behind search & service cards -->
+  <path
+    d="M -140 885 C 280 655, 660 745, 1100 500 C 1440 315, 1720 330, 2060 135 L 2060 620 C 1660 770, 1320 695, 920 870 C 520 1045, 180 975, -140 1135 Z"
+    fill="url(#mp2-fold-main)"
+    filter="url(#mp2-soft)"
+  />
+
+  <!-- Lower electric-blue prism wave passing behind lower cards & dock -->
+  <path
+    d="M 180 1140 C 590 920, 940 975, 1340 775 C 1640 625, 1840 620, 2080 480 L 2080 1150 Z"
+    fill="url(#mp2-fold-lower)"
+    filter="url(#mp2-soft)"
+  />
+
+  <!-- Organic luminous aurora ridge glows -->
+  <path
+    d="M -140 880 C 280 650, 660 740, 1100 495 C 1440 310, 1720 325, 2060 130"
+    fill="none"
+    stroke="url(#mp2-crest-ice)"
+    stroke-width="16"
+    filter="url(#mp2-crest-blur)"
+  />
+  <path
+    d="M 180 1135 C 590 915, 940 970, 1340 770 C 1640 620, 1840 615, 2080 475"
+    fill="none"
+    stroke="url(#mp2-crest-ice)"
+    stroke-width="14"
+    opacity="0.72"
+    filter="url(#mp2-crest-blur)"
+  />
+</svg>

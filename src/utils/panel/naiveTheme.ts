@@ -5,6 +5,7 @@ import {
   type ThemeColorMode,
   contrastRatio,
   isFlatGeometricSurface,
+  isLiquidGlassSurface,
   isPrecisionSurface,
   parseCssColor,
 } from './appearance'
@@ -99,30 +100,37 @@ export function buildNaiveThemeBundle(
   const isBauhaus = surface === 'bauhaus-grid'
   const isFlat = isFlatGeometricSurface(surface)
   const isPrecision = isPrecisionSurface(surface)
-  const radius = isBauhaus ? '0px' : isFlat ? '4px' : isPrecision ? '8px' : '6px'
-  const modalRadius = isBauhaus ? '0px' : isFlat ? '4px' : isPrecision ? '14px' : '8px'
+  const isLiquidGlass = isLiquidGlassSurface(surface, config?.cardBlur)
+  const radius = isBauhaus ? '0px' : isFlat ? '4px' : isLiquidGlass ? '10px' : isPrecision ? '8px' : '6px'
+  const modalRadius = isBauhaus ? '0px' : isFlat ? '4px' : isLiquidGlass ? '20px' : isPrecision ? '14px' : '8px'
 
   const canvas = isDark
-    ? isPrecision ? '#0b0d11' : '#09090b'
+    ? (isLiquidGlass ? '#060d1c' : isPrecision ? '#0b0d11' : '#09090b')
     : isBauhaus
       ? '#f4f1ea'
-      : isPrecision
-        ? '#f4f4f1'
-        : '#f5f5f3'
-  const cardBg = isDark ? (isPrecision ? '#14171f' : '#121215') : '#ffffff'
-  const popoverBg = isDark ? (isPrecision ? '#191d27' : '#16161a') : '#ffffff'
+      : isLiquidGlass
+        ? '#e8f1fc'
+        : isPrecision
+          ? '#f4f4f1'
+          : '#f5f5f3'
+  const cardBg = isDark ? (isLiquidGlass ? '#0e1729' : isPrecision ? '#14171f' : '#121215') : '#ffffff'
+  const popoverBg = isDark ? (isLiquidGlass ? '#121e36' : isPrecision ? '#191d27' : '#16161a') : '#ffffff'
   const borderColor = isDark
     ? isBauhaus
       ? '#3f3f46'
-      : isPrecision
-        ? '#262b38'
-        : '#27272a'
+      : isLiquidGlass
+        ? '#233554'
+        : isPrecision
+          ? '#262b38'
+          : '#27272a'
     : isBauhaus
       ? '#18181b'
-      : isPrecision
-        ? '#e2e8f0'
-        : '#d4d4d8'
-  const dividerColor = isDark ? (isPrecision ? '#222733' : '#27272a') : '#e4e4e7'
+      : isLiquidGlass
+        ? '#d6e3f3'
+        : isPrecision
+          ? '#e2e8f0'
+          : '#d4d4d8'
+  const dividerColor = isDark ? (isLiquidGlass ? '#1e2f4d' : isPrecision ? '#222733' : '#27272a') : '#e4e4e7'
   const textBase = isDark ? '#f8fafc' : '#0f172a'
   const textMuted = isDark ? '#94a3b8' : '#52525b'
 

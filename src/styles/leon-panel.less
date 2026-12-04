@@ -413,14 +413,16 @@
 }
 
 .leon-icon-badge-glass {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(186, 230, 253, 0.30);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(186, 230, 253, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px rgba(2, 6, 23, 0.22);
 }
 
 .leon-card-light .leon-icon-badge-glass,
 .leon-card-light.leon-icon-badge-glass {
-  background: rgba(14, 165, 233, 0.09);
-  border-color: rgba(14, 165, 233, 0.26);
+  background: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.68);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 2px 8px rgba(15, 35, 68, 0.06);
 }
 
 .leon-icon-badge-soft {
@@ -994,9 +996,8 @@
   z-index: 45;
   display: flex;
   align-items: center;
-  gap: 8px;
   max-width: calc(100vw - 24px);
-  overflow-x: auto;
+  overflow: hidden;
   padding: 8px 12px;
   background: var(--leon-control-bg, #ffffff);
   color: var(--leon-control-text, #09090b);
@@ -1004,6 +1005,22 @@
   border-radius: var(--leon-card-radius, 0px);
   box-shadow: 4px 4px 0 0 var(--leon-control-border, #18181b);
   backdrop-filter: blur(var(--leon-card-blur, 0px));
+}
+
+.leon-dock-track {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.leon-dock-track::-webkit-scrollbar {
+  display: none;
 }
 
 .leon-dock-label {
@@ -1247,9 +1264,9 @@
   opacity: 1;
 }
 
-[data-leon-hover-fx='spotlight'] .leon-themed-card > *,
-[data-leon-hover-fx='spotlight'] .leon-themed-small-tile > *,
-[data-leon-hover-fx='spotlight'] .leon-hover-demo-card > * {
+[data-leon-hover-fx='spotlight'] .leon-themed-card > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner),
+[data-leon-hover-fx='spotlight'] .leon-themed-small-tile > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner),
+[data-leon-hover-fx='spotlight'] .leon-hover-demo-card > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner) {
   position: relative;
   z-index: 1;
 }
@@ -1731,5 +1748,581 @@
 
   .leon-home-content-edit-pad {
     padding-top: 104px !important;
+  }
+}
+
+/* ===== iOS 26 / macOS 26 Tahoe Optical Liquid Glass System ===== */
+:root {
+  --lp-glass-bg: rgba(255, 255, 255, 0.20);
+  --lp-glass-bg-hover: rgba(255, 255, 255, 0.30);
+  --lp-glass-modal-bg: rgba(248, 252, 255, 0.78);
+  --lp-glass-sidebar-bg: rgba(232, 242, 253, 0.56);
+  --lp-glass-inner-card-bg: rgba(255, 255, 255, 0.58);
+  --lp-glass-backdrop: blur(10px) saturate(185%) brightness(1.04);
+  --lp-glass-modal-backdrop: blur(26px) saturate(190%) brightness(1.04);
+  --lp-glass-rim-gradient: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(255, 255, 255, 0.14) 35%,
+    rgba(255, 255, 255, 0.10) 75%,
+    rgba(255, 255, 255, 0.82) 100%
+  );
+  --lp-glass-bevel-top: rgba(255, 255, 255, 0.78);
+  --lp-glass-bevel-bottom: rgba(15, 23, 42, 0.10);
+  --lp-glass-inner-glow: rgba(255, 255, 255, 0.18);
+  --lp-glass-contrast-scrim: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.06) 55%,
+    rgba(210, 230, 252, 0.14) 100%
+  );
+  --lp-glass-shadow: 0 10px 28px rgba(15, 35, 68, 0.10), 0 2px 6px rgba(15, 35, 68, 0.05);
+  --lp-glass-shadow-hover: 0 16px 38px rgba(15, 35, 68, 0.15), 0 4px 12px rgba(14, 165, 233, 0.12);
+  --lp-glass-modal-border: rgba(255, 255, 255, 0.76);
+  --lp-glass-modal-shadow: 0 24px 64px rgba(15, 35, 68, 0.18), 0 4px 16px rgba(15, 35, 68, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.85);
+  --lp-liquid-caustic-core: rgba(255, 255, 255, 0.88);
+  --lp-liquid-caustic-cyan: rgba(14, 165, 233, 0.34);
+  --lp-liquid-caustic-prism: rgba(99, 102, 241, 0.24);
+  --lp-liquid-caustic-edge: rgba(2, 132, 199, 0.26);
+  --lp-liquid-counter-glow: rgba(56, 189, 248, 0.30);
+  --lp-liquid-refract-blend: normal;
+  --lp-liquid-hover-backdrop: blur(6px) saturate(230%) contrast(1.06) brightness(1.08);
+}
+
+.dark {
+  --lp-glass-bg: rgba(18, 28, 48, 0.24);
+  --lp-glass-bg-hover: rgba(28, 46, 80, 0.34);
+  --lp-glass-modal-bg: rgba(10, 17, 32, 0.78);
+  --lp-glass-sidebar-bg: rgba(7, 13, 24, 0.58);
+  --lp-glass-inner-card-bg: rgba(18, 29, 52, 0.56);
+  --lp-glass-backdrop: blur(10px) saturate(185%) brightness(1.08);
+  --lp-glass-modal-backdrop: blur(26px) saturate(190%) brightness(1.06);
+  --lp-glass-rim-gradient: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(255, 255, 255, 0.08) 35%,
+    rgba(255, 255, 255, 0.06) 75%,
+    rgba(186, 230, 253, 0.74) 100%
+  );
+  --lp-glass-bevel-top: rgba(255, 255, 255, 0.34);
+  --lp-glass-bevel-bottom: rgba(0, 0, 0, 0.48);
+  --lp-glass-inner-glow: rgba(125, 211, 252, 0.06);
+  --lp-glass-contrast-scrim: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(84, 84, 84, 0.09) 45%,
+    rgba(0, 0, 0, 0.12) 100%
+  );
+  --lp-glass-shadow: 0 12px 32px rgba(2, 6, 23, 0.36), 0 2px 8px rgba(2, 6, 23, 0.22);
+  --lp-glass-shadow-hover: 0 18px 42px rgba(2, 6, 23, 0.52), 0 0 24px rgba(56, 189, 248, 0.16);
+  --lp-glass-modal-border: rgba(186, 230, 253, 0.24);
+  --lp-glass-modal-shadow: 0 28px 72px rgba(2, 6, 23, 0.65), 0 4px 18px rgba(2, 6, 23, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.28);
+  --lp-liquid-caustic-core: rgba(240, 249, 255, 0.42);
+  --lp-liquid-caustic-cyan: rgba(56, 189, 248, 0.32);
+  --lp-liquid-caustic-prism: rgba(167, 139, 250, 0.24);
+  --lp-liquid-caustic-edge: rgba(45, 212, 191, 0.24);
+  --lp-liquid-counter-glow: rgba(94, 234, 212, 0.24);
+  --lp-liquid-refract-blend: screen;
+  --lp-liquid-hover-backdrop: blur(6px) saturate(235%) contrast(1.07) brightness(1.14);
+}
+
+.lp-svg-defs {
+  position: fixed;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.lp-glass-rim {
+  display: none;
+  position: absolute !important;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.25px;
+  pointer-events: none;
+  z-index: 3;
+  background: var(--lp-glass-rim-gradient);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  mix-blend-mode: screen;
+}
+
+.lp-glass-rim::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.75px;
+  pointer-events: none;
+  opacity: var(--lp-intensity, 0);
+  background:
+    radial-gradient(
+      155px circle at var(--lp-mx, 50%) var(--lp-my, 50%),
+      rgba(255, 255, 255, 1) 0%,
+      rgba(125, 211, 252, 0.94) 24%,
+      rgba(167, 139, 250, 0.48) 46%,
+      transparent 70%
+    ),
+    linear-gradient(
+      var(--lp-angle, 135deg),
+      rgba(255, 255, 255, 0.98) 0%,
+      rgba(56, 189, 248, 0.56) 20%,
+      transparent 44%,
+      rgba(186, 230, 253, 0.68) 100%
+    );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  transition: opacity 0.24s ease;
+}
+
+.lp-liquid-optics {
+  display: none;
+  position: absolute !important;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.leon-glass-surface .lp-glass-rim,
+[data-leon-surface-kind='liquid-glass'] .lp-glass-rim,
+.leon-glass-surface .lp-liquid-optics,
+[data-leon-surface-kind='liquid-glass'] .lp-liquid-optics {
+  display: block;
+}
+
+@supports (mix-blend-mode: plus-lighter) {
+  .dark .leon-glass-surface .lp-glass-rim,
+  .dark[data-leon-surface-kind='liquid-glass'] .lp-glass-rim {
+    mix-blend-mode: plus-lighter;
+  }
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-themed-card > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner),
+[data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner),
+[data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card > *:not(.lp-glass-rim):not(.lp-liquid-optics):not(.leon-card-corner) {
+  z-index: 1;
+}
+
+/* Keep Spotlight soft on liquid-glass surfaces so internal caustics stay luminous instead of washing out card copy */
+[data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='spotlight'] .leon-themed-card::before,
+[data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='spotlight'] .leon-themed-small-tile::before,
+[data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='spotlight'] .leon-hover-demo-card::before {
+  background: radial-gradient(
+    180px circle at var(--leon-mx, 50%) var(--leon-my, 50%),
+    color-mix(in srgb, var(--leon-accent-color, #0ea5e9) 10%, transparent) 0%,
+    transparent 65%
+  );
+}
+
+.lp-liquid-refract,
+.lp-liquid-caustic,
+.lp-liquid-wave {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.lp-liquid-refract {
+  inset: -18%;
+  opacity: calc(var(--lp-intensity, 0) * 0.92);
+  background:
+    linear-gradient(
+      118deg,
+      transparent 24%,
+      var(--lp-liquid-caustic-cyan) 42%,
+      var(--lp-liquid-caustic-core) 49%,
+      var(--lp-liquid-caustic-prism) 55%,
+      transparent 72%
+    ),
+    radial-gradient(
+      128px 82px at var(--lp-mx, 50%) var(--lp-my, 50%),
+      transparent 24%,
+      var(--lp-liquid-caustic-cyan) 44%,
+      var(--lp-liquid-caustic-edge) 56%,
+      transparent 74%
+    );
+  filter: url(#lp-liquid-refract);
+  mix-blend-mode: var(--lp-liquid-refract-blend);
+  transform: translate3d(var(--lp-lens-x, 0px), var(--lp-lens-y, 0px), 0) scale(1.06);
+  transition: opacity 0.28s ease;
+  will-change: transform, opacity;
+}
+
+.lp-liquid-caustic {
+  opacity: var(--lp-intensity, 0);
+  mix-blend-mode: var(--lp-liquid-refract-blend);
+  background:
+    radial-gradient(
+      84px 58px at var(--lp-mx, 50%) var(--lp-my, 50%),
+      var(--lp-liquid-caustic-core) 0%,
+      var(--lp-liquid-caustic-cyan) 46%,
+      transparent 76%
+    ),
+    radial-gradient(
+      138px circle at var(--lp-mx, 50%) var(--lp-my, 50%),
+      transparent 34%,
+      var(--lp-liquid-caustic-core) 44%,
+      var(--lp-liquid-caustic-edge) 52%,
+      var(--lp-liquid-caustic-prism) 61%,
+      transparent 72%
+    ),
+    radial-gradient(
+      96px 64px at var(--lp-cx, 50%) var(--lp-cy, 50%),
+      var(--lp-liquid-counter-glow) 0%,
+      transparent 72%
+    );
+  transition: opacity 0.24s ease;
+}
+
+.lp-liquid-wave {
+  opacity: 0;
+  mix-blend-mode: var(--lp-liquid-refract-blend);
+  transform-origin: var(--lp-enter-x, 50%) var(--lp-enter-y, 50%);
+  background: radial-gradient(
+    circle at var(--lp-enter-x, 50%) var(--lp-enter-y, 50%),
+    transparent 26%,
+    var(--lp-liquid-caustic-edge) 40%,
+    var(--lp-liquid-caustic-core) 48%,
+    var(--lp-liquid-caustic-prism) 56%,
+    transparent 67%
+  );
+  will-change: transform, opacity;
+}
+
+[data-lp-wave='a'] .lp-liquid-wave {
+  animation: lp-meniscus-a 0.78s cubic-bezier(0.18, 0.88, 0.32, 1) forwards;
+}
+
+[data-lp-wave='b'] .lp-liquid-wave {
+  animation: lp-meniscus-b 0.78s cubic-bezier(0.18, 0.88, 0.32, 1) forwards;
+}
+
+@keyframes lp-meniscus-a {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.16);
+  }
+
+  52% {
+    opacity: 0.62;
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+}
+
+@keyframes lp-meniscus-b {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.16);
+  }
+
+  52% {
+    opacity: 0.62;
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+}
+
+.leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg),
+.leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg),
+[data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg),
+[data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg) {
+  background-image: var(--lp-glass-contrast-scrim);
+  box-shadow:
+    var(--lp-glass-shadow),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom),
+    inset 0 0 18px var(--lp-glass-inner-glow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg).lp-has-backdrop:hover,
+  .leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg).lp-has-backdrop:hover,
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg).lp-has-backdrop:hover,
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg).lp-has-backdrop:hover,
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card.lp-has-backdrop:hover {
+    --lp-active-backdrop: var(--lp-liquid-hover-backdrop);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg),
+  .leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg) {
+    transition:
+      backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      -webkit-backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.24s ease,
+      scale 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      translate 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-hover-fx='bauhaus-pop']):not([data-leon-reduce-motion='true']) .leon-themed-card:not(.leon-card-custom-bg):hover,
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-hover-fx='bauhaus-pop']):not([data-leon-reduce-motion='true']) .leon-themed-small-tile:not(.leon-card-custom-bg):hover,
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-hover-fx='bauhaus-pop']):not([data-leon-reduce-motion='true']) .leon-hover-demo-card:hover {
+    scale: 1.016;
+    translate: 0 -2px;
+  }
+
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-reduce-motion='true']) .leon-themed-card:not(.leon-card-custom-bg):hover .item-icon,
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-reduce-motion='true']) .leon-themed-small-tile:not(.leon-card-custom-bg):hover .item-icon,
+  [data-leon-surface-kind='liquid-glass']:not([data-leon-reduce-motion='true']) .leon-hover-demo-card:hover .item-icon {
+    transform: scale(1.055) translateY(-1px);
+    filter: brightness(1.08) saturate(1.16) drop-shadow(0 6px 14px rgba(56, 189, 248, 0.24));
+  }
+}
+
+.leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg):hover,
+.leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg):hover,
+[data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg):hover,
+[data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg):hover {
+  box-shadow:
+    var(--lp-glass-shadow-hover),
+    inset 0 1px 1.5px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom),
+    inset 0 0 26px var(--lp-glass-inner-glow);
+}
+
+.leon-glass-surface .app-icon-info-text-box-title,
+.leon-glass-surface .app-icon-info-text-box-description,
+[data-leon-surface-kind='liquid-glass'] .app-icon-info-text-box-title,
+[data-leon-surface-kind='liquid-glass'] .app-icon-info-text-box-description {
+  text-shadow: none;
+}
+
+.dark[data-leon-surface-kind='liquid-glass'] .app-icon-info-text-box-title,
+.dark[data-leon-surface-kind='liquid-glass'] .app-icon-small-title,
+.dark[data-leon-surface-kind='liquid-glass'] .item-card-small-title {
+  text-shadow: 0 1px 2px rgba(2, 6, 23, 0.45);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .clock-time,
+[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .logo > span,
+[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .group-title {
+  text-shadow: none;
+}
+
+.dark[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .clock-time,
+.dark[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .logo > span,
+.dark[data-leon-surface-kind='liquid-glass'] .leon-chrome-text .group-title {
+  text-shadow: 0 2px 14px rgba(2, 6, 23, 0.45);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-group-count {
+  background: var(--lp-glass-bg);
+  border-color: var(--leon-control-border, rgba(255, 255, 255, 0.35));
+  backdrop-filter: blur(8px) saturate(160%);
+  -webkit-backdrop-filter: blur(8px) saturate(160%);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-group-rule {
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.28) 0%, rgba(148, 163, 184, 0.06) 85%, transparent 100%);
+}
+
+.leon-tone-light[data-leon-surface-kind='liquid-glass'] .leon-group-rule {
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.03) 85%, transparent 100%);
+}
+
+[data-leon-surface-kind='liquid-glass'] .search-container {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px !important;
+  background-image: var(--lp-glass-contrast-scrim);
+  backdrop-filter: blur(12px) saturate(185%) brightness(1.05);
+  -webkit-backdrop-filter: blur(12px) saturate(185%) brightness(1.05);
+  box-shadow:
+    var(--lp-glass-shadow),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom),
+    inset 0 0 18px var(--lp-glass-inner-glow);
+}
+
+[data-leon-surface-kind='liquid-glass'] .search-container.focused,
+[data-leon-surface-kind='liquid-glass'] .search-container:hover {
+  box-shadow:
+    var(--lp-glass-shadow-hover),
+    0 0 0 3px color-mix(in srgb, var(--leon-accent-color, #0ea5e9) 20%, transparent),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-search-popover {
+  position: relative;
+  border-radius: 20px !important;
+  background-image: var(--lp-glass-contrast-scrim);
+  backdrop-filter: var(--lp-glass-modal-backdrop);
+  -webkit-backdrop-filter: var(--lp-glass-modal-backdrop);
+  border-color: var(--lp-glass-modal-border) !important;
+  box-shadow: var(--lp-glass-modal-shadow);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: 5px;
+  background-color: var(--leon-control-bg, var(--lp-glass-bg));
+  background-image: var(--lp-glass-contrast-scrim);
+  border: 1px solid var(--leon-control-border, rgba(255, 255, 255, 0.35));
+  backdrop-filter: blur(14px) saturate(185%) brightness(1.05);
+  -webkit-backdrop-filter: blur(14px) saturate(185%) brightness(1.05);
+  box-shadow:
+    var(--lp-glass-shadow),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom),
+    inset 0 0 16px var(--lp-glass-inner-glow);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock .leon-control-btn {
+  border: 0 !important;
+  border-radius: 16px !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  --n-border: none !important;
+  --n-border-hover: none !important;
+  --n-border-pressed: none !important;
+  --n-border-focus: none !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock .leon-control-btn:not(.is-active) {
+  background-color: transparent !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock .leon-control-btn:not(.is-active):hover {
+  background-color: var(--lp-glass-bg-hover) !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-dock-bar {
+  border-radius: 999px;
+  padding: 8px 14px;
+  overflow: hidden;
+  background-color: var(--leon-control-bg, var(--lp-glass-bg));
+  background-image: var(--lp-glass-contrast-scrim);
+  border: 1px solid var(--leon-control-border, rgba(255, 255, 255, 0.36));
+  backdrop-filter: blur(14px) saturate(185%) brightness(1.05);
+  -webkit-backdrop-filter: blur(14px) saturate(185%) brightness(1.05);
+  box-shadow:
+    var(--lp-glass-shadow),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-dock-label {
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-dock-item {
+  border-radius: 999px;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-widget-card {
+  backdrop-filter: var(--leon-card-backdrop, var(--lp-glass-backdrop));
+  -webkit-backdrop-filter: var(--leon-card-backdrop, var(--lp-glass-backdrop));
+  box-shadow:
+    var(--lp-glass-shadow),
+    inset 0 1px 1px var(--lp-glass-bevel-top),
+    inset 0 -1px 2px var(--lp-glass-bevel-bottom);
+}
+
+[data-leon-surface-kind='liquid-glass'] .n-card.n-modal {
+  background-color: var(--lp-glass-modal-bg) !important;
+  backdrop-filter: var(--lp-glass-modal-backdrop);
+  -webkit-backdrop-filter: var(--lp-glass-modal-backdrop);
+  border: 1px solid var(--lp-glass-modal-border) !important;
+  box-shadow: var(--lp-glass-modal-shadow) !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .n-card.n-modal .n-card {
+  background-color: var(--lp-glass-inner-card-bg) !important;
+  border-color: var(--lp-glass-modal-border) !important;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05), inset 0 1px 0 var(--lp-glass-bevel-top);
+}
+
+[data-leon-surface-kind='liquid-glass'] .n-dropdown-menu,
+[data-leon-surface-kind='liquid-glass'] .n-base-select-menu,
+[data-leon-surface-kind='liquid-glass'] .n-popover {
+  background-color: var(--lp-glass-modal-bg) !important;
+  backdrop-filter: var(--lp-glass-modal-backdrop);
+  -webkit-backdrop-filter: var(--lp-glass-modal-backdrop);
+  border: 1px solid var(--lp-glass-modal-border);
+  box-shadow: var(--lp-glass-modal-shadow);
+}
+
+.lp-settings-pane-bg {
+  background: transparent;
+}
+
+[data-leon-reduce-motion='true'] .leon-themed-card,
+[data-leon-reduce-motion='true'] .leon-themed-small-tile,
+[data-leon-reduce-motion='true'] .leon-hover-demo-card {
+  transition: none !important;
+  scale: none !important;
+  translate: none !important;
+}
+
+[data-leon-reduce-motion='true'] .lp-liquid-refract,
+[data-leon-reduce-motion='true'] .lp-liquid-wave,
+[data-leon-reduce-motion='true'] .lp-glass-rim::after {
+  display: none !important;
+  animation: none !important;
+}
+
+[data-leon-reduce-motion='true'] .leon-themed-card:hover .lp-liquid-caustic,
+[data-leon-reduce-motion='true'] .leon-themed-small-tile:hover .lp-liquid-caustic,
+[data-leon-reduce-motion='true'] .leon-hover-demo-card:hover .lp-liquid-caustic {
+  opacity: 0.45;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg),
+  .leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card,
+  [data-leon-surface-kind='liquid-glass'] .search-container {
+    transition: none;
+    scale: none;
+    translate: none;
+  }
+
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:hover .item-icon,
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:hover .item-icon,
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card:hover .item-icon {
+    transform: none;
+    filter: none;
+  }
+
+  .lp-liquid-refract,
+  .lp-liquid-wave,
+  .lp-glass-rim::after {
+    display: none !important;
+    animation: none !important;
+  }
+
+  .leon-themed-card:hover .lp-liquid-caustic,
+  .leon-themed-small-tile:hover .lp-liquid-caustic,
+  .leon-hover-demo-card:hover .lp-liquid-caustic {
+    opacity: 0.42;
+    transition: none;
   }
 }

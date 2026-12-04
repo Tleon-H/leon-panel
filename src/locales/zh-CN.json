@@ -146,8 +146,16 @@
         "previewBannerTip": "退出预览将恢复原样，不会保存修改。",
         "selectAtLeastOne": "请至少勾选一项要应用的设置",
         "applied": "已应用「{name}」所选外观（{scopes}）",
+        "tahoeDaylight": {
+          "name": "晴空液态玻璃",
+          "desc": "Apple Tahoe 晴空珠光流体背景、高通透光学玻璃与对角镜面高光"
+        },
+        "midnightPrism": {
+          "name": "午夜棱镜（默认）",
+          "desc": "深邃黑曜深海蓝、极光折射光带、通透液态玻璃与高对比字阶"
+        },
         "obsidianSlate": {
-          "name": "黑曜精密（推荐）",
+          "name": "黑曜精密",
           "desc": "深炭黑低噪画布、1px 顶部微光分层卡片与统一超椭圆托盘，凸显应用图标"
         },
         "alabasterPaper": {

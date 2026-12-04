@@ -19,6 +19,7 @@ import {
   inferWallpaperToneFromSrc,
   isLegacyDefaultCardBackground,
   isLightColor,
+  isLiquidGlassSurface,
   isPanelStateOwnedByAccount,
   mergePanelAppearanceWithDefaults,
   mergeStoredPanelAppearance,
@@ -1472,4 +1473,54 @@ test('home, AppIcon, SystemMonitor, and Style sandbox wire useThemeMode into the
   assert.match(style, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
   assert.match(style, /activeHomepageTheme\.value\.wallpaperSrc/)
   assert.match(style, /activeHomepageTheme\.value\.wallpaperMaskColor/)
+})
+
+test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity optical glass, specular rims, and full light/dark parity', () => {
+  assert.equal(isLiquidGlassSurface('tahoe-daylight'), true)
+  assert.equal(isLiquidGlassSurface('midnight-prism'), true)
+  assert.equal(isLiquidGlassSurface('ocean-glass'), true)
+  assert.equal(isLiquidGlassSurface('obsidian-slate'), false)
+  assert.equal(isLiquidGlassSurface('bauhaus-grid'), false)
+  assert.equal(isLiquidGlassSurface('default', 0), false)
+  assert.equal(isLiquidGlassSurface('default', 10), true)
+
+  const tahoe = applyAppearancePreset(legacyConfig(), 'tahoe-daylight')
+  const prism = applyAppearancePreset(legacyConfig(), 'midnight-prism')
+  assert.equal(PRESET_COUNTERPART_MAP['tahoe-daylight'], 'midnight-prism')
+  assert.equal(PRESET_COUNTERPART_MAP['midnight-prism'], 'tahoe-daylight')
+
+  // Low-opacity optical glass bases (never opaque plastic >= 0.7)
+  assert.ok((parseCssColor(tahoe.cardBackgroundColor)?.a ?? 1) <= 0.3)
+  assert.ok((parseCssColor(prism.cardBackgroundColor)?.a ?? 1) <= 0.3)
+
+  const lightTheme = resolveHomepageThemeVars(prism, 'light')
+  assert.equal(lightTheme.isLightCanvas, true)
+  assert.equal(lightTheme.isLightCard, true)
+  assert.equal(lightTheme.wallpaperSrc, '/assets/wallpapers/tahoe-daylight.svg')
+  assert.equal(lightTheme.card.isLiquidGlass, true)
+  assert.match(lightTheme.cssVars['--leon-card-backdrop'], /saturate\(185%\)/)
+
+  const darkTheme = resolveHomepageThemeVars(tahoe, 'dark')
+  assert.equal(darkTheme.isLightCanvas, false)
+  assert.equal(darkTheme.isLightCard, false)
+  assert.equal(darkTheme.wallpaperSrc, '/assets/wallpapers/midnight-prism.svg')
+  assert.equal(darkTheme.card.isLiquidGlass, true)
+  assert.match(darkTheme.cssVars['--leon-card-backdrop'], /saturate\(185%\)/)
+
+  const lightCard = resolveCardAppearance(tahoe, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'light')
+  const darkCard = resolveCardAppearance(prism, { backgroundColor: LEGACY_DEFAULT_CARD_BG }, 'dark')
+  assert.match(lightCard.backdropFilter, /blur\(10px\) saturate\(185%\)/)
+  assert.match(darkCard.backdropFilter, /blur\(10px\) saturate\(185%\)/)
+
+  // Verify specular rim element & tokens are wired across cards, search, dock, and login
+  const less = source('src/styles/leon-panel.less')
+  assert.match(less, /--lp-glass-rim-gradient/)
+  assert.match(less, /\.lp-glass-rim\s*\{[^}]*position:\s*absolute/)
+  assert.match(less, /\.leon-dock-track\s*\{[^}]*overflow-x:\s*auto/)
+  assert.doesNotMatch(less, /\.leon-search-popover\s*\{[^}]*background-color:[^}]*!important/)
+  assert.match(less, /\[data-leon-hover-fx='spotlight'\]\s+\.leon-themed-card\s*>\s*\*:not\(\.lp-glass-rim\)/)
+  assert.match(source('src/views/home/components/AppIcon/index.vue'), /lp-glass-rim/)
+  assert.match(source('src/components/common/ItemCard/index.vue'), /lp-glass-rim/)
+  assert.match(source('src/components/deskModule/SearchBox/index.vue'), /lp-glass-rim/)
+  assert.match(source('src/views/login/index.vue'), /lp-glass-rim/)
 })

@@ -16,7 +16,7 @@ import {
   NUpload,
   useMessage,
 } from 'naive-ui'
-import { SvgIcon } from '@/components/common'
+import { LiquidOpticsLayer, SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
@@ -37,6 +37,7 @@ import {
   resolveHomepageThemeVars,
   shouldAutoSavePanelConfig,
 } from '@/utils/panel/appearance'
+import { useLiquidGlassHover } from '@/utils/panel/liquidGlassHover'
 import {
   CARD_HOVER_EFFECT_OPTIONS,
   CURSOR_PRESET_OPTIONS,
@@ -74,6 +75,10 @@ const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwi
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
+const demoCardLeftRef = ref<HTMLElement | null>(null)
+const demoCardRightRef = ref<HTMLElement | null>(null)
+useLiquidGlassHover(demoCardLeftRef)
+useLiquidGlassHover(demoCardRightRef)
 
 const OwnGallery = defineRecoverableAsyncModal({
   cacheKey: 'OwnGallery',
@@ -157,6 +162,11 @@ const sandboxMaskStyle = computed(() => {
 
 const sandboxCardStyle = computed(() => {
   const card = activeHomepageTheme.value.card
+  const blurFilter = card.blur > 0
+    ? (card.isLiquidGlass
+        ? `blur(${card.blur}px) saturate(185%) brightness(${card.isLightCard ? '1.04' : '1.08'})`
+        : `blur(${card.blur}px)`)
+    : 'none'
   return {
     backgroundColor: card.backgroundColor,
     borderColor: card.borderColor,
@@ -165,7 +175,9 @@ const sandboxCardStyle = computed(() => {
     borderRadius: `${card.borderRadius}px`,
     boxShadow: card.shadow,
     color: card.defaultTextColor,
-    backdropFilter: card.blur > 0 ? `blur(${card.blur}px)` : 'none',
+    '--lp-rest-backdrop': blurFilter,
+    backdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
+    WebkitBackdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
   }
 })
 
@@ -180,7 +192,7 @@ const iconBadgeOptions: Array<{ id: IconBadgeStyleId; labelKey: string }> = [
   { id: 'outline', labelKey: 'apps.baseSettings.iconBadgeOutline' },
 ]
 
-const quickAccentColors = ['#0ea5e9', '#2563eb', '#ff4f00', '#10b981', '#8b5cf6', '#eab308']
+const quickAccentColors = ['#0071e3', '#0ea5e9', '#2563eb', '#ff4f00', '#10b981', '#8b5cf6']
 
 function cloneSnapshot(): StyleUndoSnapshot {
   return {
@@ -688,6 +700,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
         :class="{
           'leon-fx-grid-overlay': studioStore.config.effects.gridOverlay,
           'leon-tone-light': activeHomepageTheme.isLightCanvas,
+          'leon-glass-surface': activeHomepageTheme.card.isLiquidGlass,
         }"
         :style="sandboxCanvasStyle"
         data-testid="modular-live-sandbox"
@@ -769,11 +782,18 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
             <div class="grid grid-cols-2 gap-2">
               <div class="leon-hover-demo-wrap">
                 <div
+                  ref="demoCardLeftRef"
                   class="leon-hover-demo-card"
+                  :class="{
+                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
+                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
+                  }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
+                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
                       <SvgIcon icon="lucide:container" class="text-[20px] text-white" />
@@ -792,11 +812,18 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 
               <div class="leon-hover-demo-wrap">
                 <div
+                  ref="demoCardRightRef"
                   class="leon-hover-demo-card"
+                  :class="{
+                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
+                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
+                  }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
+                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">
                       <SvgIcon icon="lucide:play-circle" class="text-[20px] text-white" />

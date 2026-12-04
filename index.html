@@ -37,6 +37,8 @@
 			var isDark = theme === 'dark' ? true : theme === 'light' ? false : osDark;
 
 			var validSurfaces = {
+				'tahoe-daylight': 1,
+				'midnight-prism': 1,
 				'default': 1,
 				'obsidian-slate': 1,
 				'alabaster-paper': 1,
@@ -55,15 +57,18 @@
 				: null;
 			var surface = panelConfig
 				? (typeof panelConfig.cardSurface === 'string' && validSurfaces[panelConfig.cardSurface] ? panelConfig.cardSurface : 'default')
-				: 'obsidian-slate';
+				: 'midnight-prism';
 			var isPrecision = surface === 'obsidian-slate' || surface === 'alabaster-paper';
+			var isLiquidGlass = surface === 'tahoe-daylight' || surface === 'midnight-prism' || surface === 'ocean-glass';
 			var bg = isDark
-				? (isPrecision ? '#0b0d11' : '#09090b')
-				: (surface === 'bauhaus-grid' ? '#f4f1ea' : (isPrecision ? '#f4f4f1' : '#f5f5f3'));
+				? (isLiquidGlass ? '#060d1c' : (isPrecision ? '#0b0d11' : '#09090b'))
+				: (surface === 'bauhaus-grid' ? '#f4f1ea' : (isLiquidGlass ? '#e3effc' : (isPrecision ? '#f4f4f1' : '#f5f5f3')));
 
 			var root = document.documentElement;
 			root.classList.toggle('dark', isDark);
 			root.classList.toggle('light', !isDark);
+			root.setAttribute('data-leon-surface', surface);
+			root.setAttribute('data-leon-surface-kind', isLiquidGlass ? 'liquid-glass' : (isPrecision ? 'precision' : 'default'));
 			root.style.colorScheme = isDark ? 'dark' : 'light';
 			root.style.setProperty('--leon-ui-canvas', bg);
 			var meta = document.querySelector('meta[name="theme-color"]');

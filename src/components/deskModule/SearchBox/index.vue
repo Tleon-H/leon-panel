@@ -225,7 +225,8 @@ onMounted(() => {
 
 <template>
   <div class="search-box w-full">
-    <div class="search-container flex rounded-2xl items-center justify-center w-full" :style="{ background, color: textColor }" :class="{ focused: isFocused }">
+    <div class="search-container flex rounded-2xl items-center justify-center w-full" :style="{ backgroundColor: background, color: textColor }" :class="{ focused: isFocused }">
+      <span class="lp-glass-rim" aria-hidden="true" />
       <button
         type="button"
         class="search-box-btn-engine flex items-center justify-center gap-1"
@@ -267,7 +268,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-if="searchSelectListShow" class="leon-search-popover w-full mt-[10px] p-[12px]" :style="{ background, color: textColor }">
+    <div v-if="searchSelectListShow" class="leon-search-popover w-full mt-[10px] p-[12px]" :style="{ backgroundColor: background, color: textColor }">
       <div
         v-for="(item, index) in config.engines"
         :key="item.id"

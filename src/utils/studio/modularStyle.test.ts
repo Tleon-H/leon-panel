@@ -167,6 +167,7 @@ test('applyModularStyleToDocument applies CSS vars and attributes and respects s
   assert.equal(normal.attrs.get('data-leon-icon-tone'), 'soft-mono')
   assert.equal(normal.attrs.get('data-leon-cursor'), 'frost-pointer')
   assert.equal(normal.attrs.get('data-leon-hover-fx'), 'border-glow')
+  assert.equal(normal.attrs.get('data-leon-reduce-motion'), 'false')
   assert.equal(normal.styles.get('--leon-font-sans'), FONT_PRESETS['editorial-serif'].fontFamily)
 
   const reduced = createMockDocument()
@@ -180,6 +181,7 @@ test('applyModularStyleToDocument applies CSS vars and attributes and respects s
   assert.equal(reduced.attrs.get('data-leon-font'), 'studio-mono')
   assert.equal(reduced.attrs.get('data-leon-cursor'), 'system')
   assert.equal(reduced.attrs.get('data-leon-hover-fx'), 'none')
+  assert.equal(reduced.attrs.get('data-leon-reduce-motion'), 'true')
 
   const safe = createMockDocument()
   applyModularStyleToDocument({

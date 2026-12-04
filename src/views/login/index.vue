@@ -101,6 +101,7 @@ onMounted(() => {
 
     <div class="login-stage">
       <section class="login-card" :aria-label="$t('login.loginButton')">
+        <span class="lp-glass-rim" aria-hidden="true" />
         <header class="login-header">
           <img
             :src="brandLogoSvg"
@@ -205,8 +206,11 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: var(--leon-ui-canvas, #f5f6f8);
-  background-image: radial-gradient(ellipse 68% 50% at 50% 0%, rgba(14, 165, 233, 0.06), transparent 72%);
+  background-color: #e3effc;
+  background-image:
+    radial-gradient(ellipse 68% 55% at 18% 12%, rgba(255, 255, 255, 0.92), transparent 64%),
+    radial-gradient(ellipse 64% 52% at 84% 84%, rgba(56, 189, 248, 0.36), transparent 64%),
+    linear-gradient(135deg, #f3f8ff 0%, #e1eefc 52%, #cfe5fc 100%);
 }
 
 .login-lang {
@@ -219,7 +223,7 @@ onMounted(() => {
 
 .login-stage {
   width: 100%;
-  max-width: 368px;
+  max-width: 380px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -227,13 +231,26 @@ onMounted(() => {
 }
 
 .login-card {
+  position: relative;
+  overflow: hidden;
   width: 100%;
   padding: 32px 28px 28px;
-  background: var(--leon-ui-surface, #ffffff);
+  background-color: rgba(255, 255, 255, 0.56);
+  background-image: var(--lp-glass-contrast-scrim);
   color: var(--leon-ui-text, #0f172a);
-  border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.09));
-  border-radius: 16px;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 22px;
+  backdrop-filter: blur(22px) saturate(185%) brightness(1.04);
+  -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.04);
+  box-shadow:
+    0 20px 54px rgba(15, 35, 68, 0.14),
+    0 4px 14px rgba(15, 35, 68, 0.06),
+    inset 0 1px 1px rgba(255, 255, 255, 0.85),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.login-card .lp-glass-rim {
+  display: block;
 }
 
 .login-header {
@@ -374,15 +391,22 @@ onMounted(() => {
 
 <style>
 .dark .login-page {
-  background-color: #0b0d11;
-  background-image: radial-gradient(ellipse 68% 50% at 50% 0%, rgba(14, 165, 233, 0.1), transparent 72%);
+  background-color: #050b18;
+  background-image:
+    radial-gradient(ellipse 72% 54% at 80% 16%, rgba(14, 165, 233, 0.28), transparent 65%),
+    radial-gradient(ellipse 62% 52% at 18% 84%, rgba(79, 70, 229, 0.24), transparent 65%),
+    linear-gradient(135deg, #030712 0%, #071226 52%, #0a1b38 100%);
 }
 
 .dark .login-card {
-  background: #14171f;
+  background-color: rgba(14, 23, 42, 0.56);
+  background-image: var(--lp-glass-contrast-scrim);
   color: #f8fafc;
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-color: rgba(186, 230, 253, 0.26);
+  box-shadow:
+    0 24px 64px rgba(2, 6, 23, 0.58),
+    inset 0 1px 1px rgba(255, 255, 255, 0.30),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.48);
 }
 
 .dark .login-title {
