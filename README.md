@@ -10,7 +10,7 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 
 </div>
 
-- 当前版本：`0.5.0`
+- 当前版本：`0.6.0`
 - 代码仓库：[Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)
 - 开源协议：[MIT](./LICENSE)
 - 兼容性：**100% 兼容**旧版迁移配置、数据库结构、`docker-compose.yml` 挂载以及 `/custom/index.css` & `/custom/index.js`
@@ -62,7 +62,7 @@ python3 scripts/build-brand-assets.py --logo b
 
 ```sh
 docker pull ghcr.io/tleon-h/leon-panel:latest
-# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.5.0
+# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.6.0
 ```
 
 > 提示：GHCR 首次推送创建的新容器包默认可见性为 **Private**。当前尚未发布公开 GHCR 包；首次发布 `v0.4.1` 后，需由仓库维护者在 GitHub Packages 设置中将 `leon-panel` 包切换为 **Public** 并验证匿名拉取（详见 [doc/LEON-PANEL.md](./doc/LEON-PANEL.md#首次发布验收清单ghcr-公开可见性与匿名拉取)）。在首次镜像公开前，可直接使用下方本地构建方式部署。
