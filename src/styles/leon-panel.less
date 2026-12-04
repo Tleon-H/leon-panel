@@ -2048,14 +2048,6 @@
     inset 0 1px 1px var(--lp-glass-bevel-top),
     inset 0 -1px 2px var(--lp-glass-bevel-bottom),
     inset 0 0 18px var(--lp-glass-inner-glow);
-  transition:
-    backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    -webkit-backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.24s ease,
-    scale 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    translate 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2065,6 +2057,22 @@
   [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg).lp-has-backdrop:hover,
   [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card.lp-has-backdrop:hover {
     --lp-active-backdrop: var(--lp-liquid-hover-backdrop);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg),
+  .leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg) {
+    transition:
+      backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      -webkit-backdrop-filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.24s ease,
+      scale 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      translate 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   [data-leon-surface-kind='liquid-glass']:not([data-leon-hover-fx='bauhaus-pop']):not([data-leon-reduce-motion='true']) .leon-themed-card:not(.leon-card-custom-bg):hover,
@@ -2266,9 +2274,9 @@
 [data-leon-reduce-motion='true'] .leon-themed-card,
 [data-leon-reduce-motion='true'] .leon-themed-small-tile,
 [data-leon-reduce-motion='true'] .leon-hover-demo-card {
-  transition: none;
-  scale: none;
-  translate: none;
+  transition: none !important;
+  scale: none !important;
+  translate: none !important;
 }
 
 [data-leon-reduce-motion='true'] .lp-liquid-refract,
@@ -2286,12 +2294,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-leon-surface-kind='liquid-glass'] .leon-themed-card,
-  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile,
+  .leon-glass-surface .leon-themed-card:not(.leon-card-custom-bg),
+  .leon-glass-surface .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card,
   [data-leon-surface-kind='liquid-glass'] .search-container {
     transition: none;
     scale: none;
     translate: none;
+  }
+
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-card:hover .item-icon,
+  [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:hover .item-icon,
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card:hover .item-icon {
+    transform: none;
+    filter: none;
   }
 
   .lp-liquid-refract,

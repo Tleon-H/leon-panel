@@ -229,6 +229,7 @@ test('Liquid refraction optics styles, SVG filter scope, and Spotlight exclusion
   assert.match(less, /\.lp-liquid-refract\s*\{[^}]*filter:\s*url\(#lp-liquid-refract\)/)
   assert.match(less, /\[data-leon-hover-fx='spotlight'\]\s+\.leon-themed-card\s*>\s*\*:not\(\.lp-glass-rim\):not\(\.lp-liquid-optics\)/)
   assert.match(less, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/)
+  assert.match(less, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*and\s*\(prefers-reduced-motion:\s*no-preference\)/)
   assert.match(less, /\[data-leon-reduce-motion='true'\]/)
   assert.match(less, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
 
