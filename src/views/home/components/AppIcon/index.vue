@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { NEllipsis } from 'naive-ui'
-import { ItemIcon, LiquidOpticsLayer } from '@/components/common'
+import { ItemIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
@@ -13,7 +13,6 @@ import {
   resolveSmallTitleColor,
   resolveTextBackground,
 } from '@/utils/panel/appearance'
-import { useLiquidGlassHover } from '@/utils/panel/liquidGlassHover'
 
 interface Prop {
   itemInfo?: Panel.ItemInfo
@@ -44,28 +43,20 @@ const smallIconInk = computed(() => resolveCardIconInk(homepageTheme.value, card
 
 const isImageIcon = computed(() => props.itemInfo?.icon?.itemType === 2 && Boolean(props.itemInfo?.icon?.src))
 const isFullBleedImage = computed(() => isImageIcon.value && resolveIconImageFit(props.itemInfo?.icon?.imageFit) === 'cover')
-const infoCardRef = ref<HTMLElement | null>(null)
-const smallTileRef = ref<HTMLElement | null>(null)
-useLiquidGlassHover(infoCardRef)
-useLiquidGlassHover(smallTileRef)
-
-const hasCardBackdrop = computed(() => cardAppearance.value.backdropFilter !== 'none')
 
 const infoCardStyle = computed(() => ({
   backgroundColor: cardAppearance.value.backgroundColor,
   borderColor: cardAppearance.value.borderColor,
   borderRadius: cardAppearance.value.borderRadius,
-  '--lp-rest-backdrop': cardAppearance.value.backdropFilter,
-  backdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
-  WebkitBackdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
+  backdropFilter: cardAppearance.value.backdropFilter,
+  WebkitBackdropFilter: cardAppearance.value.backdropFilter,
 }))
 
 const smallIconTileStyle = computed(() => ({
   borderRadius: cardAppearance.value.borderRadius,
   borderColor: isFullBleedImage.value ? 'transparent' : cardAppearance.value.borderColor,
-  '--lp-rest-backdrop': isFullBleedImage.value ? 'none' : cardAppearance.value.backdropFilter,
-  backdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
-  WebkitBackdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
+  backdropFilter: isFullBleedImage.value ? 'none' : cardAppearance.value.backdropFilter,
+  WebkitBackdropFilter: isFullBleedImage.value ? 'none' : cardAppearance.value.backdropFilter,
 }))
 
 const smallItemForceBackground = computed(() => {
@@ -95,19 +86,15 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
     <!-- 详情图标 -->
     <div
       v-if="style === PanelPanelConfigStyleEnum.info"
-      ref="infoCardRef"
-      class="app-icon-info leon-themed-card relative w-full rounded-2xl transition-all duration-200 flex"
+      class="app-icon-info leon-themed-card relative w-full rounded-2xl flex"
       :class="{
         'leon-card-light': cardAppearance.isLightSurface,
         'leon-card-no-shadow': !cardAppearance.useTextShadow,
         'leon-card-custom-bg': cardAppearance.hasCustomBackground,
         'leon-glass-surface': homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground,
-        'lp-has-backdrop': hasCardBackdrop && !cardAppearance.hasCustomBackground,
       }"
       :style="infoCardStyle"
     >
-      <LiquidOpticsLayer v-if="homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground" />
-      <span v-if="!cardAppearance.hasCustomBackground" class="lp-glass-rim" aria-hidden="true" />
       <span class="leon-card-corner" aria-hidden="true" />
       <!-- 图标 -->
       <div class="app-icon-info-icon w-[66px] h-[68px] shrink-0">
@@ -160,8 +147,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
     <!-- 极简(小)图标（APP） -->
     <div v-if="style === PanelPanelConfigStyleEnum.icon" class="app-icon-small min-w-0 w-full">
       <div
-        ref="smallTileRef"
-        class="app-icon-small-icon leon-themed-small-tile flex items-center justify-center overflow-hidden rounded-2xl w-[70px] h-[70px] mx-auto transition-all duration-200"
+        class="app-icon-small-icon leon-themed-small-tile flex items-center justify-center overflow-hidden rounded-2xl w-[70px] h-[70px] mx-auto"
         :class="[
           iconBadgeClass,
           {
@@ -169,14 +155,11 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
             'leon-card-custom-bg': cardAppearance.hasCustomBackground,
             'leon-glass-surface': homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground && !isFullBleedImage,
             'leon-small-tile-fullbleed': isFullBleedImage,
-            'lp-has-backdrop': hasCardBackdrop && !cardAppearance.hasCustomBackground && !isFullBleedImage,
           },
         ]"
         :style="smallIconTileStyle"
         :title="itemInfo?.description || itemInfo?.title"
       >
-        <LiquidOpticsLayer v-if="homepageTheme.card.isLiquidGlass && !cardAppearance.hasCustomBackground && !isFullBleedImage" />
-        <span v-if="!cardAppearance.hasCustomBackground && !isFullBleedImage" class="lp-glass-rim" aria-hidden="true" />
         <ItemIcon
           :item-icon="itemInfo?.icon"
           :fallback-text="itemInfo?.title"

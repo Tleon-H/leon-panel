@@ -294,8 +294,6 @@
           "crosshairTechDesc": "Precision reticle with diamond hover target lock"
         },
         "hoverFx": {
-          "spotlight": "Pointer Spotlight",
-          "spotlightDesc": "Linear / Vercel radial glow tracking cursor position",
           "tilt3d": "3D Perspective Tilt",
           "tilt3dDesc": "Subtle spatial tilt and specular sheen following pointer",
           "shimmer": "Diagonal Shimmer",

@@ -28,7 +28,6 @@ export type CursorPresetId =
 
 export type CardHoverEffectId =
   | 'lift'
-  | 'spotlight'
   | 'tilt-3d'
   | 'shimmer'
   | 'border-glow'
@@ -102,7 +101,6 @@ const LEGACY_CURSOR_MIGRATION: Record<string, CursorPresetId> = {
 }
 
 export const CARD_HOVER_EFFECT_IDS: readonly CardHoverEffectId[] = [
-  'spotlight',
   'tilt-3d',
   'shimmer',
   'border-glow',
@@ -196,7 +194,6 @@ export const CURSOR_PRESET_OPTIONS: readonly CursorOptionDefinition[] = [
 ]
 
 export const CARD_HOVER_EFFECT_OPTIONS: readonly ModularOptionDefinition<CardHoverEffectId>[] = [
-  { id: 'spotlight', nameKey: 'apps.leonStudio.modular.hoverFx.spotlight', descKey: 'apps.leonStudio.modular.hoverFx.spotlightDesc' },
   { id: 'tilt-3d', nameKey: 'apps.leonStudio.modular.hoverFx.tilt3d', descKey: 'apps.leonStudio.modular.hoverFx.tilt3dDesc' },
   { id: 'shimmer', nameKey: 'apps.leonStudio.modular.hoverFx.shimmer', descKey: 'apps.leonStudio.modular.hoverFx.shimmerDesc' },
   { id: 'border-glow', nameKey: 'apps.leonStudio.modular.hoverFx.borderGlow', descKey: 'apps.leonStudio.modular.hoverFx.borderGlowDesc' },
@@ -240,7 +237,7 @@ export function defaultModularStyleConfig(): StudioModularStyleConfig {
     iconShape: 'squircle',
     iconToneFilter: 'original',
     cursorPreset: 'system',
-    cardHoverEffect: 'spotlight',
+    cardHoverEffect: 'none',
   }
 }
 
@@ -259,8 +256,7 @@ export function normalizeModularStyleConfig(raw: unknown): StudioModularStyleCon
 }
 
 export function needsPointerTracking(effect: CardHoverEffectId): boolean {
-  return effect === 'spotlight'
-    || effect === 'tilt-3d'
+  return effect === 'tilt-3d'
     || effect === 'border-glow'
     || effect === 'magnetic'
 }
