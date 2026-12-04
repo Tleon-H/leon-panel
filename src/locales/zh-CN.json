@@ -298,8 +298,6 @@
           "crosshairTechDesc": "精密十字瞄准线，悬停切换菱形锁定框"
         },
         "hoverFx": {
-          "spotlight": "随光标聚光灯",
-          "spotlightDesc": "Linear / Vercel 风格径向柔光跟随指针位置",
           "tilt3d": "3D 空间微倾",
           "tilt3dDesc": "卡片随指针坐标产生立体透视倾斜与高光",
           "shimmer": "斜向流光掠过",

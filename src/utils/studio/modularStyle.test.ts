@@ -50,6 +50,8 @@ function createMockDocument() {
 
 test('defaultModularStyleConfig, normalizeModularStyleConfig, and legacy cursor migration handle all inputs safely', () => {
   const defaults = defaultModularStyleConfig()
+  assert.equal(defaults.cardHoverEffect, 'none')
+  assert.equal(normalizeModularStyleConfig({ cardHoverEffect: 'spotlight' }).cardHoverEffect, 'none')
   assert.deepEqual(normalizeModularStyleConfig(null), defaults)
   assert.deepEqual(normalizeModularStyleConfig({}), defaults)
   assert.deepEqual(normalizeModularStyleConfig({
@@ -142,7 +144,6 @@ test('computeCardPointerVars maps center, corners, clamps out-of-bounds coordina
 })
 
 test('needsPointerTracking identifies coordinate-driven effects accurately', () => {
-  assert.equal(needsPointerTracking('spotlight'), true)
   assert.equal(needsPointerTracking('tilt-3d'), true)
   assert.equal(needsPointerTracking('border-glow'), true)
   assert.equal(needsPointerTracking('magnetic'), true)

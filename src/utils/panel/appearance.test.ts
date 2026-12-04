@@ -1518,9 +1518,10 @@ test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity opt
   assert.match(less, /\.lp-glass-rim\s*\{[^}]*position:\s*absolute/)
   assert.match(less, /\.leon-dock-track\s*\{[^}]*overflow-x:\s*auto/)
   assert.doesNotMatch(less, /\.leon-search-popover\s*\{[^}]*background-color:[^}]*!important/)
-  assert.match(less, /\[data-leon-hover-fx='spotlight'\]\s+\.leon-themed-card\s*>\s*\*:not\(\.lp-glass-rim\)/)
-  assert.match(source('src/views/home/components/AppIcon/index.vue'), /lp-glass-rim/)
-  assert.match(source('src/components/common/ItemCard/index.vue'), /lp-glass-rim/)
+  // Cards draw their bevel with an inset shadow. A full-size masked rim can obscure their contents.
+  for (const path of ['src/views/home/components/AppIcon/index.vue', 'src/components/common/ItemCard/index.vue', 'src/components/apps/Style/index.vue'])
+    assert.doesNotMatch(source(path), /lp-glass-rim|LiquidOpticsLayer|useLiquidGlassHover/)
+  assert.doesNotMatch(source('src/App.vue'), /lp-liquid-refract/)
   assert.match(source('src/components/deskModule/SearchBox/index.vue'), /lp-glass-rim/)
   assert.match(source('src/views/login/index.vue'), /lp-glass-rim/)
 })

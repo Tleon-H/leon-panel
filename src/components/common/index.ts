@@ -9,7 +9,6 @@ import SvgIconOnline from './SvgIconOnline/index.vue'
 import JsonImportExport from './JsonImportExport/index.vue'
 import AppLoader from './AppLoader/index.vue'
 import ItemCard from './ItemCard/index.vue'
-import LiquidOpticsLayer from './LiquidOpticsLayer/index.vue'
 
 export {
   Verification,
@@ -23,5 +22,4 @@ export {
   JsonImportExport,
   AppLoader,
   ItemCard,
-  LiquidOpticsLayer,
 }

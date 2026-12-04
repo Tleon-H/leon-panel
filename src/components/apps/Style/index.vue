@@ -16,7 +16,7 @@ import {
   NUpload,
   useMessage,
 } from 'naive-ui'
-import { LiquidOpticsLayer, SvgIcon } from '@/components/common'
+import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
@@ -37,7 +37,6 @@ import {
   resolveHomepageThemeVars,
   shouldAutoSavePanelConfig,
 } from '@/utils/panel/appearance'
-import { useLiquidGlassHover } from '@/utils/panel/liquidGlassHover'
 import {
   CARD_HOVER_EFFECT_OPTIONS,
   CURSOR_PRESET_OPTIONS,
@@ -75,10 +74,6 @@ const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwi
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
-const demoCardLeftRef = ref<HTMLElement | null>(null)
-const demoCardRightRef = ref<HTMLElement | null>(null)
-useLiquidGlassHover(demoCardLeftRef)
-useLiquidGlassHover(demoCardRightRef)
 
 const OwnGallery = defineRecoverableAsyncModal({
   cacheKey: 'OwnGallery',
@@ -175,9 +170,8 @@ const sandboxCardStyle = computed(() => {
     borderRadius: `${card.borderRadius}px`,
     boxShadow: card.shadow,
     color: card.defaultTextColor,
-    '--lp-rest-backdrop': blurFilter,
-    backdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
-    WebkitBackdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
+    backdropFilter: blurFilter,
+    WebkitBackdropFilter: blurFilter,
   }
 })
 
@@ -782,18 +776,12 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
             <div class="grid grid-cols-2 gap-2">
               <div class="leon-hover-demo-wrap">
                 <div
-                  ref="demoCardLeftRef"
                   class="leon-hover-demo-card"
-                  :class="{
-                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
-                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
-                  }"
+                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
-                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
-                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
                       <SvgIcon icon="lucide:container" class="text-[20px] text-white" />
@@ -812,18 +800,12 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 
               <div class="leon-hover-demo-wrap">
                 <div
-                  ref="demoCardRightRef"
                   class="leon-hover-demo-card"
-                  :class="{
-                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
-                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
-                  }"
+                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
-                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
-                  <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">
                       <SvgIcon icon="lucide:play-circle" class="text-[20px] text-white" />
@@ -1908,20 +1890,6 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   background: currentColor;
   opacity: 0.45;
   display: block;
-}
-
-.fx-preview-spotlight::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  pointer-events: none;
-  background: radial-gradient(120px circle at var(--leon-mx, 50%) var(--leon-my, 50%), color-mix(in srgb, var(--leon-ui-primary, #0ea5e9) 34%, transparent) 0%, transparent 72%);
-  transition: opacity 0.18s ease;
-}
-
-.fx-preview-spotlight:hover::before {
-  opacity: 1;
 }
 
 .fx-preview-tilt-3d:hover {
