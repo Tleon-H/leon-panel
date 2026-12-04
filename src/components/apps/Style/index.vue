@@ -16,7 +16,7 @@ import {
   NUpload,
   useMessage,
 } from 'naive-ui'
-import { SvgIcon } from '@/components/common'
+import { LiquidOpticsLayer, SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useThemeMode } from '@/hooks/useTheme'
@@ -37,6 +37,7 @@ import {
   resolveHomepageThemeVars,
   shouldAutoSavePanelConfig,
 } from '@/utils/panel/appearance'
+import { useLiquidGlassHover } from '@/utils/panel/liquidGlassHover'
 import {
   CARD_HOVER_EFFECT_OPTIONS,
   CURSOR_PRESET_OPTIONS,
@@ -74,6 +75,10 @@ const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwi
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
 const showOwnWallpapers = ref(false)
+const demoCardLeftRef = ref<HTMLElement | null>(null)
+const demoCardRightRef = ref<HTMLElement | null>(null)
+useLiquidGlassHover(demoCardLeftRef)
+useLiquidGlassHover(demoCardRightRef)
 
 const OwnGallery = defineRecoverableAsyncModal({
   cacheKey: 'OwnGallery',
@@ -170,8 +175,9 @@ const sandboxCardStyle = computed(() => {
     borderRadius: `${card.borderRadius}px`,
     boxShadow: card.shadow,
     color: card.defaultTextColor,
-    backdropFilter: blurFilter,
-    WebkitBackdropFilter: blurFilter,
+    '--lp-rest-backdrop': blurFilter,
+    backdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
+    WebkitBackdropFilter: 'var(--lp-active-backdrop, var(--lp-rest-backdrop))',
   }
 })
 
@@ -776,12 +782,17 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
             <div class="grid grid-cols-2 gap-2">
               <div class="leon-hover-demo-wrap">
                 <div
+                  ref="demoCardLeftRef"
                   class="leon-hover-demo-card"
-                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
+                  :class="{
+                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
+                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
+                  }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
                   <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
@@ -801,12 +812,17 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 
               <div class="leon-hover-demo-wrap">
                 <div
+                  ref="demoCardRightRef"
                   class="leon-hover-demo-card"
-                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
+                  :class="{
+                    'leon-themed-card': activeHomepageTheme.card.isLiquidGlass,
+                    'lp-has-backdrop': activeHomepageTheme.card.blur > 0,
+                  }"
                   :style="sandboxCardStyle"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
+                  <LiquidOpticsLayer v-if="activeHomepageTheme.card.isLiquidGlass" />
                   <span class="lp-glass-rim" aria-hidden="true" />
                   <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
                     <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">

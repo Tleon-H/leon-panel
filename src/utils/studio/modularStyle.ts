@@ -344,4 +344,5 @@ export function applyModularStyleToDocument(
   root.setAttribute('data-leon-icon-tone', effective.iconToneFilter)
   root.setAttribute('data-leon-cursor', effectiveCursor)
   root.setAttribute('data-leon-hover-fx', effectiveHoverFx)
+  root.setAttribute('data-leon-reduce-motion', options.reduceMotion ? 'true' : 'false')
 }
