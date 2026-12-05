@@ -306,12 +306,18 @@ export function applyCardPointerFx(event: PointerEvent, effect: CardHoverEffectI
   const el = event.currentTarget as HTMLElement | null
   if (!el)
     return
-  const vars = computeCardPointerVars(event.clientX, event.clientY, el.getBoundingClientRect())
   if (effect === 'liquid-glass' || effect === 'border-glow') {
-    el.style.setProperty('--leon-mx', vars['--leon-mx'])
-    el.style.setProperty('--leon-my', vars['--leon-my'])
+    // Measure and apply coordinates directly on the rendered card/tile surface so centered
+    // small tiles inside wider grid cells never receive wrapper-offset coordinates.
+    const surfaceEl = (typeof el.querySelector === 'function'
+      ? el.querySelector<HTMLElement>('.leon-themed-small-tile, .leon-themed-card')
+      : null) ?? el
+    const vars = computeCardPointerVars(event.clientX, event.clientY, surfaceEl.getBoundingClientRect())
+    surfaceEl.style.setProperty('--leon-mx', vars['--leon-mx'])
+    surfaceEl.style.setProperty('--leon-my', vars['--leon-my'])
     return
   }
+  const vars = computeCardPointerVars(event.clientX, event.clientY, el.getBoundingClientRect())
   for (const [key, value] of Object.entries(vars))
     el.style.setProperty(key, value)
 }

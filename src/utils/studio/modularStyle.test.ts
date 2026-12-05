@@ -185,6 +185,31 @@ test('liquid-glass hover effect supports instant pointer tracking, safe migratio
   assert.equal(styleMap.has('--leon-rx'), false)
   assert.equal(styleMap.has('--leon-tx'), false)
 
+  // Centered 70x70 small tile inside a wider .leon-card-item wrapper uses tile-relative coordinates
+  const wrapperStyles = new Map<string, string>()
+  const tileStyles = new Map<string, string>()
+  const tileEl = {
+    getBoundingClientRect: () => ({ left: 120, top: 200, width: 70, height: 70 }),
+    style: {
+      setProperty(name: string, value: string) {
+        tileStyles.set(name, value)
+      },
+    },
+  } as unknown as HTMLElement
+  const wrapperEl = {
+    getBoundingClientRect: () => ({ left: 100, top: 200, width: 110, height: 96 }),
+    querySelector: (selector: string) => selector.includes('.leon-themed-small-tile') ? tileEl : null,
+    style: {
+      setProperty(name: string, value: string) {
+        wrapperStyles.set(name, value)
+      },
+    },
+  } as unknown as HTMLElement
+  applyCardPointerFx({ clientX: 180, clientY: 215, pointerType: 'mouse', currentTarget: wrapperEl } as unknown as PointerEvent, 'liquid-glass', false)
+  assert.equal(tileStyles.get('--leon-mx'), '60px')
+  assert.equal(tileStyles.get('--leon-my'), '15px')
+  assert.equal(wrapperStyles.size, 0)
+
   const liquidDoc = createMockDocument()
   applyModularStyleToDocument({
     fontPreset: 'modern-sans',
