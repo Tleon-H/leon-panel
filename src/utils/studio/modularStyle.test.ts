@@ -210,6 +210,13 @@ test('liquid-glass hover effect supports instant pointer tracking, safe migratio
   assert.equal(tileStyles.get('--leon-my'), '15px')
   assert.equal(wrapperStyles.size, 0)
 
+  // Switching to tilt-3d updates --leon-mx/--leon-my on the same surface (no stale override)
+  applyCardPointerFx({ clientX: 135, clientY: 225, pointerType: 'mouse', currentTarget: wrapperEl } as unknown as PointerEvent, 'tilt-3d', false)
+  assert.equal(tileStyles.get('--leon-mx'), '15px')
+  assert.equal(tileStyles.get('--leon-my'), '25px')
+  assert.equal(wrapperStyles.has('--leon-mx'), false)
+  assert.ok(wrapperStyles.has('--leon-rx'))
+
   const liquidDoc = createMockDocument()
   applyModularStyleToDocument({
     fontPreset: 'modern-sans',

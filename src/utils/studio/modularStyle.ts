@@ -306,20 +306,26 @@ export function applyCardPointerFx(event: PointerEvent, effect: CardHoverEffectI
   const el = event.currentTarget as HTMLElement | null
   if (!el)
     return
-  if (effect === 'liquid-glass' || effect === 'border-glow') {
-    // Measure and apply coordinates directly on the rendered card/tile surface so centered
-    // small tiles inside wider grid cells never receive wrapper-offset coordinates.
-    const surfaceEl = (typeof el.querySelector === 'function'
-      ? el.querySelector<HTMLElement>('.leon-themed-small-tile, .leon-themed-card')
-      : null) ?? el
-    const vars = computeCardPointerVars(event.clientX, event.clientY, surfaceEl.getBoundingClientRect())
-    surfaceEl.style.setProperty('--leon-mx', vars['--leon-mx'])
-    surfaceEl.style.setProperty('--leon-my', vars['--leon-my'])
+  // Consistently write gradient coordinates (--leon-mx / --leon-my) onto the rendered
+  // card/tile surface for all pointer-tracking effects so centered small tiles get
+  // surface-relative positions and switching between effects never leaves stale overrides.
+  const surfaceEl = (typeof el.querySelector === 'function'
+    ? el.querySelector<HTMLElement>('.leon-themed-small-tile, .leon-themed-card')
+    : null) ?? el
+  const surfaceVars = computeCardPointerVars(event.clientX, event.clientY, surfaceEl.getBoundingClientRect())
+  surfaceEl.style.setProperty('--leon-mx', surfaceVars['--leon-mx'])
+  surfaceEl.style.setProperty('--leon-my', surfaceVars['--leon-my'])
+
+  if (effect === 'liquid-glass' || effect === 'border-glow')
     return
-  }
-  const vars = computeCardPointerVars(event.clientX, event.clientY, el.getBoundingClientRect())
-  for (const [key, value] of Object.entries(vars))
-    el.style.setProperty(key, value)
+
+  const motionVars = surfaceEl === el
+    ? surfaceVars
+    : computeCardPointerVars(event.clientX, event.clientY, el.getBoundingClientRect())
+  el.style.setProperty('--leon-rx', motionVars['--leon-rx'])
+  el.style.setProperty('--leon-ry', motionVars['--leon-ry'])
+  el.style.setProperty('--leon-tx', motionVars['--leon-tx'])
+  el.style.setProperty('--leon-ty', motionVars['--leon-ty'])
 }
 
 export function resetCardPointerFx(event: PointerEvent): void {
