@@ -298,6 +298,8 @@
           "crosshairTechDesc": "精密十字瞄准线，悬停切换菱形锁定框"
         },
         "hoverFx": {
+          "liquidGlass": "液态玻璃",
+          "liquidGlassDesc": "轻盈浮起与贴边镜面高光即时随动，克制通透",
           "tilt3d": "3D 空间微倾",
           "tilt3dDesc": "卡片随指针坐标产生立体透视倾斜与高光",
           "shimmer": "斜向流光掠过",

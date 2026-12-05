@@ -27,6 +27,7 @@ export type CursorPresetId =
   | 'crosshair-tech'
 
 export type CardHoverEffectId =
+  | 'liquid-glass'
   | 'lift'
   | 'tilt-3d'
   | 'shimmer'
@@ -101,6 +102,7 @@ const LEGACY_CURSOR_MIGRATION: Record<string, CursorPresetId> = {
 }
 
 export const CARD_HOVER_EFFECT_IDS: readonly CardHoverEffectId[] = [
+  'liquid-glass',
   'tilt-3d',
   'shimmer',
   'border-glow',
@@ -194,6 +196,7 @@ export const CURSOR_PRESET_OPTIONS: readonly CursorOptionDefinition[] = [
 ]
 
 export const CARD_HOVER_EFFECT_OPTIONS: readonly ModularOptionDefinition<CardHoverEffectId>[] = [
+  { id: 'liquid-glass', nameKey: 'apps.leonStudio.modular.hoverFx.liquidGlass', descKey: 'apps.leonStudio.modular.hoverFx.liquidGlassDesc' },
   { id: 'tilt-3d', nameKey: 'apps.leonStudio.modular.hoverFx.tilt3d', descKey: 'apps.leonStudio.modular.hoverFx.tilt3dDesc' },
   { id: 'shimmer', nameKey: 'apps.leonStudio.modular.hoverFx.shimmer', descKey: 'apps.leonStudio.modular.hoverFx.shimmerDesc' },
   { id: 'border-glow', nameKey: 'apps.leonStudio.modular.hoverFx.borderGlow', descKey: 'apps.leonStudio.modular.hoverFx.borderGlowDesc' },
@@ -256,7 +259,8 @@ export function normalizeModularStyleConfig(raw: unknown): StudioModularStyleCon
 }
 
 export function needsPointerTracking(effect: CardHoverEffectId): boolean {
-  return effect === 'tilt-3d'
+  return effect === 'liquid-glass'
+    || effect === 'tilt-3d'
     || effect === 'border-glow'
     || effect === 'magnetic'
 }
@@ -297,12 +301,17 @@ export function computeCardPointerVars(
 }
 
 export function applyCardPointerFx(event: PointerEvent, effect: CardHoverEffectId, reduceMotion = false): void {
-  if (reduceMotion || !needsPointerTracking(effect))
+  if (reduceMotion || !needsPointerTracking(effect) || event.pointerType === 'touch')
     return
   const el = event.currentTarget as HTMLElement | null
   if (!el)
     return
   const vars = computeCardPointerVars(event.clientX, event.clientY, el.getBoundingClientRect())
+  if (effect === 'liquid-glass' || effect === 'border-glow') {
+    el.style.setProperty('--leon-mx', vars['--leon-mx'])
+    el.style.setProperty('--leon-my', vars['--leon-my'])
+    return
+  }
   for (const [key, value] of Object.entries(vars))
     el.style.setProperty(key, value)
 }

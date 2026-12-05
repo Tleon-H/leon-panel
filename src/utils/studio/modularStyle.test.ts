@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  CARD_HOVER_EFFECT_IDS,
   CARD_HOVER_EFFECT_OPTIONS,
   CURSOR_PRESET_OPTIONS,
   CURSOR_SVG_PREVIEWS,
@@ -10,6 +11,7 @@ import {
   FONT_PRESET_IDS,
   ICON_SHAPE_OPTIONS,
   ICON_TONE_OPTIONS,
+  applyCardPointerFx,
   applyModularStyleToDocument,
   computeCardPointerVars,
   defaultModularStyleConfig,
@@ -144,6 +146,7 @@ test('computeCardPointerVars maps center, corners, clamps out-of-bounds coordina
 })
 
 test('needsPointerTracking identifies coordinate-driven effects accurately', () => {
+  assert.equal(needsPointerTracking('liquid-glass'), true)
   assert.equal(needsPointerTracking('tilt-3d'), true)
   assert.equal(needsPointerTracking('border-glow'), true)
   assert.equal(needsPointerTracking('magnetic'), true)
@@ -151,6 +154,62 @@ test('needsPointerTracking identifies coordinate-driven effects accurately', () 
   assert.equal(needsPointerTracking('lift'), false)
   assert.equal(needsPointerTracking('bauhaus-pop'), false)
   assert.equal(needsPointerTracking('none'), false)
+})
+
+test('liquid-glass hover effect supports instant pointer tracking, safe migration, and strict stability constraints', () => {
+  assert.equal(CARD_HOVER_EFFECT_IDS[0], 'liquid-glass')
+  assert.equal(CARD_HOVER_EFFECT_OPTIONS[0].id, 'liquid-glass')
+  assert.equal(normalizeModularStyleConfig({ cardHoverEffect: 'liquid-glass' }).cardHoverEffect, 'liquid-glass')
+
+  const styleMap = new Map<string, string>()
+  const mockTarget = {
+    getBoundingClientRect: () => ({ left: 100, top: 200, width: 220, height: 68 }),
+    style: {
+      setProperty(name: string, value: string) {
+        styleMap.set(name, value)
+      },
+    },
+  } as unknown as HTMLElement
+
+  // Touch events and reduceMotion must not write pointer tracking CSS variables
+  applyCardPointerFx({ clientX: 140, clientY: 220, pointerType: 'touch', currentTarget: mockTarget } as unknown as PointerEvent, 'liquid-glass', false)
+  assert.equal(styleMap.size, 0)
+
+  applyCardPointerFx({ clientX: 140, clientY: 220, pointerType: 'mouse', currentTarget: mockTarget } as unknown as PointerEvent, 'liquid-glass', true)
+  assert.equal(styleMap.size, 0)
+
+  // Fine pointer updates --leon-mx and --leon-my synchronously with zero rAF lag
+  applyCardPointerFx({ clientX: 148, clientY: 214, pointerType: 'mouse', currentTarget: mockTarget } as unknown as PointerEvent, 'liquid-glass', false)
+  assert.equal(styleMap.get('--leon-mx'), '48px')
+  assert.equal(styleMap.get('--leon-my'), '14px')
+  assert.equal(styleMap.has('--leon-rx'), false)
+  assert.equal(styleMap.has('--leon-tx'), false)
+
+  const liquidDoc = createMockDocument()
+  applyModularStyleToDocument({
+    fontPreset: 'modern-sans',
+    iconShape: 'squircle',
+    iconToneFilter: 'original',
+    cursorPreset: 'system',
+    cardHoverEffect: 'liquid-glass',
+  }, {}, liquidDoc.doc)
+  assert.equal(liquidDoc.attrs.get('data-leon-hover-fx'), 'liquid-glass')
+
+  const lessPath = fileURLToPath(new URL('../../styles/leon-panel.less', import.meta.url))
+  const less = readFileSync(lessPath, 'utf8')
+  const modularStyleTs = readFileSync(fileURLToPath(new URL('./modularStyle.ts', import.meta.url)), 'utf8')
+  assert.match(less, /\[data-leon-hover-fx='liquid-glass'\]/)
+  assert.match(less, /@media \(hover: hover\) and \(pointer: fine\)/)
+  assert.match(less, /@media \(prefers-reduced-motion: reduce\)/)
+  assert.match(less, /\.sun-main:not\(\.leon-desktop-edit-active\)/)
+  assert.match(less, /\.leon-card-item:not\(\.leon-edit-card-shell\):active \.leon-themed-small-tile/)
+  assert.doesNotMatch(less, /feTurbulence|feDisplacementMap|will-change/)
+  const liquidStart = less.indexOf('/* 1. Apple Liquid Glass Edge Specular & Restrained Lift */')
+  const liquidEnd = less.indexOf('/* 2. 3D Perspective Tilt + Specular Glare */')
+  assert.ok(liquidStart >= 0 && liquidEnd > liquidStart)
+  const liquidSection = less.slice(liquidStart, liquidEnd)
+  assert.doesNotMatch(liquidSection, /backdrop-filter/i)
+  assert.doesNotMatch(modularStyleTs, /requestAnimationFrame/)
 })
 
 test('applyModularStyleToDocument applies CSS vars and attributes and respects safeMode and reduceMotion', () => {

@@ -779,6 +779,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
                   class="leon-hover-demo-card"
                   :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
+                  @pointerenter="handleDemoPointerMove"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
@@ -803,6 +804,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
                   class="leon-hover-demo-card"
                   :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
                   :style="sandboxCardStyle"
+                  @pointerenter="handleDemoPointerMove"
                   @pointermove="handleDemoPointerMove"
                   @pointerleave="handleDemoPointerLeave"
                 >
@@ -1339,6 +1341,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
               :class="[`fx-preview-${opt.id}`, { 'is-active': studioStore.config.modular.cardHoverEffect === opt.id }]"
               :title="$t(opt.descKey)"
               :data-testid="`modular-hover-${opt.id}`"
+              @pointerenter="(e) => handleFxTilePointerMove(e, opt.id)"
               @pointermove="(e) => handleFxTilePointerMove(e, opt.id)"
               @pointerleave="resetCardPointerFx"
               @click="selectHoverFx(opt.id)"
@@ -1890,6 +1893,69 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   background: currentColor;
   opacity: 0.45;
   display: block;
+}
+
+.fx-preview-liquid-glass .leon-fx-mini-card {
+  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .fx-preview-liquid-glass::before,
+  .fx-preview-liquid-glass::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+  }
+
+  .fx-preview-liquid-glass::before {
+    background: radial-gradient(
+      34px circle at var(--leon-mx, 50%) var(--leon-my, 50%),
+      rgba(255, 255, 255, 0.22) 0%,
+      transparent 76%
+    );
+  }
+
+  .fx-preview-liquid-glass::after {
+    padding: 1.5px;
+    background: radial-gradient(
+      40px circle at var(--leon-mx, 50%) var(--leon-my, 50%),
+      rgba(255, 255, 255, 0.96) 0%,
+      rgba(125, 211, 252, 0.56) 45%,
+      transparent 78%
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  .fx-preview-liquid-glass:hover {
+    border-color: rgba(186, 230, 253, 0.72);
+    box-shadow: 0 8px 18px rgba(15, 35, 68, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .fx-preview-liquid-glass:hover {
+      transform: translateY(-2px);
+    }
+
+    .fx-preview-liquid-glass:hover::before,
+    .fx-preview-liquid-glass:hover::after {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fx-preview-liquid-glass::before,
+    .fx-preview-liquid-glass::after {
+      display: none;
+    }
+  }
 }
 
 .fx-preview-tilt-3d:hover {

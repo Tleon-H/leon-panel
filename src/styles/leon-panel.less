@@ -942,8 +942,8 @@
     linear-gradient(to bottom, rgba(9, 9, 11, 0.06) 1px, transparent 1px);
 }
 
-:where([data-leon-hover-fx]:not([data-leon-hover-fx='none'])) .leon-fx-no-hard-shadow .leon-themed-card:hover,
-:where([data-leon-hover-fx]:not([data-leon-hover-fx='none'])) .leon-fx-no-hard-shadow .leon-themed-small-tile:hover {
+[data-leon-hover-fx='bauhaus-pop'] .leon-fx-no-hard-shadow .leon-themed-card:hover,
+[data-leon-hover-fx='bauhaus-pop'] .leon-fx-no-hard-shadow .leon-themed-small-tile:hover {
   transform: none !important;
   box-shadow: none !important;
 }
@@ -1230,6 +1230,103 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
+}
+
+/* 1. Apple Liquid Glass Edge Specular & Restrained Lift */
+@media (hover: hover) and (pointer: fine) {
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell) .leon-themed-card::before,
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell) .leon-themed-small-tile::before,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      40px circle at var(--leon-mx, 50%) var(--leon-my, 50%),
+      var(--lp-liquid-sheen-core) 0%,
+      var(--lp-liquid-sheen-mid) 48%,
+      transparent 80%
+    );
+    transition: opacity 0.14s ease;
+  }
+
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell) .leon-themed-card::after,
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell) .leon-themed-small-tile::after,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border-radius: inherit;
+    padding: 1.5px;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      46px circle at var(--leon-mx, 50%) var(--leon-my, 50%),
+      var(--lp-liquid-rim-spec) 0%,
+      var(--lp-liquid-rim-tint) 42%,
+      transparent 78%
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    transition: opacity 0.14s ease;
+  }
+
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover {
+    border-color: var(--leon-card-hover-border, var(--lp-liquid-hover-border)) !important;
+    box-shadow:
+      var(--leon-card-hover-shadow, var(--lp-glass-shadow-hover)),
+      inset 0 1px 1.5px var(--lp-liquid-bevel-top-hover) !important;
+  }
+
+  [data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-card:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-small-tile:not(.leon-card-custom-bg),
+  [data-leon-surface-kind='liquid-glass'][data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover {
+    box-shadow:
+      var(--lp-glass-shadow-hover),
+      inset 0 1px 1.5px var(--lp-liquid-bevel-top-hover),
+      inset 0 -1px 2px var(--lp-glass-bevel-bottom),
+      inset 0 0 20px var(--lp-liquid-inner-glow-hover) !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-card,
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-small-tile,
+    [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover {
+      transform: translateY(-2px);
+    }
+
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-card::before,
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-small-tile::before,
+    [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover::before,
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-card::after,
+    [data-leon-hover-fx='liquid-glass'] .sun-main:not(.leon-desktop-edit-active) .leon-card-item:not(.leon-edit-card-shell):hover .leon-themed-small-tile::after,
+    [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover::after {
+      opacity: 1;
+    }
+  }
+}
+
+.leon-desktop-edit-active .leon-themed-card:hover,
+.leon-desktop-edit-active .leon-themed-small-tile:hover,
+.leon-desktop-edit-active .leon-themed-card:hover .item-icon,
+.leon-desktop-edit-active .leon-themed-small-tile:hover .item-icon {
+  transform: none !important;
+}
+
+.leon-desktop-edit-active .leon-themed-card::before,
+.leon-desktop-edit-active .leon-themed-small-tile::before,
+.leon-desktop-edit-active .leon-themed-card::after,
+.leon-desktop-edit-active .leon-themed-small-tile::after {
+  content: none !important;
+  opacity: 0 !important;
 }
 
 /* 2. 3D Perspective Tilt + Specular Glare */
@@ -1748,6 +1845,13 @@
   --lp-glass-shadow-hover: 0 16px 38px rgba(15, 35, 68, 0.15), 0 4px 12px rgba(14, 165, 233, 0.12);
   --lp-glass-modal-border: rgba(255, 255, 255, 0.76);
   --lp-glass-modal-shadow: 0 24px 64px rgba(15, 35, 68, 0.18), 0 4px 16px rgba(15, 35, 68, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.85);
+  --lp-liquid-rim-spec: rgba(255, 255, 255, 1);
+  --lp-liquid-rim-tint: color-mix(in srgb, var(--leon-accent-color, #0ea5e9) 12%, rgba(224, 242, 254, 0.88));
+  --lp-liquid-sheen-core: rgba(255, 255, 255, 0.36);
+  --lp-liquid-sheen-mid: rgba(224, 242, 254, 0.12);
+  --lp-liquid-hover-border: rgba(255, 255, 255, 0.92);
+  --lp-liquid-bevel-top-hover: rgba(255, 255, 255, 0.96);
+  --lp-liquid-inner-glow-hover: rgba(255, 255, 255, 0.28);
 }
 
 .dark {
@@ -1778,6 +1882,13 @@
   --lp-glass-shadow-hover: 0 18px 42px rgba(2, 6, 23, 0.52), 0 0 24px rgba(56, 189, 248, 0.16);
   --lp-glass-modal-border: rgba(186, 230, 253, 0.24);
   --lp-glass-modal-shadow: 0 28px 72px rgba(2, 6, 23, 0.65), 0 4px 18px rgba(2, 6, 23, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.28);
+  --lp-liquid-rim-spec: rgba(255, 255, 255, 0.96);
+  --lp-liquid-rim-tint: color-mix(in srgb, var(--leon-accent-color, #38bdf8) 32%, rgba(125, 211, 252, 0.64));
+  --lp-liquid-sheen-core: rgba(255, 255, 255, 0.17);
+  --lp-liquid-sheen-mid: rgba(186, 230, 253, 0.06);
+  --lp-liquid-hover-border: rgba(224, 242, 254, 0.60);
+  --lp-liquid-bevel-top-hover: rgba(255, 255, 255, 0.56);
+  --lp-liquid-inner-glow-hover: rgba(125, 211, 252, 0.14);
 }
 
 .lp-glass-rim {
@@ -2012,8 +2123,33 @@
 
   [data-leon-surface-kind='liquid-glass'] .leon-themed-card:hover .item-icon,
   [data-leon-surface-kind='liquid-glass'] .leon-themed-small-tile:hover .item-icon,
-  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card:hover .item-icon {
+  [data-leon-surface-kind='liquid-glass'] .leon-hover-demo-card:hover .item-icon,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-card:hover .item-icon,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-small-tile:hover .item-icon,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover .item-icon {
     transform: none;
     filter: none;
+  }
+
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-card,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-small-tile,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card {
+    transition: none;
+  }
+
+  [data-leon-hover-fx='liquid-glass'] .leon-card-item:hover .leon-themed-card,
+  [data-leon-hover-fx='liquid-glass'] .leon-card-item:hover .leon-themed-small-tile,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card:hover {
+    transform: none !important;
+  }
+
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-card::before,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-small-tile::before,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card::before,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-card::after,
+  [data-leon-hover-fx='liquid-glass'] .leon-themed-small-tile::after,
+  [data-leon-hover-fx='liquid-glass'] .leon-hover-demo-card::after {
+    display: none !important;
+    opacity: 0 !important;
   }
 }
