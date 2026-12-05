@@ -1459,6 +1459,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                         @pointerdown="handleCardLongPressStart"
                         @pointerup="cancelCardLongPress"
                         @pointercancel="cancelCardLongPress"
+                        @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
                         @pointermove="(e) => { handleCardLongPressMove(e); if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
                         @pointerleave="(e) => { cancelCardLongPress(); resetCardPointerFx(e) }"
                       >
@@ -1543,6 +1544,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                         @pointerdown="handleCardLongPressStart"
                         @pointerup="cancelCardLongPress"
                         @pointercancel="cancelCardLongPress"
+                        @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
                         @pointermove="(e) => { handleCardLongPressMove(e); if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
                         @pointerleave="(e) => { cancelCardLongPress(); resetCardPointerFx(e) }"
                       >
