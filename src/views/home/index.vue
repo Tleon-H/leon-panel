@@ -1207,10 +1207,6 @@ function handleDraftItemSave(draft: Panel.Info) {
     <div
       ref="scrollContainerRef"
       class="absolute w-full h-full overflow-auto lp-home-scroll"
-      :class="{
-        'lp-scroll-mask-top': homeScrollEdge.showTop.value,
-        'lp-scroll-mask-bottom': homeScrollEdge.showBottom.value,
-      }"
       :data-scroll-top="homeScrollEdge.showTop.value ? 'true' : 'false'"
       :data-scroll-bottom="homeScrollEdge.showBottom.value ? 'true' : 'false'"
     >

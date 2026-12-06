@@ -60,4 +60,6 @@ test('home, AppStarter, and Style wire non-blocking scroll-edge fade overlays', 
   assert.match(style, /useScrollEdgeFade\(/)
   assert.match(style, /lp-scroll-edge-host/)
   assert.match(less, /\.lp-scroll-edge\s*\{[^}]*pointer-events:\s*none/)
+  // Never mask the home scroll container itself: mask-image creates a backdrop root that blocks glass blur over the wallpaper
+  assert.doesNotMatch(less, /\.lp-home-scroll[\s\S]*?mask-image/)
 })

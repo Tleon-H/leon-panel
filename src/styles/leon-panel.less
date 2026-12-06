@@ -1919,7 +1919,7 @@
 
   /* Scroll Edge Fade (macOS Scroll Edge Effect - Hard) */
   --lp-scroll-edge-bg: rgba(255, 255, 255, 0.85);
-  --lp-scroll-edge-home-bg: rgba(255, 255, 255, 0.24);
+  --lp-scroll-edge-home-bg: rgba(255, 255, 255, 0.42);
   --lp-scroll-edge-line: rgba(0, 0, 0, 0.05);
 
   /* Pointer-Tracked Liquid Hover FX Tokens */
@@ -2005,7 +2005,7 @@
   --lp-clear-highlight: inset 0 1px 1px rgba(255, 255, 255, 0.34);
 
   --lp-scroll-edge-bg: rgba(31, 31, 31, 0.55);
-  --lp-scroll-edge-home-bg: rgba(18, 18, 20, 0.28);
+  --lp-scroll-edge-home-bg: rgba(20, 20, 24, 0.40);
   --lp-scroll-edge-line: rgba(255, 255, 255, 0.10);
 
   --lp-liquid-rim-spec: rgba(255, 255, 255, 0.96);
@@ -2438,43 +2438,16 @@
 }
 
 .lp-scroll-edge-home {
-  height: 36px;
+  height: 40px;
   z-index: 8;
 }
 
 .lp-scroll-edge-home.is-top {
-  background: linear-gradient(180deg, var(--lp-scroll-edge-home-bg, rgba(255, 255, 255, 0.24)) 0%, transparent 100%);
+  background: linear-gradient(180deg, var(--lp-scroll-edge-home-bg, rgba(255, 255, 255, 0.42)) 0%, transparent 100%);
 }
 
 .lp-scroll-edge-home.is-bottom {
-  background: linear-gradient(0deg, var(--lp-scroll-edge-home-bg, rgba(255, 255, 255, 0.24)) 0%, transparent 100%);
-}
-
-.lp-home-scroll {
-  --lp-scroll-mask-top: 0px;
-  --lp-scroll-mask-bottom: 0px;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--lp-scroll-mask-top),
-    #000 calc(100% - var(--lp-scroll-mask-bottom)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--lp-scroll-mask-top),
-    #000 calc(100% - var(--lp-scroll-mask-bottom)),
-    transparent 100%
-  );
-}
-
-.lp-home-scroll.lp-scroll-mask-top {
-  --lp-scroll-mask-top: 32px;
-}
-
-.lp-home-scroll.lp-scroll-mask-bottom {
-  --lp-scroll-mask-bottom: 40px;
+  background: linear-gradient(0deg, var(--lp-scroll-edge-home-bg, rgba(255, 255, 255, 0.42)) 0%, transparent 100%);
 }
 
 .lp-settings-pane-bg {
