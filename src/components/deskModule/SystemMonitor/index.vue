@@ -192,7 +192,7 @@ function handleRightMenuSelect(key: string | number) {
         <span v-if="showTitle" class="leon-group-rule" aria-hidden="true" />
         <div
           v-if="allowEdit"
-          class="system-monitor-buttons leon-hover-actions flex items-center gap-1"
+          class="system-monitor-buttons leon-hover-actions lp-glass-toolbar flex items-center gap-1"
           :class="monitorGroup.hoverStatus || monitorGroup.sortStatus ? 'is-open' : ''"
         >
           <button type="button" class="leon-group-action-btn" :title="$t('common.add')" :aria-label="$t('common.add')" @click="handleAddItem()">

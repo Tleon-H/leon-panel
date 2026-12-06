@@ -818,7 +818,7 @@ onBeforeUnmount(() => {
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.03em;
-  background: rgba(148, 163, 184, 0.13);
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.13));
   color: var(--leon-card-text-secondary, #94a3b8);
   flex-shrink: 0;
 }
@@ -857,9 +857,9 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 26px;
   height: 26px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 8px;
-  background: rgba(148, 163, 184, 0.07);
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.22));
+  border-radius: var(--leon-card-inner-radius, 8px);
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.07));
   color: inherit;
   cursor: pointer;
   font-size: 12.5px;
@@ -919,9 +919,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 3px 4px 3px 11px;
-  border-radius: 10px;
-  background: rgba(148, 163, 184, 0.09);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--leon-card-inner-radius, 10px);
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.09));
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.16));
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
@@ -1165,13 +1165,13 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(148, 163, 184, 0.08);
+  border-radius: var(--leon-card-inner-radius, 10px);
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.08));
   transition: background-color 0.14s ease;
 }
 
 .leon-countdown-row:hover {
-  background: rgba(148, 163, 184, 0.13);
+  background: var(--lp-fill-nested, rgba(148, 163, 184, 0.13));
 }
 
 .leon-countdown-row-bar {
@@ -1399,9 +1399,9 @@ onBeforeUnmount(() => {
 .leon-memo-paper {
   flex: 1;
   display: flex;
-  border-radius: 11px;
-  background: rgba(148, 163, 184, 0.07);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: var(--leon-card-inner-radius, 11px);
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.07));
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.14));
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 

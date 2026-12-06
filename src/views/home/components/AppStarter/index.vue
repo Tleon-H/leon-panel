@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { NLayout, NLayoutContent, NLayoutSider } from 'naive-ui'
 import { useAuthStore } from '@/store'
+import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { AppLoader, RoundCardModal, SvgIcon } from '@/components/common'
 import { t } from '@/locales'
 import brandLogoSvg from '@/assets/logo.svg'
@@ -29,6 +30,17 @@ const isSmallScreen = ref(false)
 const defaultTitle = t('appLauncher.title')
 const title = ref('')
 const height = ref('min(72vh, 620px)')
+const starterNavRef = ref<HTMLElement | null>(null)
+const starterPaneRef = ref<HTMLElement | null>(null)
+const navScrollEdge = useScrollEdgeFade(starterNavRef)
+const paneScrollEdge = useScrollEdgeFade(starterPaneRef)
+
+watch([() => componentName.value, () => props.visible], () => {
+  nextTick(() => {
+    navScrollEdge.refresh()
+    paneScrollEdge.refresh()
+  })
+})
 
 provide('leonSwitchStarterApp', (target: string) => {
   componentName.value = target
@@ -219,42 +231,52 @@ onUnmounted(() => {
             style="height: 100%;"
             content-style="overflow: hidden"
           >
-            <nav
-              class="leon-starter-nav"
-              :style="{
-                width: isSmallScreen ? '100%' : '228px',
-                height,
-              }"
-            >
-              <div
-                v-for="group in groupedApps"
-                :key="group.section"
-                class="leon-starter-group"
+            <div class="lp-scroll-edge-host" :style="{ width: isSmallScreen ? '100%' : '228px', height }">
+              <nav
+                ref="starterNavRef"
+                class="leon-starter-nav"
+                :style="{
+                  width: isSmallScreen ? '100%' : '228px',
+                  height,
+                }"
               >
-                <div class="leon-starter-group-label">
-                  {{ group.label }}
-                </div>
-                <button
-                  v-for="item in group.items"
-                  :key="item.componentName"
-                  type="button"
-                  class="leon-starter-nav-item"
-                  :class="{ 'is-active': componentName === item.componentName }"
-                  @click="handleClickApp(item)"
+                <div
+                  v-for="group in groupedApps"
+                  :key="group.section"
+                  class="leon-starter-group"
                 >
-                  <SvgIcon class="leon-starter-nav-icon" :icon="item.icon" />
-                  <span class="leon-starter-nav-text">{{ item.name }}</span>
-                </button>
-              </div>
-            </nav>
+                  <div class="leon-starter-group-label">
+                    {{ group.label }}
+                  </div>
+                  <button
+                    v-for="item in group.items"
+                    :key="item.componentName"
+                    type="button"
+                    class="leon-starter-nav-item"
+                    :class="{ 'is-active': componentName === item.componentName }"
+                    @click="handleClickApp(item)"
+                  >
+                    <SvgIcon class="leon-starter-nav-icon" :icon="item.icon" />
+                    <span class="leon-starter-nav-text">{{ item.name }}</span>
+                  </button>
+                </div>
+              </nav>
+              <span class="lp-scroll-edge is-top" :class="{ 'is-visible': navScrollEdge.showTop.value }" aria-hidden="true" />
+              <span class="lp-scroll-edge is-bottom" :class="{ 'is-visible': navScrollEdge.showBottom.value }" aria-hidden="true" />
+            </div>
           </NLayoutSider>
 
           <NLayoutContent :content-style="{ height }">
-            <div
-              class="leon-starter-pane"
-              :class="(isSmallScreen && !collapsed) ? 'opacity-0 pointer-events-none' : 'opacity-100'"
-            >
-              <AppLoader :component-name="componentName" class="h-full" />
+            <div class="lp-scroll-edge-host h-full">
+              <div
+                ref="starterPaneRef"
+                class="leon-starter-pane"
+                :class="(isSmallScreen && !collapsed) ? 'opacity-0 pointer-events-none' : 'opacity-100'"
+              >
+                <AppLoader :component-name="componentName" class="h-full" />
+              </div>
+              <span class="lp-scroll-edge is-top" :class="{ 'is-visible': paneScrollEdge.showTop.value }" aria-hidden="true" />
+              <span class="lp-scroll-edge is-bottom" :class="{ 'is-visible': paneScrollEdge.showBottom.value }" aria-hidden="true" />
             </div>
           </NLayoutContent>
         </NLayout>
@@ -417,19 +439,30 @@ onUnmounted(() => {
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-starter-layout {
-  border-color: var(--lp-glass-modal-border, rgba(148, 163, 184, 0.24));
-  border-radius: 14px;
+  border-color: var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.24));
+  border-radius: 12px;
   overflow: hidden;
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-starter-nav {
-  background-color: var(--lp-glass-sidebar-bg) !important;
+  background-color: var(--lp-fill-quaternary, rgba(116, 116, 128, 0.08)) !important;
+  backdrop-filter: none !important;
 }
 
-[data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item:hover,
+[data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item {
+  border-radius: 10px;
+  backdrop-filter: none !important;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item:hover {
+  background-color: var(--lp-fill-nested, rgba(118, 118, 128, 0.14)) !important;
+  border-color: transparent;
+}
+
 [data-leon-surface-kind='liquid-glass'] .leon-starter-nav-item.is-active {
-  background-color: var(--lp-glass-inner-card-bg) !important;
-  border-color: var(--lp-glass-modal-border, rgba(148, 163, 184, 0.24));
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 var(--lp-glass-bevel-top);
+  background: var(--lp-prominent-bg, #0071e3) !important;
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--lp-prominent-fg, #f5f5f5) !important;
+  box-shadow: 0 4px 12px rgba(0, 136, 255, 0.22);
 }
 </style>

@@ -300,7 +300,7 @@ onMounted(() => {
           <input v-model="draftUrl" placeholder="https://example.com/search?q=%s" spellcheck="false">
         </div>
         <div class="engine-form-actions mt-2">
-          <button type="button" class="engine-action is-primary" @click="submitDraft">
+          <button type="button" class="engine-action is-primary lp-glass-prominent" @click="submitDraft">
             {{ editingId ? $t('deskModule.searchBox.engineSave') : $t('deskModule.searchBox.engineAdd') }}
           </button>
           <button v-if="editingId" type="button" class="engine-action" @click="cancelEdit">
@@ -334,8 +334,8 @@ onMounted(() => {
   border: var(--leon-card-border-width, 1px) solid var(--leon-search-border, #ccc);
   border-radius: var(--leon-card-radius, 12px);
   box-shadow: var(--leon-card-shadow, none);
-  transition: box-shadow 0.18s ease, backdrop-filter 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
-  padding: 2px 10px 2px 12px;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+  padding: 4px 10px 4px 12px;
   backdrop-filter: blur(var(--leon-card-blur, 8px));
   flex-wrap: nowrap;
 }
@@ -348,10 +348,10 @@ onMounted(() => {
 .search-box-btn-engine {
   min-width: 44px;
   height: 32px;
-  padding: 0 6px 0 2px;
+  padding: 0 6px 0 4px;
   margin-right: 4px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   background: transparent;
   color: inherit;
   flex-shrink: 0;
@@ -359,7 +359,7 @@ onMounted(() => {
 }
 
 .search-box-btn-engine:hover {
-  background: rgba(148, 163, 184, 0.12);
+  background: var(--lp-fill-nested, rgba(148, 163, 184, 0.12));
 }
 
 .search-box-btn-clear,
@@ -371,7 +371,7 @@ onMounted(() => {
   height: 30px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   background: transparent;
   color: inherit;
   opacity: 0.72;
@@ -387,7 +387,7 @@ onMounted(() => {
 .search-box-btn-clear:hover,
 .search-box-btn-search:hover {
   opacity: 1;
-  background: rgba(148, 163, 184, 0.14);
+  background: var(--lp-fill-nested, rgba(148, 163, 184, 0.14));
 }
 
 .engine-chevron {
@@ -463,15 +463,15 @@ input::placeholder {
 }
 
 .engine-row {
-  padding: 5px 6px;
+  padding: 6px 8px;
   margin-bottom: 4px;
-  border-radius: 8px;
+  border-radius: 11px;
   transition: background-color 0.14s ease;
 }
 
 .engine-row:hover,
 .engine-row.is-current {
-  background: rgba(148, 163, 184, 0.12);
+  background: var(--lp-fill-nested, rgba(148, 163, 184, 0.12));
 }
 
 .engine-pick {
@@ -574,7 +574,7 @@ input::placeholder {
 .engine-form {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  border-top: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.18));
 }
 
 .engine-form-fields {
@@ -589,8 +589,9 @@ input::placeholder {
   height: 34px;
   padding: 6px 10px;
   font-size: 13px;
-  border: 1px solid var(--leon-search-border, rgba(148, 163, 184, 0.38));
-  border-radius: 8px;
+  background: var(--lp-fill-quaternary, transparent);
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.38));
+  border-radius: 10px;
 }
 
 .engine-form input:focus {

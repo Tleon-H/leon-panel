@@ -1524,4 +1524,26 @@ test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity opt
   assert.doesNotMatch(source('src/App.vue'), /lp-liquid-refract/)
   assert.match(source('src/components/deskModule/SearchBox/index.vue'), /lp-glass-rim/)
   assert.match(source('src/views/login/index.vue'), /lp-glass-rim/)
+
+  // Apple 27 liquid glass hierarchy: semantic tokens, anti-glass-nesting, shared containers, Prominent/Clear tiers, and concentric inner radius
+  assert.equal(lightTheme.cssVars['--leon-card-inner-radius'], '10px')
+  assert.equal(darkTheme.cssVars['--leon-card-inner-radius'], '10px')
+  for (const token of [
+    '--lp-glass-surface:',
+    '--lp-glass-clear:',
+    '--lp-glass-popover:',
+    '--lp-fill-nested:',
+    '--lp-separator-nonopaque:',
+    '--lp-prominent-bg:',
+    '--lp-scroll-edge-bg:',
+  ])
+    assert.ok(less.includes(token), `missing Apple 27 CSS variable ${token}`)
+
+  assert.match(less, /\.n-card\.n-modal \.n-card\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important/)
+  assert.match(less, /\.leon-group-count\s*\{[\s\S]*?backdrop-filter:\s*none/)
+  assert.match(less, /\.lp-glass-prominent/)
+  assert.match(less, /\.lp-glass-clear/)
+  assert.match(source('src/views/home/index.vue'), /lp-glass-toolbar/)
+  assert.match(source('src/views/home/index.vue'), /lp-glass-segmented/)
+  assert.match(source('src/components/apps/Style/index.vue'), /lp-glass-toolbar-nested/)
 })

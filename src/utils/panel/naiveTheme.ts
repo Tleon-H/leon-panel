@@ -101,38 +101,45 @@ export function buildNaiveThemeBundle(
   const isFlat = isFlatGeometricSurface(surface)
   const isPrecision = isPrecisionSurface(surface)
   const isLiquidGlass = isLiquidGlassSurface(surface, config?.cardBlur)
+  const isOceanGlass = surface === 'ocean-glass'
   const radius = isBauhaus ? '0px' : isFlat ? '4px' : isLiquidGlass ? '10px' : isPrecision ? '8px' : '6px'
   const modalRadius = isBauhaus ? '0px' : isFlat ? '4px' : isLiquidGlass ? '20px' : isPrecision ? '14px' : '8px'
 
   const canvas = isDark
-    ? (isLiquidGlass ? '#060d1c' : isPrecision ? '#0b0d11' : '#09090b')
+    ? (isLiquidGlass ? (isOceanGlass ? '#07162b' : '#141416') : isPrecision ? '#0b0d11' : '#09090b')
     : isBauhaus
       ? '#f4f1ea'
       : isLiquidGlass
-        ? '#e8f1fc'
+        ? '#eef2f7'
         : isPrecision
           ? '#f4f4f1'
           : '#f5f5f3'
-  const cardBg = isDark ? (isLiquidGlass ? '#0e1729' : isPrecision ? '#14171f' : '#121215') : '#ffffff'
-  const popoverBg = isDark ? (isLiquidGlass ? '#121e36' : isPrecision ? '#191d27' : '#16161a') : '#ffffff'
+  const cardBg = isDark
+    ? (isLiquidGlass ? (isOceanGlass ? '#0e223d' : '#1e1e1e') : isPrecision ? '#14171f' : '#121215')
+    : '#ffffff'
+  const popoverBg = isDark
+    ? (isLiquidGlass ? (isOceanGlass ? '#122949' : '#242426') : isPrecision ? '#191d27' : '#16161a')
+    : '#ffffff'
   const borderColor = isDark
     ? isBauhaus
       ? '#3f3f46'
       : isLiquidGlass
-        ? '#233554'
+        ? (isOceanGlass ? '#233c61' : '#3a3a3d')
         : isPrecision
           ? '#262b38'
           : '#27272a'
     : isBauhaus
       ? '#18181b'
       : isLiquidGlass
-        ? '#d6e3f3'
+        ? '#dcdfe6'
         : isPrecision
           ? '#e2e8f0'
           : '#d4d4d8'
-  const dividerColor = isDark ? (isLiquidGlass ? '#1e2f4d' : isPrecision ? '#222733' : '#27272a') : '#e4e4e7'
-  const textBase = isDark ? '#f8fafc' : '#0f172a'
-  const textMuted = isDark ? '#94a3b8' : '#52525b'
+  const dividerColor = isDark
+    ? (isLiquidGlass ? (isOceanGlass ? '#1f3657' : '#343438') : isPrecision ? '#222733' : '#27272a')
+    : (isLiquidGlass ? '#e4e4e7' : '#e4e4e7')
+  const textBase = isDark ? ((isLiquidGlass && !isOceanGlass) ? '#f5f5f5' : '#f8fafc') : '#0f172a'
+  const textMuted = isDark ? ((isLiquidGlass && !isOceanGlass) ? '#a1a1aa' : '#94a3b8') : '#52525b'
 
   const overrides: GlobalThemeOverrides = {
     common: {
@@ -140,12 +147,12 @@ export function buildNaiveThemeBundle(
       primaryColorHover: primaryHover,
       primaryColorPressed: primaryPressed,
       primaryColorSuppl: primaryHover,
-      infoColor: '#2563eb',
-      infoColorHover: '#1d4ed8',
-      infoColorPressed: '#1e40af',
-      successColor: '#16a34a',
-      warningColor: '#ea580c',
-      errorColor: '#dc2626',
+      infoColor: isDark ? '#0091ff' : '#0088ff',
+      infoColorHover: isDark ? '#0a99ff' : '#0078f0',
+      infoColorPressed: isDark ? '#0077e6' : '#0066cc',
+      successColor: isDark ? '#30d158' : '#34c759',
+      warningColor: isDark ? '#ff9230' : '#ff8d28',
+      errorColor: isDark ? '#ff4245' : '#ff383c',
       borderRadius: radius,
       borderRadiusSmall: radius,
       bodyColor: canvas,
@@ -153,7 +160,7 @@ export function buildNaiveThemeBundle(
       modalColor: cardBg,
       popoverColor: popoverBg,
       tableColor: cardBg,
-      inputColor: isDark ? '#18181b' : '#ffffff',
+      inputColor: isDark ? ((isLiquidGlass && !isOceanGlass) ? '#262629' : '#18181b') : (isLiquidGlass ? '#f3f3f6' : '#ffffff'),
       borderColor,
       dividerColor,
       textColorBase: textBase,

@@ -154,7 +154,7 @@ onMounted(() => {
             type="primary"
             size="large"
             block
-            class="login-submit"
+            class="login-submit lp-glass-prominent"
             :loading="loading"
             @click="handleSubmit"
           >
@@ -239,14 +239,14 @@ onMounted(() => {
   background-image: var(--lp-glass-contrast-scrim);
   color: var(--leon-ui-text, #0f172a);
   border: 1px solid rgba(255, 255, 255, 0.72);
-  border-radius: 22px;
+  border-radius: 24px;
   backdrop-filter: blur(22px) saturate(185%) brightness(1.04);
   -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.04);
   box-shadow:
-    0 20px 54px rgba(15, 35, 68, 0.14),
-    0 4px 14px rgba(15, 35, 68, 0.06),
+    0 18px 54px rgba(0, 0, 0, 0.18),
+    0 4px 14px rgba(0, 0, 0, 0.06),
     inset 0 1px 1px rgba(255, 255, 255, 0.85),
-    inset 0 -1px 2px rgba(15, 23, 42, 0.08);
+    inset 0 -1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .login-card .lp-glass-rim {
@@ -306,12 +306,12 @@ onMounted(() => {
 .saved-accounts {
   margin-top: 22px;
   padding-top: 18px;
-  border-top: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.08));
+  border-top: 1px solid var(--lp-separator-nonopaque, rgba(0, 0, 0, 0.12));
 }
 
 .saved-accounts-label {
   font-size: 12px;
-  color: #64748b;
+  color: var(--lp-label-secondary, rgba(0, 0, 0, 0.50));
   margin-bottom: 10px;
 }
 
@@ -324,9 +324,9 @@ onMounted(() => {
 .saved-account-item {
   width: 100%;
   padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--leon-ui-border, rgba(15, 23, 42, 0.09));
-  background: transparent;
+  border-radius: 12px;
+  border: 1px solid var(--lp-separator-nonopaque, rgba(0, 0, 0, 0.10));
+  background: var(--lp-fill-quaternary, rgba(116, 116, 128, 0.08));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -338,8 +338,8 @@ onMounted(() => {
 }
 
 .saved-account-item:hover {
-  background: rgba(15, 23, 42, 0.035);
-  border-color: rgba(15, 23, 42, 0.16);
+  background: var(--lp-fill-nested, rgba(118, 118, 128, 0.14));
+  border-color: var(--leon-ui-border, rgba(15, 23, 42, 0.16));
 }
 
 .saved-account-name {
