@@ -19,6 +19,7 @@ import {
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
+import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
@@ -96,6 +97,7 @@ const showColorFineTune = ref(false)
 const previewCollapsed = ref(false)
 const activeSection = ref('presets')
 const scrollPaneRef = ref<HTMLElement | null>(null)
+const styleScrollEdge = useScrollEdgeFade(scrollPaneRef)
 const undoStack = ref<StyleUndoSnapshot[]>([])
 
 // Theme JSON export / import modal
@@ -703,7 +705,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
         <div class="leon-sandbox-inner">
           <div class="flex flex-wrap items-center justify-between gap-1.5">
             <span
-              class="leon-sandbox-pill"
+              class="leon-sandbox-pill lp-glass-clear"
               :style="{
                 background: activeHomepageTheme.controlBackground,
                 color: activeHomepageTheme.controlTextColor,
@@ -713,7 +715,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
               <span>{{ $t('apps.leonStudio.modular.sandboxTitleShort') }}</span>
             </span>
 
-            <div class="flex flex-wrap items-center gap-1">
+            <div class="leon-sandbox-toolbar lp-glass-toolbar-nested flex flex-wrap items-center">
               <NButton
                 size="tiny"
                 secondary
@@ -845,8 +847,9 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
     </div>
 
     <!-- 下方独立滚动区：纯视觉缩略图 + 短标签 -->
-    <div ref="scrollPaneRef" class="leon-visual-scroll" @scroll.passive="handlePaneScroll">
-      <fieldset :disabled="!isEditable" class="leon-style-fieldset space-y-2.5">
+    <div class="lp-scroll-edge-host flex-1 min-h-0 flex flex-col">
+      <div ref="scrollPaneRef" class="leon-visual-scroll" @scroll.passive="handlePaneScroll">
+        <fieldset :disabled="!isEditable" class="leon-style-fieldset space-y-2.5">
         <!-- 1. 整套主题（纯色卡视觉网格，键盘与触屏均可直接预览/应用） -->
         <NCard size="small" data-section="presets" data-testid="appearance-presets-card">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
@@ -1355,6 +1358,9 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
           </div>
         </NCard>
       </fieldset>
+      </div>
+      <span class="lp-scroll-edge is-top" :class="{ 'is-visible': styleScrollEdge.showTop.value }" aria-hidden="true" />
+      <span class="lp-scroll-edge is-bottom" :class="{ 'is-visible': styleScrollEdge.showBottom.value }" aria-hidden="true" />
     </div>
 
     <NModal
@@ -1455,11 +1461,22 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  backdrop-filter: blur(8px);
+}
+
+.leon-sandbox-toolbar {
+  gap: 6px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.10));
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.22));
+}
+
+.leon-sandbox-toolbar :deep(.n-button) {
+  border-radius: 999px !important;
 }
 
 .leon-hover-demo-wrap {
@@ -1490,7 +1507,11 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   align-items: center;
   gap: 6px;
   overflow-x: auto;
-  padding: 7px 2px 1px;
+  padding: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--lp-fill-quaternary, rgba(116, 116, 128, 0.08));
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.2));
   scrollbar-width: none;
 }
 
@@ -1503,27 +1524,31 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  background: rgba(148, 163, 184, 0.06);
+  border: 1px solid transparent;
+  background: transparent;
   color: inherit;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
 }
 
 .leon-section-nav-pill:hover,
 .leon-section-nav-pill:focus-visible {
   outline: none;
-  border-color: var(--leon-ui-primary, #0ea5e9);
+  background: var(--lp-fill-nested, rgba(118, 118, 128, 0.14));
+}
+
+.leon-section-nav-pill:active {
+  transform: scale(0.97);
 }
 
 .leon-section-nav-pill.is-active {
-  border-color: var(--leon-ui-primary, #0ea5e9);
-  background: color-mix(in srgb, var(--leon-ui-primary, #0ea5e9) 15%, transparent);
-  color: var(--leon-ui-primary, #0ea5e9);
+  background: var(--lp-segmented-active-bg, color-mix(in srgb, var(--leon-ui-primary, #0ea5e9) 15%, transparent));
+  color: var(--lp-segmented-active-fg, var(--leon-ui-primary, #0ea5e9));
+  box-shadow: var(--lp-segmented-active-shadow, 0 2px 10px rgba(0, 0, 0, 0.06));
   font-weight: 600;
 }
 
@@ -1792,21 +1817,26 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 }
 
 .leon-mod-chip {
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 500;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(148, 163, 184, 0.06);
+  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.24));
+  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.06));
   color: inherit;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
   cursor: pointer;
 }
 
 .leon-mod-chip:hover:not(:disabled),
 .leon-mod-chip:focus-visible:not(:disabled) {
   outline: none;
+  background: var(--lp-fill-nested, rgba(148, 163, 184, 0.12));
   border-color: var(--leon-ui-primary, #0ea5e9);
+}
+
+.leon-mod-chip:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .leon-mod-chip.is-active {

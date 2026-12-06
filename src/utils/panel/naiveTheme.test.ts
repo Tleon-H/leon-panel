@@ -76,6 +76,17 @@ test('Naive UI themeOverrides replaces default green with active panel accent an
     maxWidthUnit: 'px',
   }, false)
   assert.equal(legacyDefault.overrides.common?.primaryColor, '#ff4f00')
+
+  const tahoeDark = buildNaiveThemeBundle({
+    cardSurface: 'tahoe-daylight',
+    cardAccentColor: '#0071e3',
+    maxWidthUnit: 'px',
+  }, true)
+  assert.equal(tahoeDark.overrides.common?.borderRadius, '10px')
+  assert.equal(tahoeDark.cssVars['--leon-ui-modal-radius'], '20px')
+  assert.equal(tahoeDark.cssVars['--leon-ui-surface'], '#1e1e1e')
+  assert.equal(tahoeDark.overrides.common?.infoColor, '#0091ff')
+  assert.equal(tahoeDark.overrides.common?.successColor, '#30d158')
 })
 
 test('Naive UI theme bundle maintains dark/light polarity and contrast across all presets', () => {

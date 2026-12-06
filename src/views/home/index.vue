@@ -11,6 +11,7 @@ import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/sea
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
+import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
@@ -92,6 +93,7 @@ const desktopEditSaving = ref(false)
 const desktopEditSnapshot = ref<DesktopLayoutSnapshot<ItemGroup, ItemCard> | null>(null)
 const longPressTriggered = ref(false)
 const groupModalShow = ref(false)
+const homeScrollEdge = useScrollEdgeFade(scrollContainerRef, { threshold: 6, disabled: desktopEditMode })
 
 const items = ref<ItemGroup[]>([])
 let listState: HomeListState<ItemGroup> = createHomeListState(homeListIdentity(authStore.token))
@@ -332,6 +334,7 @@ function commitHomeList(next: HomeListState<ItemGroup>) {
   listState = stored
   view = { ...view, list: stored }
   applySearchFilter()
+  nextTick(() => homeScrollEdge.refresh())
 }
 
 function homeEpoch(): number | null {
@@ -705,6 +708,7 @@ function itemFrontEndSearch(keyword?: string) {
   searchKeyword.value = keyword ?? ''
   activeMatchIndex.value = 0
   applySearchFilter()
+  nextTick(() => homeScrollEdge.refresh())
 }
 
 function handleMoveMatch(delta: number) {
@@ -1170,7 +1174,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         </button>
         <button
           type="button"
-          class="leon-edit-bar-btn is-primary"
+          class="leon-edit-bar-btn is-primary lp-glass-prominent"
           :disabled="desktopEditSaving"
           data-testid="desktop-edit-save"
           @click="saveDesktopEditMode"
@@ -1200,7 +1204,12 @@ function handleDraftItemSave(draft: Panel.Info) {
       }"
     />
     <div class="mask" :style="{ backgroundColor: homepageTheme.wallpaperMaskColor }" />
-    <div ref="scrollContainerRef" class="absolute w-full h-full overflow-auto">
+    <div
+      ref="scrollContainerRef"
+      class="absolute w-full h-full overflow-auto lp-home-scroll"
+      :data-scroll-top="homeScrollEdge.showTop.value ? 'true' : 'false'"
+      :data-scroll-bottom="homeScrollEdge.showBottom.value ? 'true' : 'false'"
+    >
       <div
         class="p-2.5 mx-auto leon-home-content"
         :class="{
@@ -1330,13 +1339,13 @@ function handleDraftItemSave(draft: Panel.Info) {
                   <span class="group-title text-[15px] font-semibold tracking-tight text-shadow">
                     {{ itemGroup.title }}
                   </span>
-                  <span class="leon-group-count" aria-hidden="true">
+                  <span class="leon-group-count lp-glass-clear" aria-hidden="true">
                     {{ itemGroup.items?.length || 0 }}
                   </span>
                   <span class="leon-group-rule" aria-hidden="true" />
                   <div
                     v-if="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN"
-                    class="group-buttons leon-hover-actions flex items-center gap-1"
+                    class="group-buttons leon-hover-actions lp-glass-toolbar flex items-center gap-1"
                     :class="desktopEditMode || itemGroup.hoverStatus || itemGroup.sortStatus ? 'is-open' : ''"
                   >
                     <template v-if="desktopEditMode">
@@ -1620,6 +1629,16 @@ function handleDraftItemSave(draft: Panel.Info) {
         />
       </div>
     </div>
+    <div
+      class="lp-scroll-edge lp-scroll-edge-home is-top"
+      :class="{ 'is-visible': homeScrollEdge.showTop.value }"
+      aria-hidden="true"
+    />
+    <div
+      class="lp-scroll-edge lp-scroll-edge-home is-bottom"
+      :class="{ 'is-visible': homeScrollEdge.showBottom.value }"
+      aria-hidden="true"
+    />
 
     <!-- 右键菜单 -->
     <NDropdown
@@ -1641,13 +1660,13 @@ function handleDraftItemSave(draft: Panel.Info) {
           <strong>{{ $t('apps.baseSettings.presets.previewBanner', { name: $t(activePreviewPreset.nameKey) }) }}</strong>
           <span class="leon-preview-bar-tip">{{ $t('apps.baseSettings.presets.previewBannerTip') }}</span>
         </div>
-        <div class="leon-preview-bar-presets">
+        <div class="leon-preview-bar-presets lp-glass-segmented">
           <button
             v-for="preset in previewPresetList"
             :key="preset.id"
             type="button"
             class="leon-preview-pill"
-            :class="{ 'is-active': panelState.previewPresetId === preset.id }"
+            :class="{ 'is-active lp-glass-prominent': panelState.previewPresetId === preset.id }"
             :data-testid="`preview-switch-${preset.id}`"
             @click="handlePreviewSwitch(preset.id)"
           >
@@ -1690,7 +1709,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           </button>
           <button
             type="button"
-            class="leon-preview-btn leon-preview-btn-primary"
+            class="leon-preview-btn leon-preview-btn-primary lp-glass-prominent"
             :disabled="!panelState.isCloudConfigReady"
             data-testid="preview-apply"
             @click="handlePreviewApply"

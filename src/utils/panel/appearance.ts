@@ -190,8 +190,8 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
     descKey: 'apps.baseSettings.presets.tahoeDaylight.desc',
     swatch: {
       canvas: 'linear-gradient(135deg, #e5effb 0%, #d4e6fb 52%, #bedbfa 100%)',
-      card: 'rgba(255, 255, 255, 0.28)',
-      border: 'rgba(255, 255, 255, 0.78)',
+      card: 'rgba(255, 255, 255, 0.30)',
+      border: 'rgba(255, 255, 255, 0.80)',
       text: '#0f172a',
       accent: '#0071e3',
     },
@@ -203,8 +203,8 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
     },
     cardStyle: {
       cardSurface: 'tahoe-daylight',
-      cardBackgroundColor: 'rgba(255, 255, 255, 0.20)',
-      cardBorderColor: 'rgba(255, 255, 255, 0.62)',
+      cardBackgroundColor: 'rgba(255, 255, 255, 0.24)',
+      cardBorderColor: 'rgba(255, 255, 255, 0.68)',
       cardBlur: 10,
       cardBorderRadius: 18,
       cardAccentColor: '#0071e3',
@@ -224,9 +224,9 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
     descKey: 'apps.baseSettings.presets.midnightPrism.desc',
     swatch: {
       canvas: 'linear-gradient(135deg, #030712 0%, #071226 52%, #0a2042 100%)',
-      card: 'rgba(18, 28, 48, 0.30)',
-      border: 'rgba(186, 230, 253, 0.34)',
-      text: '#f8fafc',
+      card: 'rgba(26, 26, 26, 0.34)',
+      border: 'rgba(255, 255, 255, 0.24)',
+      text: '#f5f5f5',
       accent: '#0071e3',
     },
     wallpaper: {
@@ -237,8 +237,8 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
     },
     cardStyle: {
       cardSurface: 'midnight-prism',
-      cardBackgroundColor: 'rgba(18, 28, 48, 0.24)',
-      cardBorderColor: 'rgba(186, 230, 253, 0.28)',
+      cardBackgroundColor: 'rgba(26, 26, 26, 0.28)',
+      cardBorderColor: 'rgba(255, 255, 255, 0.22)',
       cardBlur: 10,
       cardBorderRadius: 18,
       cardAccentColor: '#0071e3',
@@ -594,15 +594,15 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
 const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
   'tahoe-daylight': {
     surface: 'tahoe-daylight',
-    backgroundColor: 'rgba(255, 255, 255, 0.20)',
-    borderColor: 'rgba(255, 255, 255, 0.62)',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderColor: 'rgba(255, 255, 255, 0.68)',
     borderWidth: '1px',
     blur: 10,
     borderRadius: 18,
     accentColor: '#0071e3',
-    shadow: '0 10px 28px rgba(15, 35, 68, 0.10), inset 0 1px 1px rgba(255, 255, 255, 0.72), inset 0 -1px 2px rgba(15, 23, 42, 0.08)',
-    hoverShadow: '0 16px 38px rgba(15, 35, 68, 0.15), inset 0 1px 1px rgba(255, 255, 255, 0.85), inset 0 -1px 2px rgba(15, 23, 42, 0.08)',
-    hoverBorderColor: 'rgba(255, 255, 255, 0.88)',
+    shadow: '0 18px 48px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.78), inset 0 -1px 2px rgba(0, 0, 0, 0.06)',
+    hoverShadow: '0 22px 54px rgba(0, 0, 0, 0.17), 0 6px 16px rgba(0, 136, 255, 0.10), inset 0 1px 1.5px rgba(255, 255, 255, 0.94), inset 0 -1px 2px rgba(0, 0, 0, 0.06)',
+    hoverBorderColor: 'rgba(255, 255, 255, 0.92)',
     defaultTextColor: '#0f172a',
     secondaryTextColor: '#334155',
     isLightCard: true,
@@ -610,17 +610,17 @@ const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
   },
   'midnight-prism': {
     surface: 'midnight-prism',
-    backgroundColor: 'rgba(18, 28, 48, 0.24)',
-    borderColor: 'rgba(186, 230, 253, 0.28)',
+    backgroundColor: 'rgba(26, 26, 26, 0.28)',
+    borderColor: 'rgba(255, 255, 255, 0.22)',
     borderWidth: '1px',
     blur: 10,
     borderRadius: 18,
     accentColor: '#0071e3',
-    shadow: '0 12px 32px rgba(2, 6, 23, 0.36), inset 0 1px 1px rgba(255, 255, 255, 0.32), inset 0 -1px 2px rgba(0, 0, 0, 0.42)',
-    hoverShadow: '0 18px 42px rgba(2, 6, 23, 0.50), 0 0 22px rgba(56, 189, 248, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.46)',
-    hoverBorderColor: 'rgba(186, 230, 253, 0.56)',
-    defaultTextColor: '#f8fafc',
-    secondaryTextColor: '#cbd5e1',
+    shadow: '0 18px 48px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 1px rgba(255, 255, 255, 0.26), inset 0 -1px 2px rgba(0, 0, 0, 0.42)',
+    hoverShadow: '0 22px 54px rgba(0, 0, 0, 0.56), 0 0 22px rgba(0, 145, 255, 0.16), inset 0 1px 1.5px rgba(255, 255, 255, 0.42), inset 0 -1px 2px rgba(0, 0, 0, 0.42)',
+    hoverBorderColor: 'rgba(255, 255, 255, 0.44)',
+    defaultTextColor: '#f5f5f5',
+    secondaryTextColor: '#d4d4d8',
     isLightCard: false,
     isLiquidGlass: true,
   },
@@ -1475,9 +1475,9 @@ export function resolveHomepageThemeVars(
   const searchSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
     : effectivePaletteSurface === 'tahoe-daylight'
-      ? 'rgba(255, 255, 255, 0.24)'
+      ? 'rgba(255, 255, 255, 0.26)'
       : effectivePaletteSurface === 'midnight-prism'
-        ? 'rgba(18, 28, 48, 0.26)'
+        ? 'rgba(26, 26, 26, 0.30)'
         : effectivePaletteSurface === 'obsidian-slate'
           ? '#14171f'
           : effectivePaletteSurface === 'mono-ink'
@@ -1497,9 +1497,9 @@ export function resolveHomepageThemeVars(
   const searchIsLight = isLightColor(searchSurface, canvasFallback)
   const searchTextColor = searchIsLight ? '#0f172a' : '#f8fafc'
   const searchBorderColor = effectivePaletteSurface === 'tahoe-daylight'
-    ? 'rgba(255, 255, 255, 0.62)'
+    ? 'rgba(255, 255, 255, 0.68)'
     : effectivePaletteSurface === 'midnight-prism'
-      ? 'rgba(186, 230, 253, 0.30)'
+      ? 'rgba(255, 255, 255, 0.22)'
       : effectivePaletteSurface === 'obsidian-slate'
         ? 'rgba(255, 255, 255, 0.11)'
         : effectivePaletteSurface === 'alabaster-paper'
@@ -1531,9 +1531,9 @@ export function resolveHomepageThemeVars(
   const controlSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
     ? '#ffffff'
     : effectivePaletteSurface === 'tahoe-daylight'
-      ? 'rgba(255, 255, 255, 0.26)'
+      ? 'rgba(255, 255, 255, 0.28)'
       : effectivePaletteSurface === 'midnight-prism'
-        ? 'rgba(18, 28, 48, 0.28)'
+        ? 'rgba(26, 26, 26, 0.32)'
         : effectivePaletteSurface === 'obsidian-slate'
           ? '#14171f'
           : effectivePaletteSurface === 'mono-ink'
@@ -1552,9 +1552,9 @@ export function resolveHomepageThemeVars(
   const controlBackground = resolveTextBackground(controlTextColor, compositeBackgroundRange(controlSurface, wallpaperRange))
     ?? controlSurface
   const controlBorderColor = effectivePaletteSurface === 'tahoe-daylight'
-    ? 'rgba(255, 255, 255, 0.58)'
+    ? 'rgba(255, 255, 255, 0.68)'
     : effectivePaletteSurface === 'midnight-prism'
-      ? 'rgba(186, 230, 253, 0.28)'
+      ? 'rgba(255, 255, 255, 0.22)'
       : effectivePaletteSurface === 'obsidian-slate'
         ? 'rgba(255, 255, 255, 0.11)'
         : effectivePaletteSurface === 'alabaster-paper'
@@ -1612,6 +1612,7 @@ export function resolveHomepageThemeVars(
       ? (isLiquidGlass ? `blur(${card.blur}px) saturate(185%) brightness(${isLightCard ? '1.04' : '1.08'})` : `blur(${card.blur}px)`)
       : 'none',
     '--leon-card-radius': `${card.borderRadius}px`,
+    '--leon-card-inner-radius': `${isFlat ? Math.max(0, card.borderRadius - 2) : Math.max(8, card.borderRadius - 8)}px`,
     '--leon-card-shadow': card.shadow,
     '--leon-card-hover-shadow': card.hoverShadow,
     '--leon-card-text': card.defaultTextColor,
@@ -1723,7 +1724,7 @@ function resolveBadgeOverlayBackground(
       return bauhausBackground
     case 'glass':
       return compositeColorOver(
-        isLightSurface ? 'rgba(14, 165, 233, 0.09)' : 'rgba(255, 255, 255, 0.14)',
+        isLightSurface ? 'rgba(116, 116, 128, 0.08)' : 'rgba(118, 118, 128, 0.22)',
         baseBackground,
       )
     case 'soft':
