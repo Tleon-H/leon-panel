@@ -15,7 +15,9 @@ import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
-import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
+import { PanelPanelConfigStyleEnum } from '@/enums'
+import NetworkButton from '@/components/network/NetworkButton.vue'
+import { provideNetworkMode } from '@/hooks/useNetworkMode'
 import { VisitMode } from '@/enums/auth'
 import { router } from '@/router'
 import { t } from '@/locales'
@@ -66,6 +68,7 @@ const ms = useMessage()
 const dialog = useDialog()
 const panelState = usePanelState()
 const authStore = useAuthStore()
+const network = provideNetworkMode()
 const studioStore = useStudioStore()
 
 const scrollContainerRef = ref<HTMLElement | undefined>(undefined)
@@ -296,7 +299,7 @@ function handleItemClick(itemGroupIndex: number, item: Panel.ItemInfo) {
   if (!item)
     return
 
-  const choice = resolvePrimaryItemOpen(item, panelState.networkMode === PanelStateNetworkModeEnum.lan)
+  const choice = resolvePrimaryItemOpen(item, network.preferLan())
   if (!choice)
     return
   openChosenAddress(choice.method, choice.href, item.title)
@@ -419,7 +422,9 @@ function confirmHomeAuth() {
   const tokenIdentity = homeListIdentity(authStore.token)
   let clearTarget: { identity: HomeSnapshotIdentity; epoch: number } | null = null
   updateLocalUserInfo(() => {
-    const current = !listState.disposed && view.authGeneration === generation && homeListIdentity(authStore.token) === tokenIdentity
+    // A late authInfo must not write this tab's old login over a newer shared session.
+    const current = !listState.disposed && view.authGeneration === generation
+      && homeListIdentity(authStore.token) === tokenIdentity && network.authCurrent()
     clearTarget = current && issuedHint && epochAtStart !== null
       ? { identity: issuedHint, epoch: epochAtStart }
       : null
@@ -433,6 +438,8 @@ function confirmHomeAuth() {
       readCache: readCachedGroups,
       epochNow: homeEpoch(),
     }))
+    if (!listState.disposed && view.authGeneration === generation && homeListIdentity(authStore.token) === tokenIdentity)
+      network.confirm(view.identity)
     if (res.code === 1000 || res.code === 1001)
       dropIssuedSnapshot(clearTarget)
   }).catch((error: unknown) => {
@@ -581,15 +588,6 @@ function onClickoutside() {
 
 function handleEditSuccess(item: Panel.ItemInfo) {
   getList()
-}
-
-function handleChangeNetwork(mode: PanelStateNetworkModeEnum) {
-  panelState.setNetworkMode(mode)
-  if (mode === PanelStateNetworkModeEnum.lan)
-    ms.success(t('panelHome.changeToLanModelSuccess'))
-
-  else
-    ms.success(t('panelHome.changeToWanModelSuccess'))
 }
 
 // 结束拖拽
@@ -1751,32 +1749,11 @@ function handleDraftItemSave(draft: Panel.Info) {
     <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
       <span class="lp-glass-rim" aria-hidden="true" />
       <NButtonGroup vertical>
-        <!-- 网络模式切换按钮组 -->
-        <NButton
-          v-if="panelState.networkMode === PanelStateNetworkModeEnum.lan && activePanelConfig.netModeChangeButtonShow"
+        <NetworkButton
+          v-if="activePanelConfig.netModeChangeButtonShow"
           :color="homepageTheme.controlBackground"
           :text-color="homepageTheme.controlTextColor"
-          class="leon-control-btn"
-          :title="t('panelHome.changeToWanModel')"
-          @click="handleChangeNetwork(PanelStateNetworkModeEnum.wan)"
-        >
-          <template #icon>
-            <SvgIcon class="text-[18px]" icon="lucide:network" />
-          </template>
-        </NButton>
-
-        <NButton
-          v-if="panelState.networkMode === PanelStateNetworkModeEnum.wan && activePanelConfig.netModeChangeButtonShow"
-          :color="homepageTheme.controlBackground"
-          :text-color="homepageTheme.controlTextColor"
-          class="leon-control-btn"
-          :title="t('panelHome.changeToLanModel')"
-          @click="handleChangeNetwork(PanelStateNetworkModeEnum.lan)"
-        >
-          <template #icon>
-            <SvgIcon class="text-[18px]" icon="lucide:globe" />
-          </template>
-        </NButton>
+        />
 
         <!-- 一键进入 / 保存桌面布局编辑模式 -->
         <NButton

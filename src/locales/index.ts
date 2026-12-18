@@ -1,6 +1,7 @@
 import type { App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import enUS from './en-US.json'
+import { networkEn, networkZh } from './network'
 // import koKR from './ko-KR'
 import zhCN from './zh-CN.json'
 // import ruRU from './ru-RU'
@@ -12,9 +13,9 @@ const i18n = createI18n({
   fallbackLocale: defaultLocale,
   allowComposition: true,
   messages: {
-    'en-US': enUS,
+    'en-US': { ...enUS, network: networkEn },
     // 'ko-KR': koKR,
-    'zh-CN': zhCN,
+    'zh-CN': { ...zhCN, network: networkZh },
     // 'zh-TW': zhTW,
     // 'ru-RU': ruRU,
   },

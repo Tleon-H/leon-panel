@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import { defaultState, defaultStatePanelConfig, getLocalState, removeLocalState, setLocalState } from './helper'
 import { router } from '@/router'
-import type { PanelStateNetworkModeEnum } from '@/enums'
 import { post } from '@/utils/request'
 import { useAuthStore } from '@/store/modules/auth'
 import { normalizeMaxWidth } from '@/utils/panel/maxWidth'
@@ -83,11 +82,6 @@ export const usePanelState = defineStore('panel', {
 
     setRightSiderCollapsed(Collapsed: boolean) {
       this.rightSiderCollapsed = Collapsed
-    },
-
-    setNetworkMode(mode: PanelStateNetworkModeEnum) {
-      this.networkMode = mode
-      this.recordState()
     },
 
     canMutatePanelConfig(): boolean {

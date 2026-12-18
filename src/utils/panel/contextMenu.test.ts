@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+// Include the network selection suite in the existing card-opening CI entry.
+import '../network/network.test.ts'
 import {
   contextMenuEntries,
   contextNewTabFeatures,
@@ -229,7 +231,8 @@ test('the homepage menu and primary click/Enter/Dock all use protocol-validated 
   assert.match(openChosen, /window\.open\(href, '_blank', contextNewTabFeatures\)/)
   assert.match(openChosen, /opened\.opener = null/)
   assert.match(openChosen, /windowSrc\.value = href/)
-  assert.match(click, /resolvePrimaryItemOpen\(item, panelState\.networkMode === PanelStateNetworkModeEnum\.lan\)/)
+  assert.match(click, /resolvePrimaryItemOpen\(item, network\.preferLan\(\)\)/)
+  assert.doesNotMatch(click, /await|fetch\(/)
   assert.match(click, /openChosenAddress\(choice\.method, choice\.href, item\.title\)/)
   assert.doesNotMatch(home, /function openPage\(/)
   assert.match(home, /<iframe[\s\S]*:src="windowSrc"/)

@@ -2,7 +2,8 @@ import { ss } from '@/utils/storage'
 import { getStorage as getAuthStorage } from '@/store/modules/auth/helper'
 import { normalizeMaxWidth } from '@/utils/panel/maxWidth'
 import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE_SCOPES, isPanelStateOwnedByAccount, mergeStoredPanelAppearance, normalizePanelAppearance, serializePanelConfig } from '@/utils/panel/appearance'
-import { PanelPanelConfigStyleEnum, PanelStateNetworkModeEnum } from '@/enums'
+import { PanelPanelConfigStyleEnum } from '@/enums'
+import { migrateNetworkMode } from '@/utils/network/preference'
 const LOCAL_NAME = 'panelStorage'
 
 export const DEFAULT_FOOTER_HTML = '<div class="flex justify-center text-slate-400 text-xs" style="margin-top:80px">Powered by <a href="https://github.com/Tleon-H/leon-panel" target="_blank" class="ml-[5px]">Leon Panel</a></div>'
@@ -48,7 +49,6 @@ export function defaultState(): Panel.State {
   return {
     rightSiderCollapsed: false,
     leftSiderCollapsed: false,
-    networkMode: PanelStateNetworkModeEnum.wan,
     ownerUserId: null,
     panelConfig,
     previewPresetId: null,
@@ -68,8 +68,9 @@ function currentActiveUserId(): number | null {
 }
 
 export function getLocalState(): Panel.State {
-  const localState = ss.get(LOCAL_NAME)
+  const { networkMode, ...localState } = ss.get(LOCAL_NAME) ?? {}
   const activeUserId = currentActiveUserId()
+  migrateNetworkMode(ss, { networkMode, ownerUserId: localState.ownerUserId }, activeUserId)
 
   if (localState && localState.ownerUserId !== undefined && !isPanelStateOwnedByAccount(localState.ownerUserId, activeUserId))
     return defaultState()
