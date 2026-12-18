@@ -272,6 +272,7 @@ onUnmounted(() => {
                 ref="starterPaneRef"
                 class="leon-starter-pane"
                 :class="(isSmallScreen && !collapsed) ? 'opacity-0 pointer-events-none' : 'opacity-100'"
+                :style="{ overflowY: componentName === 'LeonStudio' ? 'scroll' : undefined }"
               >
                 <AppLoader :component-name="componentName" class="h-full" />
               </div>
