@@ -11,6 +11,7 @@
 ## 模式和打开方式
 
 - 初次默认使用固定默认地址。旧的内网或默认偏好迁移为对应固定模式。每个浏览器、面板来源和账号单独记忆模式。切换入口后可能需要在新来源再次开启自动。访客只能手动选择。
+- 在另一标签页切换记住的账号或退出后，旧页会撤销内网判断。即使跨标签通知晚于点击，只要浏览器已能读到登录状态变化，该次点击也只打开一次默认地址。请刷新旧页以加载新账号的卡片和偏好。
 - 自动识别仅在主动选择后运行。网络判断保存在当前页面内，切换账号或模式、页面隐藏、恢复和浏览器通知网络变化时立即作废。可见时重新验证，最长约每 60 秒刷新一次。部分浏览器不会报告所有切网事件，可点击「测试连通性」立即重验。
 - 查询规则和验证共限时 4 秒。等候、超时、拒绝权限、证书或跨域失败、响应不符时用默认地址。点击直接按当时结果打开一次。后续识别成功只影响之后的点击。
 - **固定内网** 优先使用内网地址，未填写时沿用默认地址。**固定默认地址** 始终使用默认地址。固定模式不检测。右键菜单可单独选择地址及当前页、新标签页、页内小窗，不改变偏好。普通点击、键盘和 Dock 继续沿用卡片的打开方式。
@@ -58,8 +59,9 @@ pnpm run build
 tools="$(mktemp -d)"
 npm install --prefix "$tools" --no-save --no-package-lock playwright
 export NODE_PATH="$tools/node_modules" PLAYWRIGHT_BROWSERS_PATH="$tools/browsers"
-"$tools/node_modules/.bin/playwright" install chromium webkit --only-shell
+"$tools/node_modules/.bin/playwright" install chromium firefox webkit --only-shell
 node e2e/network.mjs
+node e2e/network-tabs.mjs
 ```
 
-浏览器用 Chromium 和 WebKit 的桌面、移动视口，账号、接口和端点均为模拟数据。移动视口不等于真机，拦截请求也不会复现操作系统授权弹窗、真实 TLS、DNS、VPN 或无线网络切换。
+`network.mjs` 使用 Chromium 和 WebKit 的桌面、移动视口。`network-tabs.mjs` 在 Firefox、Chromium 和 WebKit 中用两个标签页检查换号、退出、立即点击和迟到响应。账号、接口和端点均为模拟数据。移动视口不等于真机，拦截请求也不会复现操作系统授权弹窗、真实 TLS、DNS、VPN 或无线网络切换。

@@ -1,6 +1,17 @@
 # Leon Panel 技术与运维说明
 
-当前版本：`0.6.4`（内部结构版本码 `1`）。仓库为 [Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)，采用 [MIT License](../LICENSE)。
+当前版本：`0.7.0`（内部结构版本码 `1`）。仓库为 [Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)，采用 [MIT License](../LICENSE)。
+
+## 升级到 v0.7.0
+
+1. 升级前[备份数据](#管理员备份与恢复)，保留现有配置、数据库、上传文件和自定义资源的挂载。使用 MySQL 时请另用数据库工具备份。保存旧镜像版本和升级前的备份，旧程序会拒绝恢复更高版本导出的备份包。
+2. 使用预构建镜像时，将镜像标签改为 `0.7.0`，拉取并重建容器。使用仓库自带的 Compose 时，在对应版本源码目录执行 `docker compose up -d --build`。从 v0.6.4 升级无须手动改表。保留原数据库后，「记住登录」的会话可继续使用，内存中的临时会话需重新登录。
+3. 确认登录页和「关于」显示 `v0.7.0`，或检查 `POST /api/about` 返回的 `versionName` 为 `0.7.0`、`versionCode` 为 `1`。检查原有分组、卡片顺序和布局。
+
+两项新功能可独立使用。升级不自动开启网络检测，也不要求配置 Komari。
+
+- **[卡片智能选址](./SMART-NETWORK.md)** 在首页地球菜单保留原有固定偏好。如需自动选址，管理员先保存全站规则，登录用户再选择「自动」并测试连通性。内外网共用同一面板来源时请留空可信来源，按文档配置独立端点或手动选择。
+- **[Komari 概览](./komari.md)** 通过服务端环境变量 `KOMARI_BASE_URL` 只读启用，仅管理员可见。使用可信 HTTPS 根来源，无需密钥。未配置时管理员首页仍为窄屏和紧凑布局预留固定间距。
 
 ## 功能实现细节
 
@@ -65,8 +76,6 @@ CI（`.github/workflows/ci.yml`）基于 Go 1.27 与 Alpine 3.24（容器镜像�
 - **可选 Docker Hub 同步**：当仓库同时配置了 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 与 Variable `DOCKER_IMAGE_NAME` 时，版本构建与受 SemVer 保护的 `:latest` 提升均自动同步至 Docker Hub；未配置时自动跳过并仅发布至 GHCR，不中断发布流程。
 
 ### 首次发布验收清单（GHCR 公开可见性与匿名拉取）
-
-> 当前检查状态：`ghcr.io/tleon-h/leon-panel` 尚未存在公开容器包（匿名拉取返回 `403 DENIED`，包页面返回 `404`）。实际匿名拉取验收需在首次 `v0.4.1` 发布完成后执行。
 
 GitHub Container Registry（GHCR）首次推送生成的新容器包默认可见性为 **Private**。首次发布完成后请按以下步骤完成公开化与验收：
 

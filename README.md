@@ -10,7 +10,7 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 
 </div>
 
-- 当前版本：`0.6.4`
+- 当前版本：`0.7.0`
 - 代码仓库：[Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)
 - 开源协议：[MIT](./LICENSE)
 - 兼容性：**100% 兼容**旧版迁移配置、数据库结构、`docker-compose.yml` 挂载以及 `/custom/index.css` & `/custom/index.js`
@@ -37,7 +37,9 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 - **防锁死安全模式（Safe Mode）**：访问 `/?safe=1`（或 Hash 路由 `#/?safe=1`）即可跳过自定义 CSS/JS 注入并显示顶部救援提示条，避免错误脚本导致页面无法操作。
 
 ### 导航与运维基础能力
-- **分组与卡片管理**：支持分组拖拽排序、每个分组独立设置卡片样式（详情大卡片 / 小图标 / 跟随全局）；卡片支持默认地址与内网地址一键切换，右键菜单可直接按任意地址以当前页、新标签或页内小窗打开。
+- **分组与卡片管理**支持拖拽排序，也可为每个分组独立设置卡片样式（详情大卡片 / 小图标 / 跟随全局）。右键可临时指定默认地址或内网地址，在当前页、新标签页或页内小窗打开。
+- **[卡片智能选址](./doc/SMART-NETWORK.md)** 可从首页地球菜单选择「固定默认地址」「固定内网」或「自动」。默认不检测。管理员在「系统应用 → 桌面与布局 → 网络」保存规则后，登录用户可选择「自动」并点击「测试连通性」。内外网共用同一来源时请留空可信来源，改用独立的内网 HTTPS 识别端点或手动选择。
+- **[Komari VPS 概览](./doc/komari.md)** 仅管理员可见。在 Panel 服务端将 `KOMARI_BASE_URL` 设为可信的 HTTPS 根来源并重启，即可在搜索框下展开只读概览，查看公开节点的在线状态、资源用量和到期提醒。无需 API Key，未配置时隐藏。
 - **高性能首页加载**：一次请求加载分组、样式与排序后的卡片；支持顶部加载条、加载失败保留卡片并重试、按已确认身份隔离的本地卡片缓存与 `/clear` 缓存清理页。
 - **搜索栏与自定义引擎**：支持 `/` 快捷键快速聚焦（不抢占输入框与中文输入法）、本地项目筛选，以及登录用户自定义搜索引擎增删改与排序。
 - **自有图库与公共图库**：上传文件管理支持按图标 / 壁纸 / 未分类筛选、按文件名搜索、分页、批量上传与批量删除；管理员可将自己的图片设为公共图库供其他已登录账号选用。
@@ -63,10 +65,10 @@ python3 scripts/build-brand-assets.py --logo b
 
 ```sh
 docker pull ghcr.io/tleon-h/leon-panel:latest
-# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.6.4
+# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.7.0
 ```
 
-> 提示：GHCR 首次推送创建的新容器包默认可见性为 **Private**。当前尚未发布公开 GHCR 包；首次发布 `v0.4.1` 后，需由仓库维护者在 GitHub Packages 设置中将 `leon-panel` 包切换为 **Public** 并验证匿名拉取（详见 [doc/LEON-PANEL.md](./doc/LEON-PANEL.md#首次发布验收清单ghcr-公开可见性与匿名拉取)）。在首次镜像公开前，可直接使用下方本地构建方式部署。
+> 从旧版本升级前请先备份并保留原挂载。使用预构建镜像时，拉取指定版本后用新镜像重建容器。两项新功能均需主动配置或选择，详见[升级与配置](./doc/LEON-PANEL.md#升级到-v070)。
 
 或在仓库根目录本地构建并启动：
 

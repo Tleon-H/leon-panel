@@ -2,9 +2,22 @@
 
 管理员可在搜索框下查看 Komari 公开节点。未配置、未登录、公开访问或普通账号均不展示入口。设置对该 Panel 实例的所有管理员生效。
 
+概览位于搜索框和第一个分组之间。为避免加载时移动卡片，管理员首页会预先留出固定间距，未配置时也保留。标准布局在视口宽度不超过 640px 时增加 6px，更宽时不增加。紧凑布局统一增加 10px，不与窄屏间距叠加。普通账号和访客不增加间距。
+
 ## 启用和关闭
 
 在服务端进程环境中设置 `KOMARI_BASE_URL` 为自己信任的 HTTPS 根来源，例如 `https://monitor.example.test`，重启 Panel 后生效。仅支持根路径，可带端口。请勿填写用户名、密码、路径、查询参数、片段或 API Key。清除该环境变量并重启即可关闭。前端构建和数据库无须配置。
+
+使用 Compose 时，将下列示例中的 `environment` 合并到现有服务，换成自己的可信来源后执行 `docker compose up -d leon-panel` 重建容器。只重启原容器不会更新环境变量。
+
+```yaml
+services:
+  leon-panel:
+    environment:
+      KOMARI_BASE_URL: "https://monitor.example.test"
+```
+
+由 Panel 服务端只读查询，容器须能访问该来源并信任其证书。管理员登录后展开概览，确认节点状态和更新时间。若显示未知，先核对证书、匿名访问权限和上报时间。无需在浏览器或服务端保存 Komari API Key。
 
 Komari 需要允许匿名读取这两个 [Common RPC](https://komari-monitor.github.io/komari-document/dev/api.html)。Panel 不会携带任何上游登录凭据，无法读取私有站点。请使用适合向管理员展示的节点名称，避免在名称中包含敏感信息。
 
