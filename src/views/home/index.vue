@@ -3,6 +3,7 @@ import { VueDraggable } from 'vue-draggable-plus'
 import { NBackTop, NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AppIcon } from './components'
+import KomariOverview from '@/components/deskModule/KomariOverview/index.vue'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { deletes, getListByGroupId, saveSort } from '@/api/panel/itemIcon'
@@ -1261,6 +1262,7 @@ function handleDraftItemSave(draft: Panel.Info) {
               {{ $t('deskModule.searchBox.empty') }}
             </p>
           </div>
+          <KomariOverview v-if="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN && authStore.token" />
         </div>
 
         <!-- 应用盒子 -->
