@@ -17,6 +17,7 @@ import {
   useMessage,
 } from 'naive-ui'
 import { SvgIcon } from '@/components/common'
+import NetworkSettings from '@/components/network/NetworkSettings.vue'
 import { t } from '@/locales'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { type PanelLayoutMode, shouldAutoSavePanelConfig } from '@/utils/panel/appearance'
@@ -432,6 +433,10 @@ function removeCustomSnippet(index: number) {
             </div>
           </NCard>
         </div>
+      </NTabPane>
+
+      <NTabPane name="network" :tab="$t('network.title')">
+        <NetworkSettings />
       </NTabPane>
 
       <!-- TAB 2: 桌面小组件（可视化组件选择器 + 列表） -->

@@ -60,7 +60,6 @@ declare namespace Panel {
     interface State {
         rightSiderCollapsed: boolean
         leftSiderCollapsed: boolean
-        networkMode:PanelStateNetworkModeEnum | null
         ownerUserId?: number | null
         panelConfig:panelConfig
         previewPresetId?: AppearancePresetId | null

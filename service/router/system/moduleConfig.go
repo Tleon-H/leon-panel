@@ -11,6 +11,8 @@ func InitModuleConfigRouter(router *gin.RouterGroup) {
 	api := api_v1.ApiGroupApp.ApiSystem.ModuleConfigApi
 	r := router.Group("", middleware.LoginInterceptor)
 	r.POST("/system/moduleConfig/save", api.Save)
+	r.POST("/system/network/get", api.GetNetwork)
+	r.POST("/system/network/save", api.SaveNetwork)
 
 	// 公开模式
 	rPublic := router.Group("", middleware.PublicModeInterceptor)
