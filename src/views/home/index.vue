@@ -422,7 +422,9 @@ function confirmHomeAuth() {
   const tokenIdentity = homeListIdentity(authStore.token)
   let clearTarget: { identity: HomeSnapshotIdentity; epoch: number } | null = null
   updateLocalUserInfo(() => {
-    const current = !listState.disposed && view.authGeneration === generation && homeListIdentity(authStore.token) === tokenIdentity
+    // A late authInfo must not write this tab's old login over a newer shared session.
+    const current = !listState.disposed && view.authGeneration === generation
+      && homeListIdentity(authStore.token) === tokenIdentity && network.authCurrent()
     clearTarget = current && issuedHint && epochAtStart !== null
       ? { identity: issuedHint, epoch: epochAtStart }
       : null

@@ -9,7 +9,7 @@ import { t } from '@/locales'
 import type { NetworkConfig } from '@/utils/network/detection'
 import { parseNetworkConfig } from '@/utils/network/detection'
 
-const { admin, accountId, refresh } = useNetworkMode()
+const { admin, accountId, refresh, sessionCurrent } = useNetworkMode()
 const auth = useAuthStore()
 const message = useMessage()
 const draft = ref<NetworkConfig | null>(null)
@@ -20,7 +20,7 @@ let pending: AbortController | undefined
 async function sync(config?: NetworkConfig) {
   pending?.abort()
   const token = auth.token
-  if (!admin.value || !token)
+  if (!admin.value || !token || !sessionCurrent())
     return
   const request = new AbortController()
   pending = request
@@ -28,7 +28,7 @@ async function sync(config?: NetworkConfig) {
   error.value = ''
   try {
     const result = await networkPolicy(token, request.signal, config)
-    if (request.signal.aborted)
+    if (request.signal.aborted || !sessionCurrent())
       return
     draft.value = config ?? parseNetworkConfig(result)
     if (!draft.value) {

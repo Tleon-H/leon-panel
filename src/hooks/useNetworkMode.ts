@@ -2,6 +2,9 @@ import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { InjectionKey } from 'vue'
 import { useAuthStore } from '@/store'
 import { networkPolicy } from '@/api/system/network'
+import { VisitMode } from '@/enums/auth'
+import { AUTH_STORAGE_KEY, AUTH_TAB_LOGGED_OUT_KEY } from '@/utils/auth/sessionStorage'
+import { networkSessionMatches } from '@/utils/network/session'
 import type { NetworkStatus } from '@/utils/network/detection'
 import { createNetworkSelector, recheckMs } from '@/utils/network/detection'
 import type { NetworkMode } from '@/utils/network/preference'
@@ -23,13 +26,14 @@ export function provideNetworkMode() {
   const confirmed = ref(false)
   const accountId = ref<number | null>(null)
   const signedIn = computed(() => accountId.value !== null)
-  const admin = computed(() => signedIn.value && auth.userInfo?.role === 1)
+  const admin = computed(() => confirmed.value && signedIn.value && auth.userInfo?.role === 1)
   const mode = ref<NetworkMode>('default')
   const status = ref<NetworkStatus>('manual')
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   const selector = createNetworkSelector({
     origin: window.location.origin,
     secure: window.isSecureContext,
+    sessionCurrent,
     loadConfig: signal => networkPolicy(auth.token!, signal),
     request: (url, options) => window.fetch(url, options),
     publish(value) {
@@ -41,6 +45,8 @@ export function provideNetworkMode() {
   })
 
   function refresh() {
+    if (!sessionCurrent())
+      return
     if (document.hidden)
       suspend()
     else
@@ -58,6 +64,23 @@ export function provideNetworkMode() {
     suspend()
   }
 
+  // A storage event can be delayed until after a click, a response or a
+  // page restore. A mismatch revokes this confirmation until fresh authInfo.
+  function authCurrent() {
+    if (networkSessionMatches(auth))
+      return true
+    reset()
+    return false
+  }
+
+  function sessionCurrent() {
+    return confirmed.value && authCurrent()
+  }
+
+  function preferLan() {
+    return sessionCurrent() && selector.preferLan()
+  }
+
   function restore() {
     mode.value = readMode(ss.get(modeKey(accountId.value)), accountId.value)
     refresh()
@@ -65,7 +88,9 @@ export function provideNetworkMode() {
 
   // Only a fresh, server-confirmed home identity may restore automatic mode.
   function confirm(identity: HomeSnapshotIdentity | null) {
-    if (!identity || (identity.kind === 'login' && !auth.token))
+    if (!identity || !authCurrent() || identity.accountId !== auth.userInfo?.id
+      || (identity.kind === 'login' && (!auth.token || auth.visitMode !== VisitMode.VISIT_MODE_LOGIN))
+      || (identity.kind === 'public' && auth.visitMode !== VisitMode.VISIT_MODE_PUBLIC))
       return reset()
     accountId.value = identity.kind === 'login' ? identity.accountId : null
     confirmed.value = true
@@ -73,7 +98,7 @@ export function provideNetworkMode() {
   }
 
   function choose(value: NetworkMode) {
-    if (!confirmed.value || (value === 'auto' && !signedIn.value))
+    if (!sessionCurrent() || (value === 'auto' && !signedIn.value))
       return
     mode.value = value
     ss.set(modeKey(accountId.value), value)
@@ -81,11 +106,14 @@ export function provideNetworkMode() {
   }
 
   function storageChanged(event: StorageEvent) {
-    if (confirmed.value && (!event.key || event.key === modeKey(accountId.value)))
+    const preference = event.key === null || event.key === modeKey(accountId.value)
+    if (!preference && event.key !== AUTH_STORAGE_KEY && event.key !== AUTH_TAB_LOGGED_OUT_KEY)
+      return
+    if (sessionCurrent() && preference)
       restore()
   }
 
-  watch([() => auth.token, () => auth.userInfo?.id, () => auth.visitMode], reset, { flush: 'sync' })
+  watch([() => auth.token, () => auth.remember, () => auth.userInfo?.id, () => auth.userInfo?.role, () => auth.visitMode], reset, { flush: 'sync' })
   const connection = (navigator as Navigator & { connection?: EventTarget }).connection
   connection?.addEventListener('change', refresh)
   document.addEventListener('visibilitychange', refresh)
@@ -109,7 +137,7 @@ export function provideNetworkMode() {
     window.removeEventListener('storage', storageChanged)
   })
 
-  const network = { confirm, confirmed, accountId, admin, signedIn, mode, status, choose, refresh, preferLan: selector.preferLan }
+  const network = { confirm, authCurrent, sessionCurrent, confirmed, accountId, admin, signedIn, mode, status, choose, refresh, preferLan }
   provide(key, network)
   return network
 }

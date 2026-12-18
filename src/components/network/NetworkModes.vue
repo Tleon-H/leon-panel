@@ -24,7 +24,7 @@ const choices = computed<NetworkMode[]>(() => signedIn.value ? ['auto', 'lan', '
       </NButton>
     </div>
     <p class="opacity-80 leading-relaxed">
-      {{ $t(signedIn ? 'network.consent' : 'network.guest') }}
+      {{ $t(!confirmed ? 'network.unconfirmed' : signedIn ? 'network.consent' : 'network.guest') }}
     </p>
     <template v-if="mode === 'auto'">
       <p role="status" class="font-semibold">

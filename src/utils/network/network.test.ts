@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { AUTH_STORAGE_KEY, AUTH_TAB_LOGGED_OUT_KEY, removeStoredAuthState, writeStoredAuthState } from '../auth/sessionStorage.ts'
 import { resolveContextMenuChoice, resolvePrimaryItemOpen } from '../panel/contextMenu.ts'
 import { createNetworkSelector, parseNetworkConfig, recheckMs } from './detection.ts'
 import { migrateNetworkMode, modeKey, readMode } from './preference.ts'
+import { networkSessionMatches } from './session.ts'
 
 const policy = { trustedOrigin: 'https://panel.lan.test:8443', endpoint: 'https://check.lan.test/id', marker: 'sample_network_123' }
 const panel = 'https://panel.example.test'
@@ -15,6 +17,55 @@ const response = {
   headers: new Headers({ 'X-Leon-Network': policy.marker }),
 }
 
+function storage() {
+  const values = new Map()
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  }
+}
+
+const remembered = { token: 'fixture-session', userInfo: { id: 7, role: 1 }, visitMode: 0, remember: true }
+
+test('a network confirmation is bound to the effective session, identity, role and visit mode', () => {
+  const pair = { local: storage(), session: storage() }
+  writeStoredAuthState(remembered, pair)
+  assert.equal(networkSessionMatches(remembered, pair), true)
+  for (const change of [
+    { token: 'rotated' }, { token: null }, { visitMode: 1 }, { remember: false },
+    { userInfo: { id: 8, role: 1 } }, { userInfo: { id: 7, role: 2 } }, { userInfo: null },
+  ]) {
+    writeStoredAuthState({ ...remembered, ...change }, pair)
+    assert.equal(networkSessionMatches(remembered, pair), false)
+  }
+  removeStoredAuthState(pair)
+  assert.equal(networkSessionMatches(remembered, pair), false)
+  pair.local.setItem(AUTH_STORAGE_KEY, 'bad envelope')
+  assert.equal(networkSessionMatches(remembered, pair), false)
+  pair.local.getItem = () => {
+    throw new Error('storage disabled')
+  }
+  assert.equal(networkSessionMatches(remembered, pair), false)
+})
+
+test('temporary login and explicit tab logout take precedence over the shared session', () => {
+  const pair = { local: storage(), session: storage() }
+  const isolated = { ...remembered, token: 'local-to-tab', remember: false }
+  writeStoredAuthState(remembered, pair)
+  writeStoredAuthState(isolated, pair)
+  assert.equal(networkSessionMatches(isolated, pair), true)
+  assert.equal(networkSessionMatches(remembered, pair), false)
+  removeStoredAuthState(pair, 'local')
+  assert.equal(networkSessionMatches(isolated, pair), true)
+  writeStoredAuthState(remembered, { local: pair.local })
+  removeStoredAuthState(pair, 'session')
+  assert.equal(pair.session.getItem(AUTH_TAB_LOGGED_OUT_KEY), '1')
+  assert.equal(networkSessionMatches(remembered, pair), false)
+  assert.equal(networkSessionMatches(isolated, pair), false)
+  assert.equal(networkSessionMatches({ ...remembered, token: null, visitMode: 1 }, pair), true)
+})
+
 function setup(overrides = {}) {
   const statuses = []
   const calls = []
@@ -22,6 +73,7 @@ function setup(overrides = {}) {
   const selector = createNetworkSelector({
     origin: panel,
     secure: true,
+    sessionCurrent: () => true,
     loadConfig: async () => {
       lookups++
       return policy

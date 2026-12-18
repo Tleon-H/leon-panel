@@ -45,6 +45,7 @@ export function parseNetworkConfig(raw: unknown): NetworkConfig | null {
 interface Environment {
   origin: string
   secure: boolean
+  sessionCurrent(): boolean
   loadConfig(signal: AbortSignal): Promise<unknown>
   request: typeof fetch
   publish(status: NetworkStatus): void
@@ -52,7 +53,7 @@ interface Environment {
 
 async function detect(env: Environment, signal: AbortSignal, deadline: number): Promise<NetworkStatus> {
   const policy = parseNetworkConfig(await env.loadConfig(signal))
-  if (!policy || signal.aborted)
+  if (!policy || signal.aborted || !env.sessionCurrent())
     return 'unavailable'
   if (Date.now() >= deadline)
     return 'timeout'
@@ -109,14 +110,14 @@ export function createNetworkSelector(env: Environment) {
     current = check
     env.publish('checking')
     timer = setTimeout(() => {
-      if (current !== check)
+      if (current !== check || !env.sessionCurrent())
         return
       current = undefined
       check.abort()
       env.publish('timeout')
     }, timeoutMs)
     const result = await detect(env, check.signal, deadline).catch(() => 'unavailable' as const)
-    if (current !== check)
+    if (current !== check || !env.sessionCurrent())
       return
     clearTimeout(timer)
     current = undefined

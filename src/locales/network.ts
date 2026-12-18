@@ -4,6 +4,7 @@ export const networkZh = {
   mode: { auto: '自动', lan: '固定内网', default: '固定默认地址' },
   consent: '选择自动后，此浏览器可定期访问管理员指定的一个内网端点，可能请求局域网权限。仅本机记住模式。',
   guest: '访客仅可手动选择，未填写内网地址时使用默认地址。',
+  unconfirmed: '当前账号尚未确认，暂用默认地址。如果已切换账号，请刷新页面。',
   retry: '测试连通性',
   hint: '测试使用已保存的规则，只判断当前浏览器能否到达内网，无法保证每个应用正常。右键可临时选址。',
   status: {
@@ -34,6 +35,7 @@ export const networkEn = {
   mode: { auto: 'Auto', lan: 'Always LAN', default: 'Always default' },
   consent: 'Auto lets this browser periodically check one admin-defined LAN endpoint and may request local network access. Only the mode is saved here.',
   guest: 'Guests can select manually. Cards without a LAN address use the default.',
+  unconfirmed: 'Using default addresses until the account is confirmed. Reload if you switched accounts.',
   retry: 'Test connectivity',
   hint: 'Tests use saved rules. A reachable LAN does not guarantee app health. Right-click to override once.',
   status: {
