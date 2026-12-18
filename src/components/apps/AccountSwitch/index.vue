@@ -6,6 +6,7 @@ import { useAuthStore, usePanelState } from '@/store'
 import { t } from '@/locales'
 import { type AccountSession, forgetAccount, rememberAccount } from '@/utils/account/sessions'
 import { shouldPersistAccountSession } from '@/utils/auth/sessionStorage'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
 import { loadAccountSessions, saveAccountSessions } from '@/utils/account/storage'
 
 const authStore = useAuthStore()
@@ -21,7 +22,7 @@ function reloadSessions() {
 }
 
 function rememberCurrent() {
-  if (!shouldPersistAccountSession(authStore.remember) || !authStore.token || !authStore.userInfo?.id || !authStore.userInfo.username)
+  if (!homeSessionCurrent() || !shouldPersistAccountSession(authStore.remember) || !authStore.token || !authStore.userInfo?.id || !authStore.userInfo.username)
     return
   const next = rememberAccount(sessions.value, {
     id: authStore.userInfo.id,
@@ -35,11 +36,10 @@ function rememberCurrent() {
 }
 
 function activate(session: AccountSession) {
-  if (session.token === authStore.token)
+  if (session.token === authStore.token || !homeSessionCurrent())
     return
   panelState.removeState()
-  authStore.setToken(session.token, true)
-  authStore.setUserInfo({
+  authStore.setToken(session.token, true, {
     id: session.id,
     username: session.username,
     name: session.name,
@@ -59,6 +59,8 @@ async function addAccount() {
   loading.value = true
   try {
     const res = await login<User.Info>({ username: account, password: secret, remember: true })
+    if (!homeSessionCurrent())
+      return
     if (res.code !== 0 || !res.data?.token || !res.data.id) {
       ms.error(t('apps.accountSwitch.loginFailed'))
       return
@@ -80,6 +82,8 @@ async function addAccount() {
 
 async function forget(session: AccountSession) {
   const result = await logoutToken(session.token)
+  if (!homeSessionCurrent())
+    return
   if (!result.revoked) {
     ms.error(result.message || t('apps.accountSwitch.forgetFailed'))
     return

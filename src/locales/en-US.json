@@ -533,6 +533,7 @@
     "noData": "No data available",
     "password": "Password",
     "refresh": "Refresh",
+    "sessionChanged": "Your sign-in has changed. Refresh to continue.",
     "refreshPage": "Please refresh the page",
     "repeatLater": "Please try again later",
     "reset": "Reset",

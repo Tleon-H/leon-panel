@@ -4,7 +4,6 @@ import { useAuthStore } from '@/store'
 import { networkPolicy } from '@/api/system/network'
 import { VisitMode } from '@/enums/auth'
 import { AUTH_STORAGE_KEY, AUTH_TAB_LOGGED_OUT_KEY } from '@/utils/auth/sessionStorage'
-import { networkSessionMatches } from '@/utils/network/session'
 import type { NetworkStatus } from '@/utils/network/detection'
 import { createNetworkSelector, recheckMs } from '@/utils/network/detection'
 import type { NetworkMode } from '@/utils/network/preference'
@@ -21,7 +20,7 @@ export function useNetworkMode() {
   return state
 }
 
-export function provideNetworkMode() {
+export function provideNetworkMode(homeCurrent: () => boolean) {
   const auth = useAuthStore()
   const confirmed = ref(false)
   const accountId = ref<number | null>(null)
@@ -67,7 +66,7 @@ export function provideNetworkMode() {
   // A storage event can be delayed until after a click, a response or a
   // page restore. A mismatch revokes this confirmation until fresh authInfo.
   function authCurrent() {
-    if (networkSessionMatches(auth))
+    if (homeCurrent())
       return true
     reset()
     return false

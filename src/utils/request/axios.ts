@@ -1,5 +1,6 @@
-import axios, { type AxiosResponse } from 'axios'
+import axios, { type AxiosResponse, CanceledError } from 'axios'
 import { useAuthStore } from '@/store'
+import { getHomeSession, homeSessionCurrent } from '@/utils/auth/homeSession'
 
 const service = axios.create({
   baseURL: import.meta.env.VITE_GLOB_API_URL,
@@ -7,6 +8,10 @@ const service = axios.create({
 
 service.interceptors.request.use(
   (config) => {
+    const session = getHomeSession()
+    if (session && !session.current())
+      throw new CanceledError('Home session changed')
+    config.signal ??= session?.signal
     const token = useAuthStore().token
     if (token)
       config.headers.Authorization = `Bearer ${token}`
@@ -19,6 +24,8 @@ service.interceptors.request.use(
 
 service.interceptors.response.use(
   (response: AxiosResponse): AxiosResponse => {
+    if (!homeSessionCurrent())
+      throw new CanceledError('Home session changed')
     if (response.status === 200)
       return response
 

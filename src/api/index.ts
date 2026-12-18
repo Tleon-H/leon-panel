@@ -1,5 +1,6 @@
 import { post } from '@/utils/request'
 import { type LogoutTokenResult, classifyLogoutTokenResponse } from '@/utils/auth/sessionStorage'
+import { getHomeSession } from '@/utils/auth/homeSession'
 
 // 登录相关
 
@@ -11,12 +12,18 @@ export function login<T>(data: Login.LoginReqest) {
 }
 
 export async function logoutToken(token: string): Promise<LogoutTokenResult> {
+  const session = getHomeSession()
+  if (session && !session.current())
+    return { revoked: false }
   try {
     const response = await fetch(`${import.meta.env.VITE_GLOB_API_URL}/logout`, {
       method: 'POST',
+      signal: session?.signal,
       headers: { token },
     })
     const body = await response.json() as { code?: unknown; msg?: unknown; data?: { revoked?: unknown } } | null
+    if (session && !session.current())
+      return { revoked: false }
     return classifyLogoutTokenResponse({
       ok: response.ok,
       code: body?.code,
