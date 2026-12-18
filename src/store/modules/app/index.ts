@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import type { AppState, Language, Theme } from './helper'
-import { defaultSetting, getLocalSetting, removeLocalState, setLocalSetting } from './helper'
+import { defaultSetting, getLocalSetting, removeLocalState, updateSetting } from './helper'
 import { store } from '@/store'
 import { useTheme } from '@/hooks/useTheme'
 
@@ -8,20 +8,16 @@ export const useAppStore = defineStore('app-store', {
   state: (): AppState => getLocalSetting(),
   actions: {
     setSiderCollapsed(collapsed: boolean) {
-      this.siderCollapsed = collapsed
-      this.recordState()
+      updateSetting(this, 'siderCollapsed', collapsed)
     },
 
     setTheme(theme: Theme) {
-      this.theme = theme
-      this.recordState()
+      updateSetting(this, 'theme', theme)
     },
 
     setLanguage(language: Language) {
-      if (this.language !== language) {
-        this.language = language
-        this.recordState()
-      }
+      if (this.language !== language)
+        updateSetting(this, 'language', language)
     },
 
     getTheme() {
@@ -38,10 +34,6 @@ export const useAppStore = defineStore('app-store', {
 
       // else
       //   return darkTheme
-    },
-
-    recordState() {
-      setLocalSetting(this.$state)
     },
 
     removeToken() {

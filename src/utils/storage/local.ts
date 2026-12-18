@@ -5,7 +5,7 @@ interface StorageData<T = any> {
   expire: number | null
 }
 
-function getBrowserLocalStorage(): Storage | null {
+export function getBrowserLocalStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null
   }
@@ -44,7 +44,8 @@ export function createLocalStorage(options?: { expire?: number | null; crypto?: 
     }
   }
 
-  function get(key: string) {
+  // 合并写入时需要区分读取失败和键不存在。读取失败时不提供快照。
+  function read(key: string) {
     const storage = getBrowserLocalStorage()
     if (!storage)
       return undefined
@@ -70,12 +71,17 @@ export function createLocalStorage(options?: { expire?: number | null; crypto?: 
       if (storageData) {
         const { data, expire } = storageData
         if (expire === null || expire >= Date.now())
-          return data
+          return { value: data }
       }
 
       remove(key)
-      return null
+      return { value: null }
     }
+    return { value: undefined }
+  }
+
+  function get(key: string) {
+    return read(key)?.value
   }
 
   function remove(key: string) {
@@ -105,6 +111,7 @@ export function createLocalStorage(options?: { expire?: number | null; crypto?: 
   return {
     set,
     get,
+    read,
     remove,
     clear,
   }

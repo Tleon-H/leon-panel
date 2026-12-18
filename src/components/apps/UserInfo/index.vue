@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
 import { NButton, NCard, NDivider, NForm, NFormItem, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
 import { languageOptions } from '@/utils/defaultData'
+import { DARK_START_HOUR, LIGHT_START_HOUR } from '@/utils/panel/themeSchedule'
 import type { Language, Theme } from '@/store/modules/app/helper'
 import { logoutToken } from '@/api'
 import { forgetStoredAccountToken } from '@/utils/account/storage'
@@ -20,12 +21,6 @@ const ms = useMessage()
 const dialog = useDialog()
 
 const languageValue = ref(appStore.language)
-const themeValue = computed<Theme>({
-  get: () => appStore.theme,
-  set: (value: Theme) => {
-    appStore.setTheme(value)
-  },
-})
 const nickName = ref(authStore.userInfo?.name || '')
 const isEditNickNameStatus = ref(false)
 const formRef = ref<FormInst | null>(null)
@@ -33,7 +28,12 @@ const themeOptions: { label: string; key: string; value: Theme }[] = [
   { label: t('apps.userInfo.themeStyle.dark'), key: 'dark', value: 'dark' },
   { label: t('apps.userInfo.themeStyle.light'), key: 'light', value: 'light' },
   { label: t('apps.userInfo.themeStyle.auto'), key: 'Auto', value: 'auto' },
+  { label: t('apps.userInfo.themeStyle.schedule'), key: 'schedule', value: 'schedule' },
 ]
+const scheduleTimes = {
+  light: `${String(LIGHT_START_HOUR).padStart(2, '0')}:00`,
+  dark: `${String(DARK_START_HOUR).padStart(2, '0')}:00`,
+}
 const updatePasswordModalState = ref({
   show: false,
   loading: false,
@@ -145,11 +145,6 @@ function handleChangeLanuage(value: Language) {
   appStore.setLanguage(value)
   location.reload()
 }
-
-function handleChangeTheme(value: Theme) {
-  appStore.setTheme(value)
-  // location.reload()
-}
 </script>
 
 <template>
@@ -199,8 +194,11 @@ function handleChangeTheme(value: Theme) {
           {{ $t('apps.userInfo.theme') }}
         </div>
         <div class="max-w-[200px]">
-          <NSelect v-model:value="themeValue" :options="themeOptions" @update-value="handleChangeTheme" />
+          <NSelect :value="appStore.theme" :options="themeOptions" @update:value="appStore.setTheme" />
         </div>
+        <p v-if="appStore.theme === 'schedule'" class="mt-1 text-xs leading-5 text-[color:var(--leon-ui-text-muted)]" data-testid="theme-schedule-hint">
+          {{ $t('apps.userInfo.scheduleHint', scheduleTimes) }}
+        </p>
       </div>
 
       <NDivider style="margin: 10px 0;" dashed />

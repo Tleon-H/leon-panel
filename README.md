@@ -20,6 +20,7 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 ## 核心特性
 
 ### 视觉设计与主题系统
+- 在「系统应用 → 我的信息 → 主题」中选择**按时间自动切换**，面板会按设备本地时间每天 06:00 切换为浅色、18:00 切换为深色。默认选项为「跟随系统」，也可固定使用浅色或深色。
 - **包豪斯极简扁平几何视觉**：全新几何品牌标识（含完整 SVG / ICO / PWA / Apple Touch Icon 套件与无冗余首屏启动动画），覆盖首页、登录页、设置中心与弹窗组件。
 - **8 套内置外观预设 & 几何壁纸**：
   - 5 套极简扁平几何预设：**包豪斯网格（Bauhaus Grid）**、**瑞士素白（Swiss Paper）**、**极简墨黑（Mono Ink）**、**建筑蓝图（Blueprint Slate）**、**北欧冷灰（Nordic Stone）**，配套 5 张内置纯平几何 SVG 壁纸；

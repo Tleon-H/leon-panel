@@ -26,7 +26,7 @@ const themeController = createApiMessageThemeController({
   readMode: () => {
     try {
       const appStore = useAppStore()
-      return resolveThemeColorMode(appStore.theme, readOsColorScheme())
+      return resolveThemeColorMode(appStore.theme, appStore.theme === 'auto' ? readOsColorScheme() : null)
     }
     catch {
       return themeRef.value
