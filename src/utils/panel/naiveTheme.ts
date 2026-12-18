@@ -9,6 +9,7 @@ import {
   isPrecisionSurface,
   parseCssColor,
 } from './appearance'
+import { isScheduledDark } from './themeSchedule'
 
 export interface NaiveUiSyncVars {
   '--leon-ui-primary': string
@@ -24,21 +25,25 @@ export interface NaiveUiSyncVars {
 }
 
 export function resolveThemeIsDark(
-  theme: 'light' | 'dark' | 'auto' | string | null | undefined,
+  theme: string | null | undefined,
   osTheme?: 'light' | 'dark' | null,
+  localHour?: number,
 ): boolean {
   if (theme === 'dark')
     return true
   if (theme === 'light')
     return false
+  if (theme === 'schedule')
+    return isScheduledDark(localHour)
   return osTheme === 'dark'
 }
 
 export function resolveThemeColorMode(
-  theme: 'light' | 'dark' | 'auto' | string | null | undefined,
+  theme: string | null | undefined,
   osTheme?: 'light' | 'dark' | null,
+  localHour?: number,
 ): ThemeColorMode {
-  return resolveThemeIsDark(theme, osTheme) ? 'dark' : 'light'
+  return resolveThemeIsDark(theme, osTheme, localHour) ? 'dark' : 'light'
 }
 
 const DEFAULT_LIGHT_PRIMARY = '#ff4f00'

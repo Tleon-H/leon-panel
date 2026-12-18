@@ -491,11 +491,13 @@
     },
     "userInfo": {
       "appName": "我的信息",
+      "scheduleHint": "按设备本地时间，每天 {light} 切换为浅色，{dark} 切换为深色。",
       "theme": "主题",
       "themeStyle": {
         "auto": "跟随系统 ",
         "dark": "深色 ",
-        "light": "浅色 "
+        "light": "浅色 ",
+        "schedule": "按时间自动切换"
       }
     }
   },

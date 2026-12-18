@@ -3,12 +3,59 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
 import { createApiMessageThemeController } from '../request/apiMessageTheme.ts'
 import { APPEARANCE_PRESETS, APPEARANCE_PRESET_IDS, contrastRatio, isLightColor } from './appearance.ts'
 import type { ThemeColorMode } from './appearance.ts'
 import { buildNaiveThemeBundle, resolveThemeColorMode, resolveThemeIsDark } from './naiveTheme.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..')
+
+test('pre-paint and runtime use the same device-local hours, independent of OS colors', () => {
+  const html = readFileSync(join(root, 'index.html'), 'utf8')
+  const script = new Script(html.match(/<script>([\s\S]*?)<\/script>/)![1])
+  function boot(hour: number, minute: number, theme: string, osDark: boolean, expire: number | null = null) {
+    const now = new Date(2026, 3, 8, hour, minute).getTime()
+    const classes = new Set<string>()
+    const style = { colorScheme: '', setProperty() {} }
+    script.runInNewContext({
+      Date: class extends Date {
+        static now() { return now }
+      },
+      window: {
+        localStorage: { getItem: (key: string) => key === 'appSetting' ? JSON.stringify({ data: { theme }, expire }) : null },
+        matchMedia: () => ({ matches: osDark }),
+      },
+      document: {
+        documentElement: {
+          classList: { toggle: (name: string, active: boolean) => active && classes.add(name) },
+          style,
+          setAttribute() {},
+        },
+        querySelector: () => null,
+      },
+    })
+    assert.deepEqual([...classes], [style.colorScheme])
+    return style.colorScheme
+  }
+
+  for (const [hour, minute, expected] of [
+    [0, 0, 'dark'], [5, 59, 'dark'], [6, 0, 'light'],
+    [17, 59, 'light'], [18, 0, 'dark'], [23, 59, 'dark'],
+  ] as const) {
+    for (const os of ['dark', 'light'] as const) {
+      assert.equal(boot(hour, minute, 'schedule', os === 'dark'), expected)
+      assert.equal(resolveThemeColorMode('schedule', os, hour), expected)
+      assert.equal(resolveThemeIsDark('schedule', os, hour), expected === 'dark')
+    }
+    assert.equal(resolveThemeColorMode('schedule', null, hour), expected)
+  }
+  assert.equal(boot(12, 0, 'auto', true), 'dark')
+  assert.equal(boot(2, 0, 'auto', false), 'light')
+  assert.equal(boot(12, 0, 'dark', false), 'dark')
+  assert.equal(boot(2, 0, 'light', true), 'light')
+  assert.equal(boot(2, 0, 'schedule', false, 1), 'light')
+})
 
 test('resolveThemeIsDark and resolveThemeColorMode resolve dark, light, and auto modes cleanly', () => {
   assert.equal(resolveThemeIsDark('dark', 'light'), true)

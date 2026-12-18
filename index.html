@@ -21,7 +21,7 @@
 					var raw = window.localStorage.getItem(key);
 					if (!raw) return null;
 					var parsed = JSON.parse(raw);
-					if (!parsed || (parsed.expire != null && parsed.expire < now)) return null;
+					if (!parsed || !(parsed.expire === null || parsed.expire >= now)) return null;
 					return parsed.data && typeof parsed.data === 'object' ? parsed.data : null;
 				} catch (_) {
 					return null;
@@ -30,11 +30,16 @@
 
 			var appSetting = read('appSetting');
 			var theme = appSetting && appSetting.theme;
-			var osDark = false;
-			try {
-				osDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-			} catch (_) {}
-			var isDark = theme === 'dark' ? true : theme === 'light' ? false : osDark;
+			var isDark = theme === 'dark';
+			if (theme === 'schedule') {
+				// Keep first paint in sync with src/utils/panel/themeSchedule.ts.
+				var hour = new Date(now).getHours();
+				isDark = hour < 6 || hour >= 18;
+			} else if (theme !== 'dark' && theme !== 'light') {
+				try {
+					isDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+				} catch (_) {}
+			}
 
 			var validSurfaces = {
 				'tahoe-daylight': 1,

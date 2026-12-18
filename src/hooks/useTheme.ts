@@ -1,6 +1,7 @@
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { computed, watch } from 'vue'
 import { darkTheme, useOsTheme } from 'naive-ui'
+import { useThemeClock } from './useThemeClock'
 import { useAppStore, usePanelState } from '@/store'
 import type { ThemeColorMode } from '@/utils/panel/appearance'
 import { isFlatGeometricSurface, isLiquidGlassSurface, isPrecisionSurface } from '@/utils/panel/appearance'
@@ -9,10 +10,11 @@ import { syncApiMessageTheme } from '@/utils/request/apiMessage'
 
 export function useThemeMode() {
   const appStore = useAppStore()
-  const OsTheme = useOsTheme()
+  const osTheme = useOsTheme()
+  const localHour = useThemeClock(appStore)
 
-  const isDark = computed(() => resolveThemeIsDark(appStore.theme, OsTheme.value))
-  const colorMode = computed<ThemeColorMode>(() => resolveThemeColorMode(appStore.theme, OsTheme.value))
+  const isDark = computed(() => resolveThemeIsDark(appStore.theme, osTheme.value, localHour.value))
+  const colorMode = computed<ThemeColorMode>(() => resolveThemeColorMode(appStore.theme, osTheme.value, localHour.value))
 
   return { isDark, colorMode }
 }

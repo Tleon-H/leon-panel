@@ -487,11 +487,13 @@
     },
     "userInfo": {
       "appName": "My Information",
+      "scheduleHint": "Switches to light at {light} and dark at {dark} every day using your device’s local time.",
       "theme": "Theme",
       "themeStyle": {
         "auto": "Follow the system ",
         "dark": "Dark ",
-        "light": "Light "
+        "light": "Light ",
+        "schedule": "Switch by time"
       }
     }
   },
