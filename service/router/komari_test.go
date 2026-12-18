@@ -48,6 +48,10 @@ func TestKomariAdminIsolation(t *testing.T) {
 	}
 	check("", 1000, 0)
 	check(member, 1005, 0)
+	_, enabled := env.postJSON(t, "/api/system/komari/overview?enabledOnly=1", admin, "{}")
+	if data, ok := enabled["data"].(map[string]any); !ok || len(data) != 1 || data["accountId"] != float64(id) {
+		t.Fatal("hidden view should only confirm the admin identity")
+	}
 	check(admin, 0, id)
 	check(member, 1005, 0)
 	_, logout := env.postJSON(t, "/api/logout", admin, "{}")

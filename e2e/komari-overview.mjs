@@ -11,6 +11,7 @@ assert.ok(CHROME_PATH && SHOT_DIR)
 await mkdir(SHOT_DIR, { recursive: true })
 const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, pipe: true })
 const base = 'http://127.0.0.1:19081'
+const apiPrefix = (process.env.VITE_GLOB_API_URL || '/api').replace(/\/+$/, '')
 const pill = '.komari-anchor .pill'
 const rows = '.komari-anchor article'
 const card = '[data-group-id] [role="link"]'
@@ -81,18 +82,18 @@ async function setup(width, theme, role = 1) {
     const url = new URL(request.url())
     if (url.origin !== base)
       return request.abort()
-    const path = url.pathname
-    if (!path.startsWith('/api/')) {
-      const file = path === '/' ? '/index.html' : path
+    if (!url.pathname.startsWith(`${apiPrefix}/`)) {
+      const file = url.pathname === '/' ? '/index.html' : url.pathname
       const body = await readFile(`dist${file}`).catch(() => null)
       return body ? request.respond({ body, contentType: mime[extname(file)] }) : request.respond({ status: 404 })
     }
+    const path = url.pathname.slice(apiPrefix.length)
     let data = null
-    if (path === '/api/user/getAuthInfo')
+    if (path === '/user/getAuthInfo')
       data = { user, visitMode: role ? 0 : 1 }
-    if (path === '/api/panel/itemIconGroup/getList')
+    if (path === '/panel/itemIconGroup/getList')
       data = { list: groups, count: groups.length }
-    if (path === '/api/system/komari/overview') {
+    if (path === '/system/komari/overview') {
       state.calls++
       assert.equal(role, 1)
       assert.equal(request.method(), 'POST')
@@ -100,7 +101,7 @@ async function setup(width, theme, role = 1) {
       state.started?.resolve()
       await state.gate.promise
       if (state.overview)
-        data = request.headers()['x-komari-enabled-only'] === '1' ? { accountId: 1 } : { accountId: 1, overview: state.overview }
+        data = url.searchParams.get('enabledOnly') === '1' ? { accountId: 1 } : { accountId: 1, overview: state.overview }
     }
     return request.respond({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) })
   })

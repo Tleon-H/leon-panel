@@ -20,7 +20,7 @@ func InitKomariRouter(router *gin.RouterGroup) {
 			apiReturn.Success(c)
 			return
 		}
-		if c.GetHeader("X-Komari-Enabled-Only") == "1" {
+		if c.Query("enabledOnly") == "1" {
 			user, _ := base.GetCurrentUserInfo(c)
 			apiReturn.SuccessData(c, gin.H{"accountId": user.ID})
 			return

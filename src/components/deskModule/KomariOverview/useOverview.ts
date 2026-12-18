@@ -4,6 +4,8 @@ import { useAuthStore } from '@/store'
 import { VisitMode } from '@/enums/auth'
 import { AUTH_STORAGE_KEY, readStoredAuthState } from '@/utils/auth/sessionStorage'
 
+const endpoint = `${import.meta.env.VITE_GLOB_API_URL.replace(/\/+$/, '')}/system/komari/overview`
+
 export function useOverview() {
   const auth = useAuthStore()
   const hidden = ref(false)
@@ -47,9 +49,9 @@ export function useOverview() {
     const active = () => request === controller && !document.hidden && current()
     try {
       // Keep this background read independent of global login redirects and error toasts.
-      const response = await fetch('/api/system/komari/overview', {
+      const response = await fetch(hidden.value ? `${endpoint}?enabledOnly=1` : endpoint, {
         method: 'POST',
-        headers: { 'token': auth.token!, 'X-Komari-Enabled-Only': hidden.value ? '1' : '0' },
+        headers: { token: auth.token! },
         redirect: 'error',
         cache: 'no-store',
         signal: controller.signal,
