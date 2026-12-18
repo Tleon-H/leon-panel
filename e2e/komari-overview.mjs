@@ -15,6 +15,7 @@ const apiPrefix = (process.env.VITE_GLOB_API_URL || '/api').replace(/\/+$/, '')
 const pill = '.komari-anchor .pill'
 const rows = '.komari-anchor article'
 const card = '[data-group-id] [role="link"]'
+const longTitle = '联合验收日常办公服务'
 const mime = { '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.html': 'text/html' }
 
 const groups = ['常用服务', '开发工具'].map((title, group) => ({
@@ -55,7 +56,7 @@ function fixture() {
   return { url: 'https://example.test', updated: stamp(0), unavailable: false, nodes }
 }
 
-async function setup(width, theme, role = 1) {
+async function setup(width, theme, role = 1, layoutMode) {
   const page = await browser.newPage()
   const mobile = width < 641
   const user = { id: 1, role, name: 'Demo' }
@@ -91,8 +92,12 @@ async function setup(width, theme, role = 1) {
     let data = null
     if (path === '/user/getAuthInfo')
       data = { user, visitMode: role ? 0 : 1 }
-    if (path === '/panel/itemIconGroup/getList')
-      data = { list: groups, count: groups.length }
+    if (layoutMode && path === '/panel/userConfig/get')
+      data = { panel: { layoutMode, backgroundImageSrc: '', cardSurface: 'default', searchBoxShow: true } }
+    if (path === '/panel/itemIconGroup/getList') {
+      const list = layoutMode ? [{ ...groups[0], title: longTitle }, ...groups.slice(1)] : groups
+      data = { list, count: list.length }
+    }
     if (path === '/system/komari/overview') {
       state.calls++
       assert.equal(role, 1)
@@ -108,6 +113,8 @@ async function setup(width, theme, role = 1) {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector(card)
   await page.waitForSelector(`html.${theme}`)
+  if (layoutMode)
+    await page.waitForSelector(`.leon-layout-${layoutMode}.leon-card-surface-default [data-group-title="${longTitle}"]`)
   return { page, state }
 }
 
@@ -118,9 +125,38 @@ async function positions(page) {
   }))
 }
 
-async function capture(width, theme) {
+async function checkLongTitle(page) {
+  const geometry = await page.$eval(pill, (el) => {
+    const rect = el.getBoundingClientRect()
+    const title = document.querySelector('.group-title')
+    const box = title.getBoundingClientRect()
+    const range = document.createRange()
+    range.selectNodeContents(title)
+    const left = Math.max(rect.left, box.left)
+    const right = Math.min(rect.right, box.right)
+    // Probe the top edge inside the horizontal overlap, not just the title centre.
+    const x = left < right ? (left + right) / 2 : box.left + box.width / 2
+    const controls = ['.search-box input', '.group-title', '.leon-group-count', '.group-buttons button', '.fixed-element button']
+    return {
+      lineGap: range.getBoundingClientRect().top - rect.bottom,
+      countGap: document.querySelector('.leon-group-count').getBoundingClientRect().top - rect.bottom,
+      actionsGap: document.querySelector('.group-buttons').getBoundingClientRect().top - rect.bottom,
+      topHit: title.contains(document.elementFromPoint(x, box.top + 1)),
+      blocked: controls.filter((selector) => {
+        const control = document.querySelector(selector)
+        const b = control.getBoundingClientRect()
+        return b.left < 0 || b.right > innerWidth || !control.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2))
+      }),
+    }
+  })
+  assert.ok(geometry.lineGap >= 0 && geometry.countGap >= 0 && geometry.actionsGap >= 0, JSON.stringify(geometry))
+  assert.equal(geometry.topHit, true)
+  assert.deepEqual(geometry.blocked, [])
+}
+
+async function capture(width, theme, layoutMode) {
   const mobile = width < 641
-  const { page, state } = await setup(width, theme)
+  const { page, state } = await setup(width, theme, 1, layoutMode)
   const before = await positions(page)
   assert.equal(before.length, 8)
   assert.equal(await page.$(pill), null)
@@ -133,10 +169,14 @@ async function capture(width, theme) {
     const group = document.querySelector('.group-title').getBoundingClientRect()
     return { height: rect.height, room: el.clientWidth - el.scrollWidth, top: rect.top - search.bottom, bottom: group.top - rect.bottom }
   })
-  const name = `${mobile ? 'mobile' : 'desktop'}-${theme}`
+  const name = `${mobile ? 'mobile' : 'desktop'}-${theme}${layoutMode ? `-long-${layoutMode}` : ''}`
   console.log(name, dimensions, 'first card', before[0])
   assert.ok(dimensions.height >= 28 && dimensions.height <= 32 && dimensions.top >= 0 && dimensions.bottom >= 0 && dimensions.room >= 0)
   assert.match(await page.$eval(pill, el => el.innerText), /10\/12/)
+  if (layoutMode) {
+    assert.equal(await page.$$eval(`${pill} .flag`, flags => flags.length), 3)
+    await checkLongTitle(page)
+  }
   await page.screenshot({ path: `${SHOT_DIR}/${name}-collapsed.png` })
   if (mobile) {
     await page.tap(pill)
@@ -160,9 +200,12 @@ async function capture(width, theme) {
   await page.click('.komari-anchor footer button')
   await page.waitForSelector('.komari-anchor .restore')
   assert.deepEqual(await positions(page), before)
+  if (layoutMode)
+    await checkLongTitle(page)
   state.overview.nodes = state.overview.nodes.slice(4)
   await page.click(pill)
   await page.waitForSelector('.komari-anchor .pill:not(.restore)')
+  assert.deepEqual(await positions(page), before)
   const clean = await page.$eval(pill, el => el.textContent.trim())
   assert.match(clean, /8\/8 在线/)
   assert.doesNotMatch(clean, /异常|临期|过期/)
@@ -227,8 +270,11 @@ async function lifecycle() {
 
 try {
   for (const width of [1440, 390]) {
-    for (const theme of ['light', 'dark'])
+    for (const theme of ['light', 'dark']) {
       await capture(width, theme)
+      await capture(width, theme, 'standard')
+      await capture(width, theme, 'compact')
+    }
   }
   for (const role of [0, 2]) {
     const { page, state } = await setup(390, 'dark', role)

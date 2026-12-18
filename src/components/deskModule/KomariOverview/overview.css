@@ -111,9 +111,13 @@ small { display: none; color: var(--leon-ui-text-muted); font-size: 12px; }
   small { display: block; margin-bottom: 2px; }
 }
 
-.leon-layout-compact .pill { top: 1px; height: 28px; }
+/* Reserve only the shortfall before async data arrives. The first section
+   already provides 24px in compact mode or 28px on mobile. */
+.leon-layout-compact .komari-anchor { height: 10px; }
+.leon-layout-compact .pill { top: 3px; height: 28px; }
 
 @media (max-width: 640px) {
+  .komari-anchor { height: 6px; }
   .short { display: inline; }
   .long { display: none; }
   .pill { top: 3px; height: 28px; gap: 5px; padding-inline: 9px; font-size: 12px; }

@@ -3,9 +3,10 @@ import { computed, nextTick, ref } from 'vue'
 import { messages } from './messages'
 import { rate, safeOrigin, summary } from './summary'
 import { useOverview } from './useOverview'
-import { useAppStore } from '@/store'
+import { useAppStore, useAuthStore } from '@/store'
 
 const app = useAppStore()
+const auth = useAuthStore()
 const text = computed(() => messages[app.language] || messages['zh-CN'])
 const { enabled, hidden, overview, expanded, toggle } = useOverview()
 const counts = computed(() => summary(overview.value?.nodes ?? []))
@@ -36,8 +37,8 @@ function state(online: boolean | null) {
 </script>
 
 <template>
-  <div v-if="enabled" class="komari-anchor">
-    <button v-if="hidden" type="button" class="pill restore" :aria-label="text.show" :title="text.show" @click="toggle">
+  <div v-if="auth.userInfo?.role === 1" class="komari-anchor">
+    <button v-if="enabled && hidden" type="button" class="pill restore" :aria-label="text.show" :title="text.show" @click="toggle">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="M2 12Q12 -4 22 12Q12 28 2 12Z" />
         <circle cx="12" cy="12" r="3" />
