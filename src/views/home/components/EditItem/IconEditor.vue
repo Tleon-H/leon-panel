@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { NButton, NColorPicker, NInput, NModal, NRadio, NSwitch, NUpload, useMessage } from 'naive-ui'
-import type { UploadFileInfo } from 'naive-ui'
 import { computed, ref } from 'vue'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { t } from '@/locales'
-import { useAuthStore } from '@/store'
+import { useSessionImageUpload } from '@/hooks/useSessionImageUpload'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { type HomelabIconPreset, filterHomelabPresets } from '@/utils/icon/localIcons'
-import { apiRespErrMsg } from '@/utils/request/apiMessage'
 
 const props = defineProps<{
   itemIcon: Panel.ItemIcon | null
@@ -16,7 +14,6 @@ const emit = defineEmits<{
   (e: 'update:itemIcon', visible: Panel.ItemIcon): void // 定义修改父组件（prop内）的值的事件
 }>()
 const ms = useMessage()
-const authStore = useAuthStore()
 const showPublicIcons = ref(false)
 const showOwnIcons = ref(false)
 const presetKeyword = ref('')
@@ -97,25 +94,14 @@ function handleResetBackgroundColor() {
   handleChange()
 }
 
-const handleUploadFinish = ({
-  file,
-  event,
-}: {
-  file: UploadFileInfo
-  event?: ProgressEvent
-}) => {
-  const res = JSON.parse((event?.target as XMLHttpRequest).response)
-  if (res.code === 0) {
-    const imageUrl = res.data.imageUrl
-    itemIconInfo.value.src = imageUrl
-    emit('update:itemIcon', itemIconInfo.value || null)
-  }
-  else {
-    apiRespErrMsg(res)
-  }
-
-  return file
-}
+const iconUpload = useSessionImageUpload({
+  category: 'icon',
+  enabled: () => itemIconInfo.value.itemType === 2,
+  apply(src) {
+    itemIconInfo.value.src = src
+    handleChange()
+  },
+})
 
 function handleImageFitToggle(contain: boolean) {
   itemIconInfo.value.imageFit = contain ? 'contain' : 'cover'
@@ -229,16 +215,7 @@ function useOwnIcon(src: string) {
               :placeholder="$t('iconItem.inputIconUrlOrUpload')"
               @input="handleChange"
             />
-            <NUpload
-              action="/api/file/uploadImg"
-              :show-file-list="false"
-              name="imgfile"
-              :data="{ category: 'icon' }"
-              :headers="{
-                token: authStore.token as string,
-              }"
-              @finish="handleUploadFinish"
-            >
+            <NUpload v-bind="iconUpload">
               <NButton size="small">
                 {{ $t('iconItem.selectUpload') }}
               </NButton>

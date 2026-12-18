@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { UploadFileInfo } from 'naive-ui'
 import {
   NAlert,
   NButton,
@@ -20,6 +19,8 @@ import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
+import { useSessionImageUpload } from '@/hooks/useSessionImageUpload'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
@@ -307,7 +308,7 @@ watch(
 watch(
   () => panelState.panelConfig,
   (config) => {
-    if (!panelState.isCloudConfigReady)
+    if (!panelState.isCloudConfigReady || !homeSessionCurrent())
       return
     if (skipNextAutoSave) {
       skipNextAutoSave = false
@@ -585,25 +586,14 @@ function handleWallpaperUrlInput(src: string) {
   panelState.setWallpaperSource(src)
 }
 
-function handleUploadBackgroundFinish({
-  file,
-  event,
-}: {
-  file: UploadFileInfo
-  event?: ProgressEvent
-}) {
-  if (!panelState.isCloudConfigReady)
-    return file
-  const res = JSON.parse((event?.target as XMLHttpRequest).response)
-  if (res.code === 0 && res.data?.imageUrl) {
+const wallpaperUpload = useSessionImageUpload({
+  category: 'wallpaper',
+  enabled: () => isEditable.value,
+  apply(src) {
     pushUndoSnapshot()
-    panelState.setWallpaperSource(res.data.imageUrl)
-  }
-  else {
-    ms.error(t('common.uploadFail'))
-  }
-  return file
-}
+    panelState.setWallpaperSource(src)
+  },
+})
 
 function usePublicWallpaper(src: string) {
   pushUndoSnapshot()
@@ -623,8 +613,10 @@ function retryLoadCloudConfig() {
 
 function uploadCloud(silentSuccess = false): Promise<boolean> {
   clearSaveTimer()
+  if (!homeSessionCurrent())
+    return Promise.resolve(false)
   return panelState.savePanelConfigToCloud().then((result) => {
-    if (result.stale || result.blocked)
+    if (result.stale || result.blocked || !homeSessionCurrent())
       return false
     if (result.ok) {
       saveFailedMessage.value = ''
@@ -942,14 +934,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
               <span>{{ $t('apps.leonStudio.modular.navWallpaper') }}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <NUpload
-                action="/api/file/uploadImg"
-                :show-file-list="false"
-                name="imgfile"
-                :data="{ category: 'wallpaper' }"
-                :headers="{ token: authStore.token as string }"
-                @finish="handleUploadBackgroundFinish"
-              >
+              <NUpload v-bind="wallpaperUpload" :disabled="!isEditable">
                 <NButton size="tiny" secondary :disabled="!isEditable" data-testid="upload-wallpaper-btn">
                   <template #icon>
                     <SvgIcon icon="lucide:upload" class="text-[12px]" />
