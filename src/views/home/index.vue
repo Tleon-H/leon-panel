@@ -14,7 +14,8 @@ import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { useThemeMode } from '@/hooks/useTheme'
-import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { useAuthStore, usePanelState, useStudioStore, useUserStore } from '@/store'
+import { beginHomeSession, watchHomeSession } from '@/utils/auth/homeSession'
 import { DEFAULT_FOOTER_HTML } from '@/store/modules/panel/helper'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import NetworkButton from '@/components/network/NetworkButton.vue'
@@ -69,8 +70,19 @@ const ms = useMessage()
 const dialog = useDialog()
 const panelState = usePanelState()
 const authStore = useAuthStore()
-const network = provideNetworkMode()
 const studioStore = useStudioStore()
+const userStore = useUserStore()
+const session = beginHomeSession(authStore, () => {
+  // Discard in-memory state, never log out or persist defaults over the new login.
+  authStore.lockSession()
+  userStore.userInfo = {}
+  panelState.resetPanelConfig()
+  studioStore.resetRuntimeState()
+  setTitle(t('common.appName'))
+})
+const network = provideNetworkMode(session.current)
+
+onBeforeUnmount(watchHomeSession(session))
 
 const scrollContainerRef = ref<HTMLElement | undefined>(undefined)
 
@@ -272,6 +284,8 @@ const searchActive = ref(false)
 const activeMatchIndex = ref(-1)
 
 function openChosenAddress(method: 1 | 2 | 3, href: string, title?: string) {
+  if (!session.current())
+    return
   if (method === 1) {
     window.location.href = href
     return
@@ -408,7 +422,7 @@ function dropIssuedSnapshot(target: { identity: HomeSnapshotIdentity; epoch: num
 
 function confirmHomeAuth() {
   // 空令牌是公开访客，无效令牌会由服务端回退成访客。两种都要等这次 authInfo，不能跳过。
-  if (listState.disposed)
+  if (listState.disposed || !session.current())
     return
   const generation = view.authGeneration + 1
   const issuedHint = issuedSnapshotHint()
@@ -426,11 +440,15 @@ function confirmHomeAuth() {
     // A late authInfo must not write this tab's old login over a newer shared session.
     const current = !listState.disposed && view.authGeneration === generation
       && homeListIdentity(authStore.token) === tokenIdentity && network.authCurrent()
-    clearTarget = current && issuedHint && epochAtStart !== null
+    clearTarget = (current && issuedHint && epochAtStart !== null)
       ? { identity: issuedHint, epoch: epochAtStart }
       : null
     return current
   }).then((res) => {
+    if (res.code === 1000 || res.code === 1001)
+      dropIssuedSnapshot(clearTarget)
+    if (!session.current())
+      return
     applyHomeCache(receiveHomeViewAuth(view, {
       generation,
       tokenIdentity,
@@ -441,9 +459,9 @@ function confirmHomeAuth() {
     }))
     if (!listState.disposed && view.authGeneration === generation && homeListIdentity(authStore.token) === tokenIdentity)
       network.confirm(view.identity)
-    if (res.code === 1000 || res.code === 1001)
-      dropIssuedSnapshot(clearTarget)
   }).catch((error: unknown) => {
+    if (!session.current())
+      return
     applyHomeCache(receiveHomeViewAuth(view, {
       generation,
       tokenIdentity,
@@ -466,7 +484,7 @@ function retryHomeList() {
 }
 
 function requestHomeList(mode: 'refresh' | 'retry') {
-  if (listState.disposed)
+  if (listState.disposed || !session.current())
     return
   const identity = homeListIdentity(authStore.token)
   const begun = beginHomeListLoad(listState, identity, mode)
@@ -484,12 +502,17 @@ function requestHomeList(mode: 'refresh' | 'retry') {
   let clearTarget: { identity: HomeSnapshotIdentity; epoch: number } | null = null
   getGroupList<Common.ListResponse<ItemGroup[]>>(true, () => {
     const current = homeListRequestCurrent(listState, requestId, identity) && homeListIdentity(authStore.token) === identity
-    const snapshotIdentity = view.auth === 'confirmed' && view.identity ? view.identity : issuedHint
-    clearTarget = current && snapshotIdentity && epochAtStart !== null
+      && session.current()
+    const snapshotIdentity = (view.auth === 'confirmed' && view.identity) ? view.identity : issuedHint
+    clearTarget = (current && snapshotIdentity && epochAtStart !== null)
       ? { identity: snapshotIdentity, epoch: epochAtStart }
       : null
     return current
   }).then((res) => {
+    if (res.code === 1000 || res.code === 1001)
+      dropIssuedSnapshot(clearTarget)
+    if (!session.current())
+      return
     applyHomeCache(receiveHomeViewList(view, {
       requestId,
       tokenIdentity: identity,
@@ -498,9 +521,9 @@ function requestHomeList(mode: 'refresh' | 'retry') {
       epochNow: homeEpoch(),
       readCache: readCachedGroups,
     }))
-    if (res.code === 1000 || res.code === 1001)
-      dropIssuedSnapshot(clearTarget)
   }).catch((error: unknown) => {
+    if (!session.current())
+      return
     applyHomeCache(receiveHomeViewList(view, {
       requestId,
       tokenIdentity: identity,
@@ -513,7 +536,7 @@ function requestHomeList(mode: 'refresh' | 'retry') {
 
 function updateItemIconGroupByNet(itemIconGroupId: number, requestId = listState.generation) {
   getListByGroupId<Common.ListResponse<Panel.ItemInfo[]>>(itemIconGroupId).then((res) => {
-    if (res.code !== 0)
+    if (res.code !== 0 || !session.current())
       return
     const applied = acceptLoadedIcons({
       groups: items.value,
@@ -646,7 +669,7 @@ watch(settingModalShow, (visible) => {
 })
 
 watch(() => homeListIdentity(authStore.token), (identity, previous) => {
-  if (identity === previous || listState.disposed)
+  if (identity === previous || listState.disposed || authStore.sessionLocked)
     return
   desktopEditMode.value = false
   desktopEditSnapshot.value = null
@@ -662,6 +685,8 @@ watch(() => homeListIdentity(authStore.token), (identity, previous) => {
   // 正常的空令牌访客仍由 onMounted 确认；换成另一个非空令牌才在这里确认。
   if (!identity && previous)
     return
+  if (!session.current())
+    return
   confirmHomeAuth()
   panelState.updatePanelConfigByCloud()
   studioStore.loadFromCloud()
@@ -670,6 +695,8 @@ watch(() => homeListIdentity(authStore.token), (identity, previous) => {
 })
 
 onMounted(() => {
+  if (!session.current())
+    return
   window.addEventListener('keydown', handlePreviewKeydown)
   confirmHomeAuth()
   getList()

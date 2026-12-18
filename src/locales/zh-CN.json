@@ -537,6 +537,7 @@
     "noData": "暂无数据",
     "password": "密码",
     "refresh": "刷新",
+    "sessionChanged": "登录状态已更改，请刷新页面。",
     "refreshPage": "请刷新页面",
     "repeatLater": "请稍后重试",
     "reset": "重置",

@@ -95,7 +95,7 @@ export function getTitle(titile: string) {
 
 // 首页把同一次 authInfo 的结果交给缓存确认身份，所以这里把响应交回去。
 // 业务失败没有用户数据时不写入本地账号资料。
-export async function updateLocalUserInfo(sessionCurrent?: () => boolean) {
+export async function updateLocalUserInfo(sessionCurrent: () => boolean) {
   interface Req {
     user: User.Info
     visitMode: VisitMode

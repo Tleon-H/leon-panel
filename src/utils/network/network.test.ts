@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { storedSessionMatches as networkSessionMatches } from '../auth/homeSession.ts'
 import { AUTH_STORAGE_KEY, AUTH_TAB_LOGGED_OUT_KEY, removeStoredAuthState, writeStoredAuthState } from '../auth/sessionStorage.ts'
 import { resolveContextMenuChoice, resolvePrimaryItemOpen } from '../panel/contextMenu.ts'
 import { createNetworkSelector, parseNetworkConfig, recheckMs } from './detection.ts'
 import { migrateNetworkMode, modeKey, readMode } from './preference.ts'
-import { networkSessionMatches } from './session.ts'
 
 const policy = { trustedOrigin: 'https://panel.lan.test:8443', endpoint: 'https://check.lan.test/id', marker: 'sample_network_123' }
 const panel = 'https://panel.example.test'

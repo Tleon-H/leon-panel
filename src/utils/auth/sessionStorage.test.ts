@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { forgetAccount, rememberAccount, sanitizeAccountSession } from '../account/sessions.ts'
+import { beginHomeSession, homeSessionCurrent } from './homeSession.ts'
 import {
   AUTH_STORAGE_KEY,
   AUTH_TAB_LOGGED_OUT_KEY,
@@ -37,6 +38,66 @@ function memoryStorage(): StorageLike & { data: Map<string, string> } {
     },
   }
 }
+
+test('a stale home cancels existing work and cannot reactivate or erase a new shared login', () => {
+  const pair = { local: memoryStorage(), session: memoryStorage() }
+  const old = { token: 'first', userInfo: { id: 7, role: 1 }, remember: true, visitMode: 0 }
+  const member = { ...old, token: 'second', userInfo: { id: 8, role: 2 } }
+  for (const change of [member, { ...old, token: 'renewed' }, { ...old, userInfo: member.userInfo }, null]) {
+    writeStoredAuthState(old, pair)
+    const events: string[] = []
+    const view = beginHomeSession(old, () => events.push('locked'), pair)
+    view.signal.addEventListener('abort', () => events.push('abort'))
+    assert.equal(view.current(), true)
+    if (change)
+      writeStoredAuthState(change, pair)
+    else
+      removeStoredAuthState(pair)
+    assert.equal(view.current(), false)
+    assert.deepEqual(readStoredAuthState(pair), change)
+    view.dispose()
+    writeStoredAuthState(old, pair)
+    assert.equal(homeSessionCurrent(), false)
+    assert.deepEqual(events, ['abort', 'locked'])
+  }
+})
+
+test('an intentional local change invalidates old responses without blocking the next login', () => {
+  const pair = { local: memoryStorage(), session: memoryStorage() }
+  const auth = { token: 'first', userInfo: { id: 1, role: 1 }, remember: true, visitMode: 0 }
+  writeStoredAuthState(auth, pair)
+  const view = beginHomeSession(auth, () => assert.fail('local transition locked'), pair)
+  writeStoredAuthState({ ...auth, userInfo: { ...auth.userInfo, name: 'Changed' } }, pair)
+  assert.equal(view.current(), true)
+  auth.token = 'next'
+  writeStoredAuthState(auth, pair)
+  assert.equal(view.current(), false)
+  assert.equal(view.signal.aborted, true)
+  view.dispose()
+  assert.equal(homeSessionCurrent(), true)
+  assert.equal(view.current(), false)
+})
+
+test('temporary and explicitly signed-out tabs ignore shared login changes', () => {
+  const pair = { local: memoryStorage(), session: memoryStorage() }
+  const temp = { token: 'temporary', userInfo: { id: 8, role: 2 }, remember: false, visitMode: 0 }
+  const shared = { token: 'shared', userInfo: { id: 7, role: 1 }, remember: true, visitMode: 0 }
+  writeStoredAuthState(temp, pair)
+  const view = beginHomeSession(temp, () => assert.fail('shared login replaced temporary session'), pair)
+  writeStoredAuthState(shared, { local: pair.local })
+  assert.equal(view.current(), true)
+  removeStoredAuthState(pair, 'local')
+  assert.equal(view.current(), true)
+  view.dispose()
+  removeStoredAuthState(pair, 'session')
+  const guest = { token: null, userInfo: null, remember: true, visitMode: 1 }
+  const signedOut = beginHomeSession(guest, () => assert.fail('explicit logout ignored'), pair)
+  writeStoredAuthState(shared, { local: pair.local })
+  assert.equal(signedOut.current(), true)
+  writeStoredAuthState(guest, pair)
+  assert.deepEqual(readStoredAuthState({ local: pair.local }), shared)
+  signedOut.dispose()
+})
 
 test('remembered login writes AUTH_TOKEN to localStorage and clears this tab sessionStorage', () => {
   const local = memoryStorage()

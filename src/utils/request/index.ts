@@ -1,4 +1,5 @@
 import type { AxiosProgressEvent, AxiosResponse, GenericAbortSignal } from 'axios'
+import { CanceledError } from 'axios'
 import request from './axios'
 import { apiRespErrMsg, message } from './apiMessage'
 import { asRequestFailure } from './failure'
@@ -8,6 +9,7 @@ import { t } from '@/locales'
 import { useAppStore, useAuthStore } from '@/store'
 import { router } from '@/router'
 import { forgetStoredAccountToken } from '@/utils/account/storage'
+import { getHomeSession } from '@/utils/auth/homeSession'
 
 let loginMessageShow = false
 export interface HttpOption {
@@ -35,7 +37,11 @@ function http<T = any>(
 ) {
   const authStore = useAuthStore()
   const appStore = useAppStore()
+  const session = getHomeSession()
+  signal ??= session?.signal
   const successHandler = (res: AxiosResponse<Response<T>>) => {
+    if (session && !session.current())
+      throw new CanceledError('Home session changed')
     if (res.data.code === 0)
       return res.data
 
@@ -87,6 +93,8 @@ function http<T = any>(
   }
 
   const failHandler = (error: unknown) => {
+    if (session && !session.current())
+      throw new CanceledError('Home session changed')
     afterRequest?.()
     message.error(t('common.networkError'), {
       duration: 50000,

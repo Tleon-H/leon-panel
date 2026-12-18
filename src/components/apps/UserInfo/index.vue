@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
+import { isCancel } from 'axios'
 import { NButton, NCard, NDivider, NForm, NFormItem, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
 import { ref } from 'vue'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
@@ -11,6 +12,7 @@ import { forgetStoredAccountToken } from '@/utils/account/storage'
 import { RoundCardModal, SvgIcon } from '@/components/common/'
 import { updateInfo, updatePassword } from '@/api/system/user'
 import { updateLocalUserInfo } from '@/utils/cmn'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
 import { t } from '@/locales'
 
 const userStore = useUserStore()
@@ -73,6 +75,8 @@ async function logoutApi() {
   if (!token)
     return
   const result = await logoutToken(token)
+  if (!homeSessionCurrent())
+    return
   if (!result.revoked) {
     ms.error(result.message || t('settingUserInfo.logoutFailed'))
     return
@@ -89,16 +93,23 @@ async function logoutApi() {
   location.reload()// 强制刷新一下页面
 }
 
-function handleSaveInfo() {
-  updateInfo(nickName.value).then(({ code, msg }) => {
+async function handleSaveInfo() {
+  try {
+    const { code, msg } = await updateInfo(nickName.value)
+    if (!homeSessionCurrent())
+      return
     if (code === 0) {
-      updateLocalUserInfo()
+      await updateLocalUserInfo(homeSessionCurrent)
       isEditNickNameStatus.value = false
     }
     else {
       ms.error(`${t('common.editFail')}:${msg}`)
     }
-  })
+  }
+  catch (error) {
+    if (!isCancel(error))
+      throw error
+  }
 }
 
 function handleUpdatePassword(e: MouseEvent) {

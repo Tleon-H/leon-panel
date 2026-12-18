@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { getStorage, removeToken as hRemoveToken, setStorage } from './helper'
 import { VisitMode } from '@/enums/auth'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
 
 // interface SessionResponse {
 //   auth: boolean
@@ -24,38 +25,51 @@ function createDefaultState(): AuthState {
 }
 
 export const useAuthStore = defineStore('auth-store', {
-  state: (): AuthState => getStorage() || createDefaultState(),
+  state: () => ({ ...(getStorage() || createDefaultState()), sessionLocked: false }),
 
   actions: {
-    setToken(token: string, remember?: boolean) {
+    // Invalidate this document only. removeToken() would erase the other tab's login.
+    lockSession() {
+      this.$patch({ ...createDefaultState(), sessionLocked: true })
+    },
+
+    setToken(token: string, remember?: boolean, profile?: User.Info) {
+      if (!homeSessionCurrent())
+        return
       this.token = token
+      if (profile)
+        this.userInfo = profile
       if (remember !== undefined)
         this.remember = remember
-      this.saveStorage()
+      setStorage(this.$state)
     },
 
     setRemember(remember: boolean) {
+      if (!homeSessionCurrent())
+        return
       this.remember = remember
-      this.saveStorage()
+      setStorage(this.$state)
     },
 
     setUserInfo(userInfo: User.Info) {
+      if (!homeSessionCurrent())
+        return
       this.userInfo = userInfo
-      this.saveStorage()
+      setStorage(this.$state)
     },
 
     setVisitMode(visitMode: VisitMode) {
+      if (!homeSessionCurrent())
+        return
       this.visitMode = visitMode
-      this.saveStorage()
-    },
-
-    saveStorage() {
       setStorage(this.$state)
     },
 
     removeToken() {
+      if (!homeSessionCurrent())
+        return
       const wasRemembered = this.remember
-      this.$state = createDefaultState()
+      this.$patch(createDefaultState())
       hRemoveToken(wasRemembered)
     },
   },
