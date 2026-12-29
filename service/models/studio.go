@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -53,11 +54,19 @@ func readStudioRow(db *gorm.DB, userID uint, name string) (*ModuleConfig, error)
 	return row, nil
 }
 
+// Match JavaScript id.trim() === "" without changing nonblank IDs.
+// ECMAScript includes the BOM and excludes NEXT LINE from whitespace.
+func blankStudioID(id string) bool {
+	return strings.TrimFunc(id, func(r rune) bool {
+		return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
+	}) == ""
+}
+
 // Resolve missing and duplicate IDs in the same order as the frontend.
 func studioEntryID(entry any, index int, seen map[string]bool, prefix string) string {
 	obj, _ := entry.(map[string]any)
 	id, _ := obj["id"].(string)
-	if strings.TrimSpace(id) == "" || seen[id] {
+	if blankStudioID(id) || seen[id] {
 		id = fmt.Sprintf("%s-%d", prefix, index+1)
 		for seen[id] {
 			id += "-"
@@ -280,7 +289,7 @@ func studioNumbers(stored, previous, next any, field string) (any, error) {
 				id := studioEntryID(row, i, seen, prefix)
 				obj, _ := row.(map[string]any)
 				original, _ := obj["id"].(string)
-				if childList && (obj == nil || (strings.TrimSpace(original) != "" && original != id)) {
+				if childList && (obj == nil || (!blankStudioID(original) && original != id)) {
 					return nil, ErrStudioConflict
 				}
 				byID[id] = i

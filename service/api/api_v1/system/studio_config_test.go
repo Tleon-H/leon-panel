@@ -48,6 +48,61 @@ func TestStudioPreservesNumbersBeyondBrowserPrecision(t *testing.T) {
 	}
 }
 
+func TestStudioChildIDsMatchBrowserTrim(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, submitted string
+		conflict                  bool
+	}{
+		{"BOM", "\ufeff", "todo-2", false},
+		{"next line", "\u0085", "\u0085", false},
+		{"mixed whitespace", " \ufeff\t\u3000", "todo-2", false},
+		{"ordinary", "b", "b", false},
+		{"nonblank verbatim", " \ufeffB\u0085 ", " \ufeffB\u0085 ", false},
+		{"duplicate", "a", "a", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openModuleConfigDB(t)
+			// Delete A. The browser sends B's pre-deletion ID and a rounded number.
+			raw := fmt.Sprintf(`{"widgets":[{"id":"w","type":"todo","todoItems":[{"id":"a","text":"A"},{"id":%q,"text":"B","extra":9007199254740993}]}]}`, tc.original)
+			if err := db.Create(&models.ModuleConfig{UserId: 7, Name: studioName, ValueJson: raw}).Error; err != nil {
+				t.Fatal(err)
+			}
+			base := strings.ReplaceAll(raw, "9007199254740993", "9007199254740992")
+			next := fmt.Sprintf(`{"widgets":[{"id":"w","type":"todo","todoItems":[{"id":%q,"text":"B","extra":9007199254740992}]}]}`, tc.submitted)
+			body := fmt.Sprintf(`{"name":"%s","studioBase":%s,"value":%s}`, studioName, base, next)
+			api := ModuleConfigApi{}
+			res := performModuleConfig(t, api.Save, body, 7, 0, false)
+			var saved models.ModuleConfig
+			if err := db.Where("user_id=? AND name=?", 7, studioName).First(&saved).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.conflict {
+				if res["code"] != float64(models.StudioConflictCode) || saved.ValueJson != raw {
+					t.Fatalf("ambiguous write was not rejected: %v, %s", res, saved.ValueJson)
+				}
+				return
+			}
+			var value struct {
+				Widgets []struct {
+					TodoItems []struct {
+						ID, Text string
+						Extra    json.Number
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(saved.ValueJson), &value); err != nil {
+				t.Fatal(err)
+			}
+			if res["code"] != float64(0) || len(value.Widgets) != 1 || len(value.Widgets[0].TodoItems) != 1 {
+				t.Fatalf("unexpected deletion result: %v, %s", res, saved.ValueJson)
+			}
+			if item := value.Widgets[0].TodoItems[0]; item.ID != tc.submitted || item.Text != "B" || item.Extra != "9007199254740993" {
+				t.Fatalf("lost entry or precision: %v, %s", res, saved.ValueJson)
+			}
+		})
+	}
+}
+
 func TestStudioReadMissingAndInvalidAreDistinct(t *testing.T) {
 	db := openModuleConfigDB(t)
 	api := ModuleConfigApi{}
