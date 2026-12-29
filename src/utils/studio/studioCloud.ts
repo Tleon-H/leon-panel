@@ -6,6 +6,9 @@ function isObject(data: unknown): data is Record<string, unknown> {
   return !!data && typeof data === 'object' && !Array.isArray(data)
 }
 
+class AmbiguousWidgetEntries extends Error {}
+export const ambiguousWidgetEntries = -2
+
 // A successful missing row returns an explicit data: null. Missing payloads,
 // error envelopes and unrecognizable objects must not enable a full write.
 export function readStudioResponse(response: unknown) {
@@ -106,12 +109,13 @@ export function studioPayload(raw: unknown, draft: LeonStudioConfig, resetModula
           continue
         const rawEntries = old.raw[key] ?? []
         const previous = old.widget[key] ?? []
-        if (rawEntries.length !== previous.length)
-          throw new Error('Ambiguous widget entries')
+        if (rawEntries.length !== previous.length || new Set(entries.map(entry => entry.id)).size !== entries.length)
+          throw new AmbiguousWidgetEntries('Ambiguous widget entries')
         const rows = new Map(previous.map((entry, i) => [entry.id, { entry, raw: rawEntries[i] }]))
         changes[key] = entries.map((entry) => {
           const row = rows.get(entry.id)
-          return row ? { ...row.raw, ...changedFields(row.entry, entry) } : entry
+          // Persist the ID assigned on read, before deletion shifts positions.
+          return row ? { ...row.raw, id: entry.id, ...changedFields(row.entry, entry) } : entry
         })
       }
       return { ...old.raw, id: widget.id, ...changes }
@@ -552,8 +556,8 @@ export function createStudioWriter() {
         try {
           result = await write()
         }
-        catch {
-          result = failedWrite
+        catch (error) {
+          result = error instanceof AmbiguousWidgetEntries ? { code: ambiguousWidgetEntries, msg: '' } : failedWrite
         }
         if (!current())
           return staleWrite

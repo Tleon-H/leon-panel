@@ -54,11 +54,11 @@ func readStudioRow(db *gorm.DB, userID uint, name string) (*ModuleConfig, error)
 }
 
 // Resolve missing and duplicate IDs in the same order as the frontend.
-func studioEntryID(entry any, index int, seen map[string]bool) string {
+func studioEntryID(entry any, index int, seen map[string]bool, prefix string) string {
 	obj, _ := entry.(map[string]any)
 	id, _ := obj["id"].(string)
 	if strings.TrimSpace(id) == "" || seen[id] {
-		id = fmt.Sprintf("widget-%d", index+1)
+		id = fmt.Sprintf("%s-%d", prefix, index+1)
 		for seen[id] {
 			id += "-"
 		}
@@ -113,7 +113,7 @@ func studioWidgetIDs(value map[string]interface{}, legacy bool) (map[string]bool
 				}
 			}
 		}
-		if id := studioEntryID(widget, index, ids); !legacy && id != widget["id"] {
+		if id := studioEntryID(widget, index, ids, "widget"); !legacy && id != widget["id"] {
 			return nil, ErrStudioConfig
 		}
 	}
@@ -243,38 +243,71 @@ func matchesStudioTargets(want, actual map[string]any, targets []StudioTarget) b
 // The browser and the merge use float64. Reuse the locked row's exact JSON
 // numbers when their browser representation hasn't changed. Match entries
 // by ID so a reorder cannot swap two extensions that round to the same value.
-func studioNumbers(stored, next any) any {
+func studioNumbers(stored, previous, next any, field string) (any, error) {
+	if reflect.DeepEqual(previous, next) {
+		return stored, nil
+	}
 	switch old := stored.(type) {
-	case json.Number:
-		if n, err := old.Float64(); err == nil && next == n {
-			return old
-		}
 	case map[string]any:
 		if obj, ok := next.(map[string]any); ok {
+			prior := previous.(map[string]any)
 			out := maps.Clone(obj)
 			for key, value := range obj {
 				if before, exists := old[key]; exists {
-					out[key] = studioNumbers(before, value)
+					merged, err := studioNumbers(before, prior[key], value, key)
+					if err != nil {
+						return nil, err
+					}
+					out[key] = merged
 				}
 			}
-			return out
+			return out, nil
 		}
 	case []any:
 		if list, ok := next.([]any); ok {
+			prefix := "widget"
+			switch field {
+			case "todoItems":
+				prefix = "todo"
+			case "countdownEntries":
+				prefix = "cd"
+			}
+			childList := prefix != "widget"
+			prior := previous.([]any)
 			seen := make(map[string]bool)
-			byID := make(map[string]any)
+			byID := make(map[string]int)
 			for i, row := range old {
-				byID[studioEntryID(row, i, seen)] = row
+				id := studioEntryID(row, i, seen, prefix)
+				obj, _ := row.(map[string]any)
+				original, _ := obj["id"].(string)
+				if childList && (obj == nil || (strings.TrimSpace(original) != "" && original != id)) {
+					return nil, ErrStudioConflict
+				}
+				byID[id] = i
 			}
 			clear(seen)
 			out := make([]any, len(list))
 			for i, row := range list {
-				out[i] = studioNumbers(byID[studioEntryID(row, i, seen)], row)
+				id := studioEntryID(row, i, seen, prefix)
+				obj, _ := row.(map[string]any)
+				// An edited child list must carry the pre-edit IDs. Never
+				// infer them from positions after a deletion.
+				if childList && obj["id"] != id {
+					return nil, ErrStudioConflict
+				}
+				out[i] = row
+				if index, found := byID[id]; found {
+					merged, err := studioNumbers(old[index], prior[index], row, "")
+					if err != nil {
+						return nil, err
+					}
+					out[i] = merged
+				}
 			}
-			return out
+			return out, nil
 		}
 	}
-	return next
+	return next, nil
 }
 
 // Called inside the module or desktop transaction. SQLite rejects promotion
@@ -358,7 +391,10 @@ func SaveStudioInTx(tx *gorm.DB, config *ModuleConfig, base map[string]any, dele
 		if err := decoder.Decode(&stored); err != nil {
 			return ErrStudioConfig
 		}
-		value = studioNumbers(stored, config.Value)
+		value, err = studioNumbers(stored, previous, config.Value, "")
+		if err != nil {
+			return err
+		}
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {

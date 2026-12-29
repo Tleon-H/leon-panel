@@ -368,6 +368,7 @@
       "loadFailed": "小组件与外观设置读取失败，重试后可编辑。",
       "customLoadFailed": "自定义代码读取失败。",
       "unsavedWidgets": "小组件或桌面设置保存失败，修改仍在本页，请重试。",
+      "ambiguousEntries": "待办或倒计时中有重复或无效的条目，无法确定要修改的内容。未写入本次修改，请复制草稿并核对原始列表。",
       "unsavedClock": "问候语保存失败，修改仍在本页，请重试。",
       "unsavedStyles": "外观与布局保存失败，修改仍在本页，请重试。",
       "widgetLimit": "现有 {count} 个小组件，添加上限为 {limit} 个。已有内容会保留，可编辑或删除。",

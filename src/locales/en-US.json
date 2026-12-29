@@ -368,6 +368,7 @@
       "loadFailed": "Could not load widgets and style settings. Retry to edit.",
       "customLoadFailed": "Could not load custom code.",
       "unsavedWidgets": "Widget or desktop settings failed to save. Your changes are still here. Please retry.",
+      "ambiguousEntries": "Duplicate or invalid entries in a to-do list or countdown make this edit ambiguous. Nothing was saved. Copy your draft and check the original list.",
       "unsavedClock": "Greeting not saved. Your changes are still here. Please retry.",
       "unsavedStyles": "Style settings failed to save. Your changes are still here. Please retry.",
       "widgetLimit": "You have {count} widgets. The limit for adding widgets is {limit}. You can still edit or remove existing widgets.",

@@ -13,6 +13,7 @@ import {
   type StudioWriteScope,
   type WidgetAttempt,
   type WriteResult,
+  ambiguousWidgetEntries,
   confirmsStudioTargets,
   createStudioRetries,
   createStudioSnapshot,
@@ -98,6 +99,8 @@ export const useStudioStore = defineStore('leon-studio-store', {
   getters: {
     saveFailed: state => !!studioRetryScope(state.failures),
     saveIssue(state) {
+      if (Object.values(state.failures).includes(ambiguousWidgetEntries))
+        return 'apps.leonStudio.ambiguousEntries'
       if (Object.values(state.failures).includes(studioConflict))
         return 'apiErrorCode.1203'
       if ('full' in state.failures)

@@ -340,5 +340,67 @@ export async function exerciseOffline({ page, origin, db, record }) {
   await check(() => page.getByRole('button', { name: '×', exact: true }).nth(1).click())
   await openEntries()
   record('oversized legacy lists, text and extensions survive toggling, editing, clearing and deletion', true)
+
+  // These extensions round to the same Number in the browser. Check SQLite
+  // text directly, including a second edit without reloading the page.
+  for (const operation of ['delete', 'clear', 'countdown']) {
+    const todo = operation !== 'countdown'
+    const key = todo ? 'todoItems' : 'countdownEntries'
+    const prefix = todo ? 'todo' : 'cd'
+    const entries = ['first', 'second', 'third'].map((label, i) => ({
+      ...(todo ? { text: label, done: operation === 'clear' && !i } : { label }),
+      ...(operation === 'clear' && !i ? { id: 'first' } : {}),
+      extra: i === 1 ? 'precise' : 9007199254740992,
+    }))
+    const seed = JSON.stringify({ widgets: [{ id: 'w', type: todo ? 'todo' : 'countdown', [key]: entries }] })
+      .replace('"precise"', '9007199254740993')
+    db.prepare('UPDATE module_config SET value_json=? WHERE user_id=1 AND name=?').run(seed, name)
+    await page.reload()
+    if (operation !== 'delete') {
+      await id('home-open-settings').click()
+      await page.locator('.leon-starter-nav-item').filter({ hasText: '网络与小组件' }).click()
+    }
+    const submit = async (action) => {
+      const [result] = await Promise.all([page.waitForResponse(save), action()])
+      assert.equal((await result.json()).code, 0)
+      assert.deepEqual(read().widgets[0][key].map(row => row.id), [prefix + '-2', prefix + '-3'])
+      assert.deepEqual(rawRow().match(/900719925474099\d/g), ['9007199254740993', '9007199254740992'])
+      await wait(100)
+      assert.equal(await retry.count() + await retryLegacy.count(), 0)
+    }
+    if (operation === 'clear') {
+      await submit(() => page.getByRole('button', { name: '清理已完成' }).click())
+      await page.keyboard.press('Escape')
+      await page.locator('.leon-starter-pane').waitFor({ state: 'detached' })
+    }
+    else if (todo) {
+      await submit(() => page.locator('.leon-todo-del').first().click())
+    }
+    else {
+      await submit(() => page.getByRole('button', { name: '×', exact: true }).first().click())
+    }
+    if (todo) {
+      await submit(() => id('todo-item-toggle').first().click())
+      assert.equal(read().widgets[0][key][0].done, true)
+    }
+    else {
+      await page.getByPlaceholder(/项目名称/).first().fill('Changed')
+      await submit(() => id('studio-widget-save').click())
+      assert.equal(read().widgets[0][key][0].label, 'Changed')
+    }
+    record('anonymous children retain identity after ' + operation + ' and a second edit', true)
+  }
+  const duplicate = JSON.stringify({ widgets: [{
+    id: 'w', type: 'todo', todoItems: [{ id: 'same', text: 'One' }, { id: 'same', text: 'Two' }],
+  }] })
+  db.prepare('UPDATE module_config SET value_json=? WHERE user_id=1 AND name=?').run(duplicate, name)
+  await page.reload()
+  await add.waitFor()
+  trace.length = 0
+  await id('todo-item-toggle').first().click()
+  await page.getByText(/重复或无效的条目/).first().waitFor()
+  assert.deepEqual(trace, [])
+  assert.equal(rawRow(), duplicate)
+  record('ambiguous child edit blocked before dispatch, warning visible', true)
   page.off('request', observe)
 }

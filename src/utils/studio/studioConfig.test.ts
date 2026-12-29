@@ -198,6 +198,11 @@ test('an ambiguous list cannot silently lose a duplicate when edited, or block a
   const config = readStudioResponse({ code: 0, data: raw })!
   config.widgets[0].todoItems![0].done = true
   assert.throws(() => studioPayload(raw, config, false), /Ambiguous/)
+  const blocked = await createStudioWriter().enqueue(() => true, async () => {
+    studioPayload(raw, config, false)
+    return ok
+  })
+  assert.equal(blocked.code, -2)
   config.effects.clockGreeting = 'Hello'
   const commit = createStudioSnapshot(raw)
   const result = await commit(() => true, async () => null, async (_, value) => {
@@ -205,6 +210,40 @@ test('an ambiguous list cannot silently lose a duplicate when edited, or block a
     return ok
   }, config, false, 'clock')
   assert.equal(result.code, 0)
+})
+
+test('deleting anonymous rows commits their original IDs, verifies the echo and permits the next edit', async () => {
+  for (const kind of ['todo', 'countdown'] as const) {
+    const todo = kind === 'todo'
+    const field = todo ? 'todoItems' : 'countdownEntries'
+    const entries = ['A', 'B', 'C'].map((text, i) => todo
+      ? { text, done: i === 0, extra: i }
+      : { label: text, extra: i })
+    const raw = { widgets: [{ id: 'w', type: kind, [field]: entries }] }
+    const config = readStudioResponse({ code: 0, data: raw })!
+    const widget = config.widgets[0]
+    if (todo)
+      widget.todoItems = widget.todoItems!.filter(item => !item.done)
+    else
+      widget.countdownEntries!.shift()
+    const commit = createStudioSnapshot(raw)
+    for (const second of [false, true]) {
+      if (second) {
+        if (todo)
+          widget.todoItems![0].done = true
+        else
+          widget.countdownEntries![0].label = 'Changed'
+      }
+      const result = await commit(() => true, async () => null, async (_, value, base, targets, attempt) => {
+        const rows = (value.widgets as Record<string, { id: string; extra: number }[]>[])[0][field]
+        assert.deepEqual(rows.map(row => [row.id, row.extra]), [[todo ? 'todo-2' : 'cd-2', 1], [todo ? 'todo-3' : 'cd-3', 2]])
+        assert.equal(confirmsStudioTargets(value, structuredClone(value), targets, attempt), true)
+        assert.notDeepEqual(base, value)
+        return ok
+      }, structuredClone(config), false, 'full')
+      assert.equal(result.code, 0)
+    }
+  }
 })
 
 test('only successful no-record responses enable safe defaults, failed reads stay blocked', () => {
