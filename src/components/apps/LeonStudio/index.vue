@@ -1,35 +1,38 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   NAlert,
   NButton,
   NCard,
   NInput,
-  NInputGroup,
   NInputNumber,
   NPopconfirm,
   NSelect,
-  NSlider,
   NSwitch,
   NTabPane,
   NTabs,
   NTag,
   useMessage,
 } from 'naive-ui'
+import StudioSaveStatus from './StudioSaveStatus.vue'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
 import { SvgIcon } from '@/components/common'
 import NetworkSettings from '@/components/network/NetworkSettings.vue'
 import { t } from '@/locales'
-import { useAuthStore, usePanelState, useStudioStore } from '@/store'
-import { type PanelLayoutMode, shouldAutoSavePanelConfig } from '@/utils/panel/appearance'
-import { maxWidthControlValue, maxWidthFromControl } from '@/utils/panel/maxWidth'
+import { useAuthStore, useStudioStore } from '@/store'
+import type { StudioTarget } from '@/utils/studio/studioCloud'
 import {
   type CustomCodeSnippet,
   type CustomSnippetType,
+  MAX_CUSTOM_SNIPPETS,
+  MAX_SNIPPET_LENGTH,
+  MAX_SNIPPET_NAME_LENGTH,
 } from '@/utils/studio/customCode'
 import {
   type DesktopWidgetItem,
   type DesktopWidgetType,
   MAX_COUNTDOWN_ENTRIES,
+  MAX_DESKTOP_WIDGETS,
   WIDGET_CATALOG,
   createDesktopWidget,
   formatIsoDateLocal,
@@ -38,24 +41,10 @@ import {
 
 const ms = useMessage()
 const authStore = useAuthStore()
-const panelState = usePanelState()
 const studioStore = useStudioStore()
-const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwitchStarterApp', undefined)
 
 const isAdmin = computed(() => authStore.userInfo?.role === 1)
-const isEditable = computed(() => panelState.isCloudConfigReady)
-const activeTab = ref((studioStore.safeMode && isAdmin.value) ? 'customCode' : 'layout')
-
-const layoutModeOptions: Array<{ label: string; value: PanelLayoutMode }> = [
-  { label: t('apps.leonStudio.layoutStandard'), value: 'standard' },
-  { label: t('apps.leonStudio.layoutCompact'), value: 'compact' },
-  { label: t('apps.leonStudio.layoutDock'), value: 'dock' },
-]
-
-const maxWidthUnitOption = [
-  { label: 'px', value: 'px' },
-  { label: '%', value: '%' },
-]
+const activeTab = ref((studioStore.safeMode && isAdmin.value) ? 'customCode' : 'widgets')
 
 // Custom CSS/JS snippet editor
 const newSnippetName = ref('')
@@ -63,87 +52,34 @@ const newSnippetType = ref<CustomSnippetType>('css')
 const newSnippetCode = ref('')
 const savingCode = ref(false)
 const savingStudio = ref(false)
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-const mountedToken = authStore.token || ''
-
-function clearSaveTimer() {
-  if (saveTimer !== null) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-  }
-}
-
-function syncPanelConfigToCloud(silent = true) {
-  clearSaveTimer()
-  panelState.savePanelConfigToCloud().then((res) => {
-    if (res.ok && !silent)
-      ms.success(t('common.saveSuccess'))
-    else if (!res.ok && !res.stale && !res.blocked && res.msg)
-      ms.error(res.msg)
-  })
-}
-
-watch(
-  () => panelState.panelConfig,
-  (config) => {
-    if (!panelState.isCloudConfigReady)
-      return
-    if (!shouldAutoSavePanelConfig(config, panelState.lastSyncedPanelJson ?? null))
-      return
-    panelState.recordState()
-    clearSaveTimer()
-    saveTimer = setTimeout(() => {
-      saveTimer = null
-      if (!panelState.isCloudConfigReady || !shouldAutoSavePanelConfig(panelState.panelConfig, panelState.lastSyncedPanelJson ?? null))
-        return
-      syncPanelConfigToCloud(true)
-    }, 450)
-  },
-  { deep: true },
-)
+let mounted = true
+onBeforeUnmount(() => {
+  mounted = false
+})
 
 onMounted(() => {
-  if (authStore.token && panelState.cloudConfigState === 'idle')
-    panelState.updatePanelConfigByCloud()
-  if (!studioStore.loaded)
+  if (!studioStore.loaded && !studioStore.loadFailed)
     studioStore.loadFromCloud()
   if (studioStore.safeMode && isAdmin.value)
     activeTab.value = 'customCode'
 })
 
-onBeforeUnmount(() => {
-  const hadTimer = saveTimer !== null
-  clearSaveTimer()
-  if (
-    hadTimer
-    && panelState.isCloudConfigReady
-    && (authStore.token || '') === mountedToken
-    && shouldAutoSavePanelConfig(panelState.panelConfig, panelState.lastSyncedPanelJson ?? null)
-  )
-    syncPanelConfigToCloud(true)
-})
-
-function handleLayoutModeChange(mode: PanelLayoutMode) {
-  if (!isEditable.value)
+async function persistStudio(scope: 'full' | 'retry' = 'full', fields?: StudioTarget[]) {
+  if (!studioStore.loaded || !homeSessionCurrent())
     return
-  panelState.panelConfig.layoutMode = mode
-}
-
-function updateMaxWidth(value: number | null) {
-  if (!isEditable.value)
-    return
-  panelState.panelConfig.maxWidth = maxWidthFromControl(value)
-}
-
-async function persistStudio() {
   savingStudio.value = true
   try {
-    const res = await studioStore.saveStudioConfig()
-    if (res.code === 0)
+    const res = await studioStore.saveStudioConfig(scope, fields)
+    if (res.stale || !homeSessionCurrent())
+      return
+    if (res.code !== 0)
+      ms.error(t('common.saveFail'))
+    else if (mounted && !studioStore.saveFailed)
       ms.success(t('common.saveSuccess'))
-    else
-      ms.error(res.msg || t('common.failed'))
+  }
+  catch {
+    if (homeSessionCurrent())
+      ms.error(t('common.saveFail'))
   }
   finally {
     savingStudio.value = false
@@ -151,8 +87,10 @@ async function persistStudio() {
 }
 
 function addWidget(type: DesktopWidgetType) {
+  if (!studioStore.canAddWidget || !homeSessionCurrent())
+    return
   studioStore.config.widgets.push(createDesktopWidget(type))
-  persistStudio()
+  persistStudio('full', [])
 }
 
 function moveWidget(index: number, delta: number) {
@@ -163,12 +101,12 @@ function moveWidget(index: number, delta: number) {
   const [item] = list.splice(index, 1)
   list.splice(target, 0, item)
   studioStore.config.widgets = list
-  persistStudio()
+  persistStudio('full', [])
 }
 
 function removeWidget(index: number) {
   studioStore.config.widgets.splice(index, 1)
-  persistStudio()
+  persistStudio('full', [])
 }
 
 function addCountdownEntry(widget: DesktopWidgetItem) {
@@ -183,21 +121,21 @@ function addCountdownEntry(widget: DesktopWidgetItem) {
     label: t('apps.leonStudio.countdownDefaultLabel'),
     targetDate: formatIsoDateLocal(nextMonth),
   })
-  persistStudio()
+  persistStudio('full', [{ section: 'widgets', widgetId: widget.id, field: 'countdownEntries' }])
 }
 
 function removeCountdownEntry(widget: DesktopWidgetItem, entryIdx: number) {
   if (!Array.isArray(widget.countdownEntries))
     return
   widget.countdownEntries.splice(entryIdx, 1)
-  persistStudio()
+  persistStudio('full', [{ section: 'widgets', widgetId: widget.id, field: 'countdownEntries' }])
 }
 
 function clearCompletedTodos(widget: DesktopWidgetItem) {
   if (!Array.isArray(widget.todoItems))
     return
   widget.todoItems = widget.todoItems.filter(item => !item.done)
-  persistStudio()
+  persistStudio('full', [{ section: 'widgets', widgetId: widget.id, field: 'todoItems' }])
 }
 
 function validateIframeField(widget: DesktopWidgetItem) {
@@ -206,15 +144,21 @@ function validateIframeField(widget: DesktopWidgetItem) {
 }
 
 async function persistCustomCode() {
-  if (!isAdmin.value)
+  if (!isAdmin.value || !studioStore.customLoaded || !homeSessionCurrent())
     return
   savingCode.value = true
   try {
     const res = await studioStore.saveCustomCode(studioStore.customCode.snippets)
-    if (res.code === 0)
+    if (res.stale || !homeSessionCurrent())
+      return
+    if (res.code !== 0)
+      ms.error(t('common.saveFail'))
+    else if (mounted)
       ms.success(t('common.saveSuccess'))
-    else
-      ms.error(res.msg || t('common.failed'))
+  }
+  catch {
+    if (homeSessionCurrent())
+      ms.error(t('common.saveFail'))
   }
   finally {
     savingCode.value = false
@@ -222,7 +166,9 @@ async function persistCustomCode() {
 }
 
 function addCustomSnippet() {
-  if (!isAdmin.value)
+  if (!isAdmin.value || !studioStore.customLoaded || !homeSessionCurrent())
+    return
+  if (studioStore.customCode.snippets.length >= MAX_CUSTOM_SNIPPETS)
     return
   if (!newSnippetName.value.trim() || !newSnippetCode.value.trim()) {
     ms.warning(t('apps.leonStudio.snippetFieldsRequired'))
@@ -243,7 +189,7 @@ function addCustomSnippet() {
 }
 
 function removeCustomSnippet(index: number) {
-  if (!isAdmin.value)
+  if (!isAdmin.value || !studioStore.customLoaded || !homeSessionCurrent())
     return
   studioStore.customCode.snippets.splice(index, 1)
   persistCustomCode()
@@ -256,185 +202,8 @@ function removeCustomSnippet(index: number) {
       {{ $t('apps.leonStudio.safeModeActiveNotice') }}
     </NAlert>
 
-    <div
-      v-if="switchStarterApp"
-      class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-300/50 dark:border-zinc-700/70 bg-slate-100/60 dark:bg-zinc-800/50 text-xs"
-    >
-      <span class="opacity-80">{{ $t('apps.leonStudio.layoutRedirectTip') }}</span>
-      <NButton size="tiny" type="primary" secondary @click="switchStarterApp?.('Style')">
-        <template #icon>
-          <SvgIcon icon="lucide:palette" class="text-[12px]" />
-        </template>
-        {{ $t('apps.leonStudio.gotoVisualStudio') }}
-      </NButton>
-    </div>
-
+    <StudioSaveStatus :busy="savingStudio" @retry="persistStudio('retry')" />
     <NTabs v-model:value="activeTab" type="line">
-      <!-- TAB 1: 页面布局、间距与顶栏模块 -->
-      <NTabPane name="layout" :tab="$t('apps.leonStudio.tabLayout')">
-        <div class="space-y-3">
-          <NCard size="small">
-            <div class="mb-3">
-              <div class="font-bold text-sm">
-                {{ $t('apps.leonStudio.layoutModeTitle') }}
-              </div>
-              <div class="text-xs opacity-70 mt-0.5">
-                {{ $t('apps.leonStudio.layoutModeDesc') }}
-              </div>
-            </div>
-
-            <div class="space-y-3">
-              <NSelect
-                :value="panelState.panelConfig.layoutMode || 'standard'"
-                :options="layoutModeOptions"
-                :disabled="!isEditable"
-                data-testid="layout-mode-select"
-                @update:value="handleLayoutModeChange"
-              />
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs opacity-80 shrink-0">{{ $t('apps.baseSettings.maxWidth') }}</span>
-                  <NInputGroup class="w-auto">
-                    <NInputNumber
-                      :value="maxWidthControlValue(panelState.panelConfig.maxWidth)"
-                      size="small"
-                      :disabled="!isEditable"
-                      :show-button="false"
-                      style="width: 96px;"
-                      placeholder="1200"
-                      @update:value="updateMaxWidth"
-                    />
-                    <NSelect
-                      v-model:value="panelState.panelConfig.maxWidthUnit"
-                      :disabled="!isEditable"
-                      style="width: 72px;"
-                      :options="maxWidthUnitOption"
-                      size="small"
-                    />
-                  </NInputGroup>
-                </div>
-
-                <div class="flex items-center gap-2.5">
-                  <span class="text-xs opacity-80 shrink-0">{{ $t('apps.baseSettings.leftRightMargin') }}</span>
-                  <NSlider v-model:value="panelState.panelConfig.marginX" :disabled="!isEditable" class="flex-1" :step="1" :max="100" />
-                  <span class="text-xs font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.marginX ?? 10 }}</span>
-                </div>
-
-                <div class="flex items-center gap-2.5">
-                  <span class="text-xs opacity-80 shrink-0">{{ $t('apps.baseSettings.topMargin') }} (%)</span>
-                  <NSlider v-model:value="panelState.panelConfig.marginTop" :disabled="!isEditable" class="flex-1" :step="1" :max="50" />
-                  <span class="text-xs font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.marginTop ?? 0 }}%</span>
-                </div>
-
-                <div class="flex items-center gap-2.5">
-                  <span class="text-xs opacity-80 shrink-0">{{ $t('apps.baseSettings.bottomMargin') }} (%)</span>
-                  <NSlider v-model:value="panelState.panelConfig.marginBottom" :disabled="!isEditable" class="flex-1" :step="1" :max="50" />
-                  <span class="text-xs font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.marginBottom ?? 0 }}%</span>
-                </div>
-              </div>
-            </div>
-          </NCard>
-
-          <NCard size="small">
-            <div class="mb-3">
-              <div class="font-bold text-sm">
-                {{ $t('apps.leonStudio.headerModulesTitle') }}
-              </div>
-              <div class="text-xs opacity-70 mt-0.5">
-                {{ $t('apps.leonStudio.headerModulesDesc') }}
-              </div>
-            </div>
-
-            <div class="space-y-3 text-xs">
-              <div>
-                <div class="font-semibold mb-1 opacity-85">
-                  LOGO · {{ $t('apps.baseSettings.textContent') }}
-                </div>
-                <NInput
-                  v-model:value="panelState.panelConfig.logoText"
-                  :disabled="!isEditable"
-                  size="small"
-                  show-count
-                  :maxlength="20"
-                />
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <div class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.clock') }} · {{ $t('apps.baseSettings.clockSecondShow') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.clockShowSecond" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div class="leon-toggle-row">
-                  <span>{{ $t('apps.leonStudio.fxEnhancedClock') }}</span>
-                  <NSwitch v-model:value="studioStore.config.effects.enhancedClock" size="small" @update:value="persistStudio" />
-                </div>
-
-                <div class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.searchBar') }} · {{ $t('common.show') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.searchBoxShow" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div v-if="panelState.panelConfig.searchBoxShow" class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.searchBarSearchItem') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.searchBoxSearchIcon" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.systemMonitorStatus') }} · {{ $t('common.show') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.systemMonitorShow" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div v-if="panelState.panelConfig.systemMonitorShow" class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.systemMonitorStatus') }} · {{ $t('apps.baseSettings.showTitle') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.systemMonitorShowTitle" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div v-if="panelState.panelConfig.systemMonitorShow" class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.publicVisitModeShow') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.systemMonitorPublicVisitModeShow" :disabled="!isEditable" size="small" />
-                </div>
-
-                <div class="leon-toggle-row">
-                  <span>{{ $t('apps.baseSettings.netModeChangeButtonShow') }}</span>
-                  <NSwitch v-model:value="panelState.panelConfig.netModeChangeButtonShow" :disabled="!isEditable" size="small" />
-                </div>
-              </div>
-
-              <div v-if="studioStore.config.effects.enhancedClock" class="pt-1 space-y-1.5">
-                <div class="font-semibold opacity-85">
-                  {{ $t('apps.leonStudio.fxClockGreeting') }}
-                </div>
-                <div class="flex gap-2">
-                  <NInput
-                    v-model:value="studioStore.config.effects.clockGreeting"
-                    size="small"
-                    :placeholder="$t('apps.leonStudio.fxClockGreetingPlaceholder')"
-                  />
-                  <NButton size="small" type="primary" :loading="savingStudio" @click="persistStudio">
-                    {{ $t('common.save') }}
-                  </NButton>
-                </div>
-              </div>
-
-              <div class="pt-1">
-                <div class="font-semibold mb-1 opacity-85">
-                  {{ $t('apps.baseSettings.customFooter') }}
-                </div>
-                <NInput
-                  v-model:value="panelState.panelConfig.footerHtml"
-                  :disabled="!isEditable"
-                  type="textarea"
-                  :rows="2"
-                  clearable
-                />
-              </div>
-            </div>
-          </NCard>
-        </div>
-      </NTabPane>
-
       <NTabPane name="network" :tab="$t('network.title')">
         <NetworkSettings />
       </NTabPane>
@@ -445,6 +214,9 @@ function removeCustomSnippet(index: number) {
           <div class="text-xs font-semibold mb-2 opacity-80">
             {{ $t('apps.leonStudio.widgetPickerTitle') }}
           </div>
+          <NAlert v-if="studioStore.loaded && !studioStore.canAddWidget" class="mb-2" type="warning" data-testid="studio-widget-limit">
+            {{ $t('apps.leonStudio.widgetLimit', { limit: MAX_DESKTOP_WIDGETS, count: studioStore.config.widgets.length }) }}
+          </NAlert>
           <div class="grid grid-cols-2 sm:grid-cols-5 gap-2" data-testid="visual-widget-picker">
             <button
               v-for="item in WIDGET_CATALOG"
@@ -452,6 +224,7 @@ function removeCustomSnippet(index: number) {
               type="button"
               class="leon-widget-picker-card"
               :data-testid="`widget-picker-${item.type}`"
+              :disabled="!studioStore.canAddWidget"
               @click="addWidget(item.type)"
             >
               <div class="flex items-center justify-between gap-1 w-full">
@@ -471,18 +244,18 @@ function removeCustomSnippet(index: number) {
           </div>
         </div>
 
-        <div v-if="studioStore.config.widgets.length === 0" class="p-6 text-center text-xs opacity-65 border border-dashed rounded-lg">
+        <div v-if="studioStore.loaded && studioStore.config.widgets.length === 0" class="p-6 text-center text-xs opacity-65 border border-dashed rounded-lg">
           {{ $t('apps.leonStudio.widgetsEmpty') }}
         </div>
 
         <div class="space-y-3">
           <NCard v-for="(widget, idx) in studioStore.config.widgets" :key="widget.id" size="small">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <NTag size="small" type="info">
                   {{ widget.type.toUpperCase() }}
                 </NTag>
-                <NInput v-model:value="widget.title" size="tiny" style="width: 150px;" :placeholder="$t('common.title')" />
+                <NInput v-model:value="widget.title" data-testid="studio-widget-title" @update:value="studioStore.noteStudioEdit('widgets', 'title', widget.id)" size="tiny" style="width: 150px;" :placeholder="$t('common.title')" />
                 <NSwitch v-model:value="widget.enabled" size="small" />
               </div>
               <div class="flex items-center gap-1">
@@ -557,7 +330,7 @@ function removeCustomSnippet(index: number) {
             </div>
 
             <div v-else-if="widget.type === 'memo'" class="mt-2">
-              <NInput v-model:value="widget.content" type="textarea" :rows="3" :placeholder="$t('apps.leonStudio.widgetMemoPlaceholder')" />
+              <NInput v-model:value="widget.content" type="textarea" @update:value="studioStore.noteStudioEdit('widgets', 'content', widget.id)" :rows="3" :placeholder="$t('apps.leonStudio.widgetMemoPlaceholder')" />
             </div>
 
             <div v-else-if="widget.type === 'iframe'" class="mt-2 flex flex-wrap gap-2 items-center">
@@ -589,7 +362,7 @@ function removeCustomSnippet(index: number) {
           </NCard>
 
           <div v-if="studioStore.config.widgets.length > 0" class="flex justify-end">
-            <NButton type="primary" size="small" :loading="savingStudio" @click="persistStudio">
+            <NButton type="primary" size="small" :loading="savingStudio" data-testid="studio-widget-save" @click="persistStudio()">
               {{ $t('common.save') }}
             </NButton>
           </div>
@@ -602,12 +375,25 @@ function removeCustomSnippet(index: number) {
           {{ $t('apps.leonStudio.customCodeNotice') }}
         </NAlert>
 
-        <NCard size="small" class="mb-3">
+        <NAlert v-if="studioStore.customLoadFailed" type="error">
+          {{ $t('apps.leonStudio.customLoadFailed') }}
+          <NButton size="tiny" :loading="studioStore.loading" @click="studioStore.loadFromCloud()">
+            {{ $t('common.retry') }}
+          </NButton>
+        </NAlert>
+        <NAlert v-if="studioStore.customSaveFailed" type="warning">
+          {{ $t('common.saveFail') }}
+          <NButton size="tiny" :loading="savingCode" @click="persistCustomCode">
+            {{ $t('common.retry') }}
+          </NButton>
+        </NAlert>
+
+        <NCard v-if="studioStore.customLoaded" size="small" class="mb-3">
           <div class="font-bold text-xs mb-2">
             {{ $t('apps.leonStudio.addSnippetTitle') }}
           </div>
           <div class="flex flex-wrap gap-2 mb-2">
-            <NInput v-model:value="newSnippetName" size="small" style="flex: 1; min-width: 160px;" :placeholder="$t('apps.leonStudio.snippetNamePlaceholder')" />
+            <NInput v-model:value="newSnippetName" :maxlength="MAX_SNIPPET_NAME_LENGTH" size="small" style="flex: 1; min-width: 160px;" :placeholder="$t('apps.leonStudio.snippetNamePlaceholder')" />
             <NSelect
               v-model:value="newSnippetType"
               size="small"
@@ -617,13 +403,17 @@ function removeCustomSnippet(index: number) {
           </div>
           <NInput
             v-model:value="newSnippetCode"
+            :maxlength="MAX_SNIPPET_LENGTH"
             type="textarea"
             :rows="5"
             class="font-mono"
             :placeholder="newSnippetType === 'css' ? '/* Custom CSS */' : '// Custom JS'"
           />
           <div class="flex justify-end mt-2">
-            <NButton type="primary" size="small" :loading="savingCode" @click="addCustomSnippet">
+            <NTag v-if="studioStore.customCode.snippets.length >= MAX_CUSTOM_SNIPPETS" type="warning">
+              {{ studioStore.customCode.snippets.length }} / {{ MAX_CUSTOM_SNIPPETS }}
+            </NTag>
+            <NButton type="primary" size="small" :disabled="studioStore.customCode.snippets.length >= MAX_CUSTOM_SNIPPETS" :loading="savingCode" @click="addCustomSnippet">
               {{ $t('common.add') }}
             </NButton>
           </div>
@@ -632,11 +422,11 @@ function removeCustomSnippet(index: number) {
         <div class="space-y-3">
           <NCard v-for="(snippet, idx) in studioStore.customCode.snippets" :key="snippet.id" size="small">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <NTag size="small" :type="snippet.type === 'css' ? 'info' : 'warning'">
                   {{ snippet.type.toUpperCase() }}
                 </NTag>
-                <NInput v-model:value="snippet.name" size="tiny" style="width: 180px;" />
+                <NInput v-model:value="snippet.name" :maxlength="MAX_SNIPPET_NAME_LENGTH" size="tiny" style="width: 180px;" />
                 <NSwitch v-model:value="snippet.enabled" size="small" @update:value="persistCustomCode" />
               </div>
               <NPopconfirm @positive-click="removeCustomSnippet(idx)">
@@ -648,7 +438,7 @@ function removeCustomSnippet(index: number) {
                 {{ $t('common.deleteConfirm') }}
               </NPopconfirm>
             </div>
-            <NInput v-model:value="snippet.code" type="textarea" :rows="4" class="font-mono" />
+            <NInput v-model:value="snippet.code" :maxlength="MAX_SNIPPET_LENGTH" type="textarea" :rows="4" class="font-mono" />
           </NCard>
 
           <div v-if="studioStore.customCode.snippets.length > 0" class="flex justify-end">
@@ -663,17 +453,6 @@ function removeCustomSnippet(index: number) {
 </template>
 
 <style scoped>
-.leon-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(148, 163, 184, 0.04);
-}
-
 .leon-widget-picker-card {
   display: flex;
   flex-direction: column;
@@ -688,7 +467,12 @@ function removeCustomSnippet(index: number) {
   transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
 }
 
-.leon-widget-picker-card:hover,
+.leon-widget-picker-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.leon-widget-picker-card:hover:not(:disabled),
 .leon-widget-picker-card:focus-visible {
   outline: none;
   border-color: var(--leon-ui-primary, #0ea5e9);

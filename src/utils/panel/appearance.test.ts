@@ -26,6 +26,7 @@ import {
   normalizePanelAppearance,
   parseCssColor,
   parseThemePackJson,
+  presetFields,
   resolveAccessibleTextColor,
   resolveCardAppearance,
   resolveCardIconInk,
@@ -395,10 +396,16 @@ test('preview isolation, persistence, and account switch wiring stay intact', ()
   assert.match(home, /position:\s*relative;\s*overflow:\s*hidden;/)
   assert.match(home, /panelState\.cancelAppearancePreview\(\)/)
   assert.match(home, /panelState\.updatePanelConfigByCloud\(\)/)
-  assert.match(home, /panelState\.savePanelConfigToCloud\(\)/)
+  assert.match(home, /panelState\.saveAppearancePreview\(/)
   assert.match(login, /panelState\.removeState\(\)/)
-  assert.match(style, /shouldAutoSavePanelConfig\(/)
-  assert.match(style, /panelState\.savePanelConfigToCloud\(\)/)
+  const panelSave = source('src/hooks/usePanelSave.ts')
+  assert.match(style, /usePanelSave\(\)/)
+  assert.equal(style.match(/usePanelSave\(\)/g)?.length, 1)
+  assert.doesNotMatch(source('src/components/apps/LeonStudio/index.vue'), /usePanelSave|panelConfig/)
+  assert.doesNotMatch(source('src/components/apps/Style/PageLayout.vue'), /usePanelSave/)
+  assert.match(source('src/components/apps/Style/PageLayout.vue'), /panel\.panelConfig\.maxWidth/)
+  assert.match(panelSave, /shouldAutoSavePanelConfig\(/)
+  assert.match(panelSave, /panel\.savePanelConfigToCloud\(\)/)
   assert.match(style, /appearance-presets-card/)
   assert.match(style, /preset-scope-wallpaper/)
   assert.match(style, /preset-scope-cardStyle/)
@@ -482,9 +489,9 @@ test('changing wallpaper source centralized helper updates wallpaperTone appropr
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
   let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
+  const promise = new Promise<T>((_resolve, _reject) => {
+    resolve = _resolve
+    reject = _reject
   })
   return { promise, resolve, reject }
 }
@@ -513,6 +520,474 @@ function createDefaultTestConfig(): AppearancePanelConfig {
   delete cfg.wallpaperTone
   return cfg
 }
+
+test('ordinary undo restores only the changed keys of every preset and checkbox combination', async () => {
+  for (const id of APPEARANCE_PRESET_IDS) {
+    for (let mask = 1; mask < 8; mask++) {
+      const scopes = { wallpaper: !!(mask & 1), cardStyle: !!(mask & 2), iconStyle: !!(mask & 4) }
+      const initial = {
+        ...legacyConfig(),
+        iconTextInfoHideDescription: true,
+        iconTextIconHideTitle: true,
+        iconMonochrome: true,
+        custom: [0, null, false],
+      }
+      const record: Record<string, unknown> = structuredClone(initial)
+      const writes: string[][] = []
+      const controller = createPanelCloudController<AppearancePanelConfig>({
+        getToken: () => 'demo',
+        getUserId: () => 1,
+        createDefaultConfig: createDefaultTestConfig,
+        fetchCloudConfig: async () => ({ code: 0, data: { panel: structuredClone(initial) } }),
+        pushCloudConfig: async (panel, _current, change) => {
+          writes.push(change.panelFields)
+          for (const key of change.panelFields) {
+            if (key in panel)
+              record[key] = panel[key as keyof AppearancePanelConfig]
+            else
+              delete record[key]
+          }
+          return { code: 0, data: { panel: { ...record } } }
+        },
+      })
+      await controller.loadFromCloud()
+      const before = structuredClone(controller.state.panelConfig)
+      controller.applyPreset(id, scopes)
+      const undo = controller.captureStyleUndo(before, presetFields(id, scopes))
+      assert.equal((await controller.saveToCloud()).ok, true)
+      const expected = Object.keys(record).filter(key => record[key] !== (initial as Record<string, unknown>)[key] && key !== 'custom')
+      assert.deepEqual([...undo.fields].sort(), expected.sort(), `${id}/${mask}`)
+      assert.ok(undo.fields.every(key => writes[0].includes(key)))
+      record.logoText = 'new on another tab'
+      controller.state.panelConfig.marginTop = 41
+      if (undo.fields.length) {
+        assert.equal(controller.restoreStyles(before, undo), true)
+        assert.equal((await controller.saveToCloud()).ok, true)
+        assert.deepEqual(writes[1], undo.fields)
+      }
+      assert.deepEqual(record, { ...initial, logoText: 'new on another tab' })
+      assert.equal(controller.state.panelConfig.marginTop, 41)
+      assert.equal(controller.state.panelConfig.iconTextInfoHideDescription, true)
+      assert.equal(controller.state.panelConfig.iconTextIconHideTitle, true)
+    }
+  }
+})
+
+test('undo checks both switches, preserves an unrelated slider and retries the same sparse patch', async () => {
+  const initial = { iconTextInfoHideDescription: true, iconTextIconHideTitle: true, iconStyle: 0 }
+  const writes: unknown[] = []
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: initial } }),
+    pushCloudConfig: async (panel, _current, change) => {
+      writes.push({ panel, change })
+      if (writes.length === 2)
+        return { code: 0, data: { panel: { ...panel, iconTextIconHideTitle: false } } }
+      return { code: 0, data: { panel } }
+    },
+  })
+  await controller.loadFromCloud()
+  const before = structuredClone(controller.state.panelConfig)
+  const scopes = { wallpaper: false, cardStyle: false, iconStyle: true }
+  controller.applyPreset('midnight-prism', scopes)
+  const undo = controller.captureStyleUndo(before, presetFields('midnight-prism', scopes))
+  assert.equal((await controller.saveToCloud()).ok, true)
+  controller.state.panelConfig.cardBlur = 19
+  assert.equal(controller.restoreStyles(before, undo), true)
+  assert.equal((await controller.saveToCloud()).ok, false)
+  assert.equal(controller.state.panelSaveState, 'failed')
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.deepEqual(writes[2], writes[1])
+  assert.equal(controller.state.panelConfig.cardBlur, 19)
+  assert.equal(controller.state.panelConfig.iconMonochrome, undefined)
+})
+
+test('style reset changes only listed appearance fields and preserves sparse legacy settings on the wire', async () => {
+  const keep = {
+    maxWidth: '090',
+    maxWidthUnit: '%',
+    marginX: 0,
+    marginTop: null,
+    marginBottom: 14,
+    layoutMode: 'dock',
+    logoText: '',
+    logoImageSrc: '/logo.svg',
+    footerHtml: '<div>footer</div>',
+    clockShowSecond: true,
+    clockColor: null,
+    systemMonitorShow: true,
+    systemMonitorShowTitle: false,
+    systemMonitorPublicVisitModeShow: true,
+    searchBoxShow: true,
+    searchBoxSearchIcon: false,
+    netModeChangeButtonShow: false,
+    networkMode: 0,
+    iconTextInfoHideDescription: true,
+    iconTextIconHideTitle: true,
+    extra: { fields: [false, null, 0, ''] },
+  }
+  for (const preserved of [keep, { maxWidth: null, marginX: 0 }, { maxWidth: '', marginBottom: null }, { maxWidth: 0, maxWidthUnit: 'px' }]) {
+    const raw = { ...preserved, backgroundImageSrc: '/other.svg', iconMonochrome: true, cardBlur: 13 }
+    let written: AppearancePanelConfig | undefined
+    const controller = createPanelCloudController({
+      getToken: () => 'demo',
+      getUserId: () => 1,
+      createDefaultConfig: createDefaultTestConfig,
+      fetchCloudConfig: async () => ({ code: 0, data: { panel: raw } }),
+      pushCloudConfig: async (panel) => {
+        written = JSON.parse(JSON.stringify(panel))
+        return { code: 0 }
+      },
+    })
+    await controller.loadFromCloud()
+    const before = structuredClone(controller.state.panelConfig)
+    assert.equal(controller.resetToDefaults(), true)
+    assert.equal((await controller.saveToCloud()).ok, true)
+    assert.ok(written)
+    const allowed = new Set([
+      'backgroundImageSrc', 'backgroundBlur', 'backgroundMaskNumber', 'wallpaperTone',
+      'cardSurface', 'cardBackgroundColor', 'cardBorderColor', 'cardBlur', 'cardBorderRadius', 'cardAccentColor',
+      'iconStyle', 'iconBadgeStyle', 'iconMonochrome', 'iconTextColor',
+    ])
+    const other = (obj: object) => Object.fromEntries(Object.entries(obj).filter(([key]) => !allowed.has(key)))
+    assert.deepEqual(other(controller.state.panelConfig), other(before))
+    assert.deepEqual(other(written), preserved)
+    for (const field of allowed) {
+      assert.equal(controller.state.panelConfig[field], createDefaultTestConfig()[field], field)
+      assert.equal(written[field], createDefaultTestConfig()[field], field)
+    }
+  }
+})
+
+test('style reset and its retry keep failed layout drafts out of both the server and local cache', async () => {
+  const writes: AppearancePanelConfig[] = []
+  const cached: AppearancePanelConfig[] = []
+  const controller = createPanelCloudController({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: { logoText: 'Loaded', cardBlur: 17 } } }),
+    pushCloudConfig: async (panel) => {
+      writes.push(panel)
+      return { code: [0, -1, 1200, 0, 1200, 0, 0][writes.length - 1] }
+    },
+    onRecordState: panel => cached.push(panel),
+  })
+  await controller.loadFromCloud()
+  const draft = controller.state.panelConfig
+  draft.logoText = 'Confirmed'
+  const saving = controller.saveToCloud()
+  assert.equal(controller.resetToDefaults(), false)
+  assert.equal((await saving).ok, true)
+
+  draft.logoText = 'Draft'
+  draft.footerHtml = 'Not saved'
+  assert.equal((await controller.saveToCloud()).ok, false)
+  assert.equal(controller.resetToDefaults(), true)
+  assert.equal((await controller.saveToCloud()).ok, false)
+  assert.equal(controller.state.panelSaveState, 'failed')
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.deepEqual(writes[2], writes[3])
+  for (const entry of [writes[3], cached.at(-1)]) {
+    assert.equal(entry.logoText, 'Confirmed')
+    assert.equal(entry.footerHtml, undefined)
+    assert.equal(entry.cardBlur, createDefaultTestConfig().cardBlur)
+  }
+  assert.equal(controller.state.panelConfig.logoText, 'Draft')
+  assert.equal(controller.state.panelConfig.footerHtml, 'Not saved')
+  assert.equal(shouldAutoSavePanelConfig(controller.state.panelConfig, controller.state.lastSyncedPanelJson), true)
+
+  assert.equal(controller.restoreStyles({ ...draft, logoText: 'Previous draft' }), true)
+  assert.equal((await controller.saveToCloud()).ok, false)
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.deepEqual(writes[4], writes[5])
+  assert.equal(writes[5].cardBlur, 17)
+  assert.equal(writes[5].logoText, 'Confirmed')
+  assert.equal(writes[5].footerHtml, undefined)
+  assert.equal(controller.state.panelConfig.logoText, 'Draft')
+  assert.equal(controller.state.panelConfig.footerHtml, 'Not saved')
+  assert.equal(shouldAutoSavePanelConfig(controller.state.panelConfig, controller.state.lastSyncedPanelJson), true)
+
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.equal(writes[6].logoText, 'Draft')
+  assert.equal(writes[6].footerHtml, 'Not saved')
+  assert.equal(shouldAutoSavePanelConfig(controller.state.panelConfig, controller.state.lastSyncedPanelJson), false)
+})
+
+test('reset confirms the exact style patch, adopts new layout and then edits only the requested field', async () => {
+  const original = { cardBlur: 7, logoText: 'old', maxWidth: 1200 }
+  const mutations: string[][] = []
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: original } }),
+    pushCloudConfig: async (panel, _current, change) => {
+      mutations.push(change.panelFields)
+      if (change.stylesOnly) {
+        assert.deepEqual(change.panelBase, original)
+        assert.equal(change.panelFields.length, 14)
+        assert.ok(!change.panelFields.includes('maxWidth'))
+        return { code: 0, data: { panel: { ...panel, logoText: 'new', maxWidth: 1350 } } }
+      }
+      assert.equal(change.panelBase?.maxWidth, 1350)
+      return { code: 0, data: { panel } }
+    },
+  })
+  await controller.loadFromCloud()
+  assert.equal(controller.resetToDefaults(), true)
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.equal(controller.state.panelConfig.logoText, 'new')
+  controller.state.panelConfig.cardBlur = 11
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.deepEqual(mutations[1], ['cardBlur'])
+})
+
+test('a queued revert uses the committed baseline and rejects a mismatched success reply', async () => {
+  const first = deferred<{ code: number; data: { panel: AppearancePanelConfig } }>()
+  const sent = deferred<boolean>()
+  const bases: Array<string | undefined> = []
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: { logoText: 'initial' } } }),
+    pushCloudConfig: async (panel, _current, change) => {
+      bases.push(change.panelBase?.logoText)
+      assert.deepEqual(change.panelFields, ['logoText'])
+      if (bases.length === 1) {
+        sent.resolve(true)
+        return first.promise
+      }
+      return { code: 0, data: { panel: { ...panel, logoText: bases.length === 2 ? 'wrong' : 'initial' } } }
+    },
+  })
+  await controller.loadFromCloud()
+  controller.state.panelConfig.logoText = 'intermediate'
+  const previous = controller.saveToCloud()
+  await sent.promise
+  const ack = structuredClone(controller.state.panelConfig)
+  controller.state.panelConfig.logoText = 'initial'
+  const queued = controller.saveToCloud()
+  first.resolve({ code: 0, data: { panel: ack } })
+  assert.equal((await previous).stale, true)
+  assert.equal((await queued).ok, false)
+  assert.equal(controller.state.panelSaveState, 'failed')
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.deepEqual(bases, ['initial', 'intermediate', 'intermediate'])
+})
+
+test('an explicitly selected unchanged preset still checks its scope against the remote panel', async () => {
+  const scopes = { wallpaper: true, cardStyle: false, iconStyle: false }
+  const initial = applyAppearancePreset(createDefaultTestConfig(), 'midnight-prism')
+  let count = 0
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: initial } }),
+    pushCloudConfig: async (panel, _current, change) => {
+      assert.deepEqual(change.panelFields.sort(), Object.keys(APPEARANCE_PRESETS['midnight-prism'].wallpaper).sort())
+      count++
+      return { code: 0, data: { panel: { ...panel, wallpaperTone: 'light' } } }
+    },
+  })
+  await controller.loadFromCloud()
+  controller.startPreview('midnight-prism', scopes)
+  assert.equal((await controller.savePreview('midnight-prism', scopes)).ok, false)
+  controller.cancelPreview()
+  controller.applyPreset('midnight-prism', scopes)
+  assert.equal((await controller.saveToCloud()).ok, false)
+  assert.equal(count, 2)
+})
+
+test('the first creation records matching defaults for a queued edit but never adopts an unseen value for undo', async () => {
+  const gate = deferred<boolean>()
+  const sent = deferred<boolean>()
+  const initial = { ...createDefaultTestConfig(), footerHtml: 'start', wallpaperTone: 'dark' as const }
+  let writes = 0
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: () => initial,
+    fetchCloudConfig: async () => ({ code: 1202 }),
+    pushCloudConfig: async (panel, _current, change) => {
+      writes++
+      if (writes === 1) {
+        sent.resolve(true)
+        await gate.promise
+      }
+      else {
+        assert.equal(change.panelBase?.footerHtml, 'start')
+        assert.deepEqual(change.panelFields, ['footerHtml'])
+      }
+      return { code: 0, data: { panel: { ...panel, wallpaperTone: 'light' } } }
+    },
+  })
+  await controller.loadFromCloud()
+  controller.state.panelConfig.logoText = 'first'
+  const first = controller.saveToCloud()
+  await sent.promise
+  controller.state.panelConfig.footerHtml = 'next'
+  const second = controller.saveToCloud()
+  gate.resolve(true)
+  await first
+  assert.equal((await second).ok, true)
+  assert.equal(controller.state.panelConfig.wallpaperTone, 'dark')
+  assert.equal(writes, 2)
+})
+
+test('preview blocks pending autosaves, keeps a prior draft, and commits only after acknowledgement', async () => {
+  let writes = 0
+  let records = 0
+  const controller = createPanelCloudController({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 1202 }),
+    pushCloudConfig: async () => ({ code: ++writes === 1 ? 1200 : 0 }),
+    onRecordState: () => { records++ },
+  })
+  await controller.loadFromCloud()
+  const draft = { ...controller.state.panelConfig, logoText: 'Draft' }
+  controller.setPanelConfig(draft)
+  const before = controller.state.lastSyncedPanelJson
+  const queued = controller.saveToCloud()
+  controller.startPreview('ocean-glass')
+  await queued
+  assert.equal((await controller.saveToCloud()).blocked, true)
+  controller.updatePreviewScopes({ cardStyle: false })
+  controller.cancelPreview()
+  assert.equal(writes, 0)
+  assert.equal(records, 1)
+  assert.deepEqual(controller.state.panelConfig, draft)
+  assert.equal(controller.state.lastSyncedPanelJson, before)
+  const pending = controller.saveToCloud()
+  controller.startPreview('ocean-glass')
+  controller.cancelPreview()
+  await pending
+  assert.equal(writes, 0)
+  controller.startPreview('ocean-glass')
+  assert.equal((await controller.savePreview('ocean-glass')).ok, false)
+  assert.deepEqual(controller.state.panelConfig, draft)
+  assert.equal(controller.state.previewPresetId, 'ocean-glass')
+  assert.equal(controller.state.lastSyncedPanelJson, before)
+  assert.equal(records, 1)
+  assert.equal((await controller.savePreview('ocean-glass')).ok, true)
+  assert.equal(controller.state.previewPresetId, null)
+  assert.equal(controller.state.panelConfig.logoText, 'Draft')
+  assert.equal(controller.state.panelConfig.backgroundImageSrc, APPEARANCE_PRESETS['ocean-glass'].wallpaper.backgroundImageSrc)
+  assert.equal(records, 2)
+})
+
+test('malformed panel loads, wrong owners and general failures do not unlock writes', async () => {
+  for (const response of [
+    { code: 0 },
+    { code: 0, data: { panel: null } },
+    { code: 0, data: { panel: [] } },
+    { code: 0, data: { userId: 2, panel: {} } },
+    { code: -1, msg: 'Server error' },
+  ]) {
+    const controller = createPanelCloudController({
+      getToken: () => 'demo',
+      getUserId: () => 1,
+      createDefaultConfig: createDefaultTestConfig,
+      fetchCloudConfig: async () => response,
+      pushCloudConfig: async () => ({ code: 0 }),
+    })
+    assert.equal((await controller.loadFromCloud()).ok, false)
+    assert.equal((await controller.saveToCloud()).blocked, true)
+  }
+})
+
+test('failed saves remain retryable after leaving settings and never persist unconfirmed drafts', async () => {
+  const replies = [new Error('offline'), new Error('timeout'), { code: -1 }, { code: 1200 }, {}, { code: 0 }]
+  let records = 0
+  const controller = createPanelCloudController({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 1202 }),
+    pushCloudConfig: async () => {
+      const reply = replies.shift()
+      if (reply instanceof Error)
+        throw reply
+      return reply
+    },
+    onRecordState: () => { records++ },
+  })
+  await controller.loadFromCloud()
+  const before = controller.state.lastSyncedPanelJson
+  controller.setWallpaper('/draft.svg')
+  while (replies.length > 1) {
+    assert.equal((await controller.saveToCloud()).ok, false)
+    assert.equal(controller.state.panelSaveState, 'failed')
+    assert.equal(controller.state.panelConfig.backgroundImageSrc, '/draft.svg')
+    assert.equal(controller.state.lastSyncedPanelJson, before)
+    assert.equal(records, 1)
+  }
+  assert.equal((await controller.saveToCloud()).ok, true)
+  assert.equal(controller.state.panelSaveState, 'idle')
+  assert.equal(records, 2)
+})
+
+test('a revoked home session blocks queued writes and late replies even before the local token changes', async () => {
+  let active = true
+  let writes = 0
+  let records = 0
+  const pending = deferred<{ code: number }>()
+  const controller = createPanelCloudController({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    getSessionGuard: () => () => active,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 1202 }),
+    pushCloudConfig: async () => {
+      writes++
+      return pending.promise
+    },
+    onRecordState: () => { records++ },
+  })
+  await controller.loadFromCloud()
+  const before = controller.state.lastSyncedPanelJson
+  controller.setWallpaper('/first.svg')
+  const sent = controller.saveToCloud()
+  await Promise.resolve()
+  controller.setWallpaper('/second.svg')
+  const queued = controller.saveToCloud()
+  active = false
+  pending.resolve({ code: 0 })
+  assert.equal((await sent).stale, true)
+  assert.equal((await queued).stale, true)
+  assert.equal((await controller.saveToCloud()).blocked, true)
+  assert.equal(controller.state.lastSyncedPanelJson, before)
+  assert.equal(writes, 1)
+  assert.equal(records, 1)
+})
+
+test('late success cannot confirm a newer draft or authorize the next login', async () => {
+  let token = 'first'
+  const pending = deferred<{ code: number }>()
+  const controller = createPanelCloudController({
+    getToken: () => token,
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 1202 }),
+    pushCloudConfig: () => pending.promise,
+  })
+  await controller.loadFromCloud()
+  controller.state.panelConfig.logoText = 'Edited'
+  const saving = controller.saveToCloud()
+  await Promise.resolve()
+  controller.state.panelConfig.logoText = 'Leon Panel'
+  pending.resolve({ code: 0 })
+  assert.equal((await saving).stale, true)
+  assert.equal(shouldAutoSavePanelConfig(controller.state.panelConfig, controller.state.lastSyncedPanelJson), true)
+  token = 'second'
+  assert.equal((await controller.saveToCloud()).blocked, true)
+})
 
 test('loading gate blocks preset apply, wallpaper changes, and saves while initial GET is pending, and guest mode stays read-only', async () => {
   let token = 'token-user-1'
@@ -604,8 +1079,8 @@ test('loading gate blocks preset apply, wallpaper changes, and saves while initi
 test('explicit record-not-found unlocks editing with default config, while transient GET errors keep previous config and unlock after retry', async () => {
   const token = 'token-user-2'
   let nextGetResponse: () => Promise<PanelCloudResponse<AppearancePanelConfig>> = async () => ({
-    code: -1,
-    msg: 'Server error',
+    code: 1202,
+    msg: 'No data record found',
   })
   const pushedPayloads: AppearancePanelConfig[] = []
 
@@ -620,7 +1095,7 @@ test('explicit record-not-found unlocks editing with default config, while trans
     },
   })
 
-  // 1. Explicit no-record response (code -1 from ErrorDataNotFound) marks ready with defaults
+  // 1. Explicit no-record response (code 1202) marks ready with defaults
   const firstLoad = await controller.loadFromCloud()
   assert.equal(firstLoad.ok, true)
   assert.equal(controller.state.cloudConfigState, 'ready')
@@ -682,7 +1157,7 @@ test('failed save retains dirty state for retry and only updates lastSyncedPanel
     getToken: () => 'token-user-3',
     getUserId: () => 3,
     createDefaultConfig: createDefaultTestConfig,
-    fetchCloudConfig: async () => ({ code: -1 }),
+    fetchCloudConfig: async () => ({ code: 1202 }),
     pushCloudConfig: async (panel) => {
       pushedPayloads.push(panel)
       if (shouldFailSave)

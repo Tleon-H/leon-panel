@@ -156,7 +156,7 @@ async function exercise(browser, mobile) {
 
     if (!mobile) {
       await page.getByTestId('home-open-settings').click()
-      await page.locator('.leon-starter-nav-item').filter({ hasText: '桌面与布局' }).click()
+      await page.locator('.leon-starter-nav-item').filter({ hasText: '网络与小组件' }).click()
       await page.getByText('网络', { exact: true }).click()
       const originField = page.getByTestId('network-origin').locator('input')
       await originField.fill(panel)

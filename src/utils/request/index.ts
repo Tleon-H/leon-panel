@@ -42,7 +42,7 @@ function http<T = any>(
   const successHandler = (res: AxiosResponse<Response<T>>) => {
     if (session && !session.current())
       throw new CanceledError('Home session changed')
-    if (res.data.code === 0)
+    if (res.data.code === 0 || (url === '/panel/userConfig/get' && res.data.code === 1202))
       return res.data
 
     // 先于清会话判断。被取代的首页请求迟到返回 1000/1001 时，不能登出当前有效会话。

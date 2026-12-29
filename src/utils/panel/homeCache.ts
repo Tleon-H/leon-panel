@@ -4,7 +4,7 @@
 
 import type { HomeListState } from './homeListLoad'
 import type { HomeGroupSnapshot, HomeSnapshotIdentity } from './homeSnapshot'
-import { cacheableHomeGroups, homeListOwnership, identityFromAuthInfo } from './homeSnapshot'
+import { cacheableHomeGroups, consistentHomeList, homeListOwnership, identityFromAuthInfo } from './homeSnapshot'
 import {
   classifyHomeListFailure,
   disposeHomeList,
@@ -264,25 +264,15 @@ function rejectAuth<T>(state: HomeViewCache<T>, hint?: HomeSnapshotIdentity | nu
 }
 
 function disableCache<T>(state: HomeViewCache<T>): HomeCacheStep<T> {
-  const held = state.held && homeListRequestCurrent(state.list, state.held.requestId, state.held.tokenIdentity)
-    ? state.held.items as T[]
-    : null
-  return {
-    state: {
-      ...state,
-      auth: 'unavailable',
-      identity: null,
-      held: null,
-      list: held
-        ? { ...state.list, items: held, loaded: true, loading: false, failure: 'none' }
-        : state.list,
-    },
-    write: null,
-    clear: null,
-  }
+  const next: HomeViewCache<T> = { ...state, auth: 'unavailable', identity: null, held: null }
+  const held = state.held
+  if (held && homeListRequestCurrent(state.list, held.requestId, held.tokenIdentity))
+    return showAuthorizedList(next, held.requestId, held.tokenIdentity, held.items)
+  return unchanged(next)
 }
 
 function showAuthorizedList<T>(state: HomeViewCache<T>, requestId: number, tokenIdentity: string, items: unknown[]): HomeCacheStep<T> {
+  const consistent = consistentHomeList(items)
   return {
     state: {
       ...state,
@@ -290,8 +280,8 @@ function showAuthorizedList<T>(state: HomeViewCache<T>, requestId: number, token
       list: settleHomeListLoad(state.list, {
         requestId,
         identity: tokenIdentity,
-        outcome: 'success',
-        items: items as T[],
+        outcome: consistent ? 'success' : 'retryable',
+        items: consistent ? items as T[] : undefined,
       }),
     },
     write: null,

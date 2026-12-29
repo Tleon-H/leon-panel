@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NLayout, NLayoutContent, NLayoutSider } from 'naive-ui'
 import { useAuthStore } from '@/store'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
@@ -23,10 +23,14 @@ const emit = defineEmits<{
   (e: 'update:visible', visible: boolean): void
 }>()
 
-const componentName = ref('UserInfo')
-const collapsed = ref(false)
-const screenWidth = ref(0)
-const isSmallScreen = ref(false)
+const componentName = ref('Style')
+const isSmallScreen = ref(window.innerWidth < 640)
+const collapsed = ref(isSmallScreen.value)
+const toggleButton = ref<HTMLButtonElement | null>(null)
+watch(collapsed, (hidden) => {
+  if (hidden && props.visible)
+    toggleButton.value?.focus()
+})
 const defaultTitle = t('appLauncher.title')
 const title = ref('')
 const height = ref('min(72vh, 620px)')
@@ -37,13 +41,10 @@ const paneScrollEdge = useScrollEdgeFade(starterPaneRef)
 
 watch([() => componentName.value, () => props.visible], () => {
   nextTick(() => {
+    starterPaneRef.value?.scrollTo(0, 0)
     navScrollEdge.refresh()
     paneScrollEdge.refresh()
   })
-})
-
-provide('leonSwitchStarterApp', (target: string) => {
-  componentName.value = target
 })
 
 watch(
@@ -122,7 +123,7 @@ const sectionLabels: Record<App['section'], string> = {
 }
 
 const groupedApps = computed(() => {
-  const order: App['section'][] = ['account', 'appearance', 'resources', 'system']
+  const order: App['section'][] = ['appearance', 'account', 'resources', 'system']
   return order
     .map(section => ({
       section,
@@ -149,19 +150,11 @@ function handleClickApp(item: App) {
     collapsed.value = true
 }
 
-function getScreenWidth() {
-  return window.innerWidth
-}
-
 function handleResize() {
-  screenWidth.value = getScreenWidth()
-  if (screenWidth.value < 640) {
-    collapsed.value = true
-    isSmallScreen.value = true
-  }
-  else {
-    collapsed.value = false
-    isSmallScreen.value = false
+  const small = window.innerWidth < 640
+  if (small !== isSmallScreen.value) {
+    isSmallScreen.value = small
+    collapsed.value = small
   }
 }
 
@@ -204,9 +197,12 @@ onUnmounted(() => {
       <template #header>
         <div class="leon-starter-header select-none">
           <button
+            ref="toggleButton"
             type="button"
             class="leon-starter-collapse-btn"
-            :title="defaultTitle"
+            :aria-expanded="!collapsed"
+            aria-controls="starter-navigation"
+            :title="$t(collapsed ? 'appLauncher.expand' : 'appLauncher.collapse')"
             @click="collapsed = !collapsed"
           >
             <SvgIcon class="transition-all duration-200" :icon="collapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'" />
@@ -233,7 +229,9 @@ onUnmounted(() => {
           >
             <div class="lp-scroll-edge-host" :style="{ width: isSmallScreen ? '100%' : '228px', height }">
               <nav
+                id="starter-navigation"
                 ref="starterNavRef"
+                :inert="collapsed ? '' : undefined"
                 class="leon-starter-nav"
                 :style="{
                   width: isSmallScreen ? '100%' : '228px',
@@ -254,6 +252,7 @@ onUnmounted(() => {
                     type="button"
                     class="leon-starter-nav-item"
                     :class="{ 'is-active': componentName === item.componentName }"
+                    :aria-current="componentName === item.componentName ? 'page' : undefined"
                     @click="handleClickApp(item)"
                   >
                     <SvgIcon class="leon-starter-nav-icon" :icon="item.icon" />
@@ -270,6 +269,7 @@ onUnmounted(() => {
             <div class="lp-scroll-edge-host h-full">
               <div
                 ref="starterPaneRef"
+                :inert="isSmallScreen && !collapsed ? '' : undefined"
                 class="leon-starter-pane"
                 :class="(isSmallScreen && !collapsed) ? 'opacity-0 pointer-events-none' : 'opacity-100'"
                 :style="{ overflowY: componentName === 'LeonStudio' ? 'scroll' : undefined }"
@@ -299,6 +299,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 30px;
   height: 30px;
+  flex-shrink: 0;
   padding: 0;
   border: 1px solid var(--leon-ui-border, #d4d4d8);
   border-radius: var(--leon-ui-radius, 8px);
@@ -321,6 +322,10 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+.leon-starter-title > span:first-child {
+  flex-shrink: 0;
 }
 
 .leon-starter-sep {
@@ -405,9 +410,7 @@ onUnmounted(() => {
 }
 
 .leon-starter-nav-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .leon-starter-pane {

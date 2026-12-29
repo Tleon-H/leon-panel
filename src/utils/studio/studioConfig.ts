@@ -102,6 +102,10 @@ export const MAX_DESKTOP_WIDGETS = 12
 export const MAX_TODO_ITEMS = 30
 export const MAX_COUNTDOWN_ENTRIES = 8
 
+export function canAddDesktopWidget(widgets: readonly DesktopWidgetItem[]) {
+  return widgets.length < MAX_DESKTOP_WIDGETS
+}
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export function formatIsoDateLocal(date: Date): string {
@@ -251,6 +255,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     : {}
 
   const effects: StudioEffectsConfig = {
+    ...rawEffects,
     gridOverlay: Boolean(rawEffects.gridOverlay),
     hardShadowHover: typeof rawEffects.hardShadowHover === 'boolean' ? rawEffects.hardShadowHover : defaults.effects.hardShadowHover,
     reduceMotion: Boolean(rawEffects.reduceMotion),
@@ -258,35 +263,37 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     clockGreeting: typeof rawEffects.clockGreeting === 'string' ? rawEffects.clockGreeting.slice(0, 80) : '',
   }
 
-  const modular = normalizeModularStyleConfig(obj.modular)
+  const modular = {
+    ...((obj.modular && typeof obj.modular === 'object') ? obj.modular : {}),
+    ...normalizeModularStyleConfig(obj.modular),
+  }
 
   const widgets: DesktopWidgetItem[] = []
   if (Array.isArray(obj.widgets)) {
     const seen = new Set<string>()
     for (const entry of obj.widgets) {
-      if (widgets.length >= MAX_DESKTOP_WIDGETS)
-        break
       if (!entry || typeof entry !== 'object')
         continue
       const item = entry as Record<string, unknown>
       if (!isDesktopWidgetType(item.type))
         continue
       const rawId = (typeof item.id === 'string' && item.id.trim() !== '')
-        ? item.id.trim().slice(0, 64)
+        ? item.id
         : `widget-${widgets.length + 1}`
       if (seen.has(rawId))
         continue
       seen.add(rawId)
       const colSpan: 1 | 2 = item.colSpan === 2 ? 2 : 1
       const base: DesktopWidgetItem = {
+        ...item,
         id: rawId,
         type: item.type,
-        title: typeof item.title === 'string' ? item.title.slice(0, 60) : '',
+        title: typeof item.title === 'string' ? item.title : '',
         enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
         colSpan,
       }
       if (item.type === 'memo') {
-        base.content = typeof item.content === 'string' ? item.content.slice(0, 4000) : ''
+        base.content = typeof item.content === 'string' ? item.content : ''
       }
       else if (item.type === 'iframe') {
         base.url = sanitizeWidgetUrl(typeof item.url === 'string' ? item.url : '')
@@ -307,7 +314,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     }
   }
 
-  return { effects, modular, widgets }
+  return { ...obj, effects, modular, widgets }
 }
 
 export function createDesktopWidget(type: DesktopWidgetType, idSeed = Date.now(), now = new Date()): DesktopWidgetItem {

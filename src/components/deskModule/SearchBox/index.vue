@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { NCheckbox } from 'naive-ui'
-import { decideSearchConfirm, decideSearchKey } from '@/utils/search/filterIcons'
-import { addCustomEngine, buildSearchUrl, currentSearchEngine, moveEngine, normalizeSearchConfig, removeCustomEngine, resolveBuiltinEngineIconKey, resolveEngineLetter, selectEngine, toPersistedSearchConfig, updateCustomEngine, type SearchConfig, type SearchConfigError, type SearchEngineRecord } from '@/utils/search/engines'
+import { NCheckbox, useMessage } from 'naive-ui'
+import { getHomeSession } from '@/utils/auth/homeSession'
+import { decideSearchConfirm, decideSearchKey, looksLikeAddress } from '@/utils/search/filterIcons'
+import { type SearchConfig, type SearchConfigError, type SearchEngineRecord, addCustomEngine, buildSearchUrl, currentSearchEngine, moveEngine, normalizeSearchConfig, removeCustomEngine, resolveBuiltinEngineIconKey, resolveEngineLetter, selectEngine, toPersistedSearchConfig, updateCustomEngine } from '@/utils/search/engines'
 import { contextNewTabFeatures } from '@/utils/panel/contextMenu'
 import { SvgIcon } from '@/components/common'
 import { useModuleConfig } from '@/store/modules'
@@ -60,6 +61,9 @@ watch(() => props.disabled, (disabled) => {
     searchTerm.value = ''
 })
 const isFocused = ref(false)
+const localOnly = ref(false)
+const addressQuery = computed(() => looksLikeAddress(searchTerm.value))
+const hasLocalMatch = computed(() => props.localSearchEnabled && props.matchCount > 0)
 const searchSelectListShow = ref(false)
 const config = ref<SearchConfig>(normalizeSearchConfig(null))
 const draftTitle = ref('')
@@ -67,7 +71,11 @@ const draftUrl = ref('')
 const editingId = ref<string | null>(null)
 const formError = ref<SearchConfigError | ''>('')
 
-const canEdit = computed(() => authStore.visitMode !== VisitMode.VISIT_MODE_PUBLIC)
+const session = getHomeSession()
+const ms = useMessage()
+const ready = ref(false)
+const saving = ref(false)
+const canEdit = computed(() => ready.value && authStore.visitMode !== VisitMode.VISIT_MODE_PUBLIC)
 const current = computed(() => currentSearchEngine(config.value))
 
 const onFocus = (): void => {
@@ -94,21 +102,48 @@ function handleEngineClick() {
 }
 
 async function persist(next: SearchConfig) {
-  if (!canEdit.value)
-    return
-  config.value = next
-  await moduleConfig.saveToCloud(moduleConfigName, toPersistedSearchConfig(next))
+  if (!canEdit.value || saving.value || !session?.current())
+    return false
+  saving.value = true
+  try {
+    const res = await moduleConfig.saveToCloud(moduleConfigName, toPersistedSearchConfig(next))
+    if (!session.current())
+      return false
+    if (res.code === 0) {
+      config.value = next
+      return true
+    }
+    ms.error(t('common.saveFail'))
+  }
+  catch {
+    if (session.current())
+      ms.error(t('common.saveFail'))
+  }
+  finally {
+    saving.value = false
+  }
+  return false
 }
 
-function handleEngineUpdate(engine: SearchEngineRecord) {
-  void persist(selectEngine(config.value, engine.id))
-  searchSelectListShow.value = false
+async function handleEngineUpdate(engine: SearchEngineRecord) {
+  if (await persist(selectEngine(config.value, engine.id)))
+    searchSelectListShow.value = false
 }
 
-function handleSearchClick() {
-  const fullUrl = buildSearchUrl(current.value.url, searchTerm.value)
-  if (!fullUrl)
+const engineDestination = computed(() => {
+  try {
+    const url = buildSearchUrl(current.value.url, searchTerm.value)
+    return url ? new URL(url) : null
+  }
+  catch {
+    return null
+  }
+})
+
+function openEngine() {
+  if (localOnly.value || !engineDestination.value)
     return
+  const fullUrl = engineDestination.value.href
   handleClearSearchTerm()
   if (config.value.newWindowOpen) {
     const opened = window.open(fullUrl, '_blank', contextNewTabFeatures)
@@ -123,13 +158,16 @@ function handleSearchClick() {
 function handleConfirm() {
   const decision = decideSearchConfirm({
     keyword: searchTerm.value,
+    localOnly: localOnly.value,
     localSearchEnabled: props.localSearchEnabled,
     matchCount: props.matchCount,
   })
   if (decision === 'open-local')
     emits('openLocal')
+  else if (decision === 'open-engine')
+    openEngine()
   else
-    handleSearchClick()
+    searchInput.value?.focus()
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -143,12 +181,18 @@ function handleKeydown(event: KeyboardEvent) {
   if (decision.type === 'ignore')
     return
   event.preventDefault()
-  if (decision.type === 'move')
+  if (decision.type === 'move') {
     emits('moveMatch', decision.delta)
-  else if (decision.type === 'confirm')
+  }
+  else if (decision.type === 'confirm') {
     handleConfirm()
-  else
+  }
+  else {
+    // Clearing a filter must not also discard the desktop layout draft.
+    if (searchTerm.value)
+      event.stopPropagation()
     handleClearSearchTerm()
+  }
 }
 
 function handleItemSearch(event?: Event) {
@@ -190,7 +234,7 @@ function cancelEdit() {
   formError.value = ''
 }
 
-function submitDraft() {
+async function submitDraft() {
   const result = editingId.value
     ? updateCustomEngine(config.value, editingId.value, draftTitle.value, draftUrl.value)
     : addCustomEngine(config.value, draftTitle.value, draftUrl.value)
@@ -198,32 +242,34 @@ function submitDraft() {
     formError.value = result.error
     return
   }
-  cancelEdit()
-  void persist(result.config)
+  if (await persist(result.config))
+    cancelEdit()
 }
 
 function moveAt(index: number, delta: number) {
-  void persist(moveEngine(config.value, index, delta))
+  return persist(moveEngine(config.value, index, delta))
 }
 
-function removeAt(engine: SearchEngineRecord) {
+async function removeAt(engine: SearchEngineRecord) {
   const result = removeCustomEngine(config.value, engine.id)
   if (!result.ok) {
     formError.value = result.error
     return
   }
-  if (editingId.value === engine.id)
+  if (await persist(result.config) && editingId.value === engine.id)
     cancelEdit()
-  void persist(result.config)
 }
 
 function onNewWindow(checked: boolean) {
-  void persist({ ...config.value, newWindowOpen: checked })
+  return persist({ ...config.value, newWindowOpen: checked })
 }
 
 onMounted(() => {
   moduleConfig.getValueByNameFromCloud<unknown>(moduleConfigName).then(({ code, data }) => {
-    config.value = normalizeSearchConfig(code === 0 ? data : null)
+    if (code === 0 && session?.current()) {
+      config.value = normalizeSearchConfig(data)
+      ready.value = true
+    }
   }).catch(() => {
     config.value = normalizeSearchConfig(null)
   })
@@ -253,7 +299,13 @@ onMounted(() => {
         />
       </button>
 
-      <input ref="searchInput" v-model="searchTerm" :disabled="disabled" :placeholder="$t('deskModule.searchBox.inputPlaceholder')" :aria-keyshortcuts="localSearchEnabled ? 'ArrowUp ArrowDown Enter Escape' : 'Enter Escape'" @focus="onFocus" @blur="onBlur" @input="handleItemSearch" @keydown="handleKeydown">
+      <input
+        ref="searchInput" v-model="searchTerm" :disabled="disabled"
+        :aria-label="$t('deskModule.searchBox.inputPlaceholder')"
+        :placeholder="$t(isFocused && localSearchEnabled ? 'deskModule.searchBox.keyboardHint' : 'deskModule.searchBox.inputPlaceholder')"
+        :aria-keyshortcuts="localSearchEnabled ? 'ArrowUp ArrowDown Enter Escape' : 'Enter Escape'"
+        @focus="onFocus" @blur="onBlur" @input="handleItemSearch" @keydown="handleKeydown"
+      >
 
       <button
         v-if="searchTerm !== ''"
@@ -270,13 +322,13 @@ onMounted(() => {
         class="search-box-btn-search"
         :disabled="disabled"
         :aria-label="$t('common.search')"
-        @click="handleSearchClick"
+        @click="handleConfirm"
       >
         <SvgIcon class="w-[18px] h-[18px]" icon="lucide:search" />
       </button>
     </div>
 
-    <div v-if="searchSelectListShow" class="leon-search-popover w-full mt-[10px] p-[12px]" :style="{ backgroundColor: background, color: textColor }">
+    <div v-if="searchSelectListShow" :inert="saving ? '' : undefined" class="leon-search-popover w-full mt-[10px] p-[12px]" :style="{ backgroundColor: background, color: textColor }">
       <div
         v-for="(item, index) in config.engines"
         :key="item.id"
@@ -331,10 +383,22 @@ onMounted(() => {
         </NCheckbox>
       </div>
     </div>
-    <!-- Blurring the input on pointerdown must not move a result or its sort button. -->
-    <p v-if="localSearchEnabled && searchTerm.trim()" class="leon-search-hint">
-      {{ $t('deskModule.searchBox.keyboardHint') }}
-    </p>
+    <div v-if="searchTerm || localOnly" class="leon-search-hint search-options">
+      <label class="inline-flex items-center gap-1 cursor-pointer">
+        <input v-model="localOnly" type="checkbox" data-testid="local-only">
+        {{ $t('deskModule.searchBox.localOnly') }}
+      </label>
+      <span v-if="!localSearchEnabled" role="status" data-testid="local-search-disabled">
+        {{ $t(localOnly ? 'deskModule.searchBox.localBlocked' : 'deskModule.searchBox.localDisabled') }}
+      </span>
+      <template v-if="!localOnly && !hasLocalMatch && searchTerm">
+        <span v-if="addressQuery" role="status">{{ $t('deskModule.searchBox.privateHint') }}</span>
+        <button v-if="addressQuery && engineDestination" type="button" class="underline" data-testid="external-search" @click="openEngine">
+          {{ $t('deskModule.searchBox.external', { host: engineDestination.hostname }) }}
+        </button>
+        <span v-else-if="engineDestination">{{ $t('deskModule.searchBox.engineHint', { host: engineDestination.hostname }) }}</span>
+      </template>
+    </div>
   </div>
 </template>
 
@@ -446,7 +510,17 @@ onMounted(() => {
   backdrop-filter: blur(var(--leon-card-blur, 8px));
 }
 
-input {
+.search-options {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.search-container input,
+.engine-form input {
   background-color: transparent;
   box-sizing: border-box;
   width: auto;

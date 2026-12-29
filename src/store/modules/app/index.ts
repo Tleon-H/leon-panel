@@ -1,14 +1,20 @@
 import { defineStore } from 'pinia'
 import type { AppState, Language, Theme } from './helper'
 import { defaultSetting, getLocalSetting, removeLocalState, updateSetting } from './helper'
+import { type TextSize, readTextSize, saveTextSize } from './textSize'
 import { store } from '@/store'
 import { useTheme } from '@/hooks/useTheme'
 
 export const useAppStore = defineStore('app-store', {
-  state: (): AppState => getLocalSetting(),
+  state: (): AppState & { textSize: TextSize } => ({ ...getLocalSetting(), textSize: readTextSize() }),
   actions: {
     setSiderCollapsed(collapsed: boolean) {
       updateSetting(this, 'siderCollapsed', collapsed)
+    },
+
+    setTextSize(size: TextSize) {
+      this.textSize = size
+      return saveTextSize(size)
     },
 
     setTheme(theme: Theme) {
@@ -37,7 +43,7 @@ export const useAppStore = defineStore('app-store', {
     },
 
     removeToken() {
-      this.$state = defaultSetting()
+      this.$state = { ...defaultSetting(), textSize: this.textSize }
       removeLocalState()
     },
   },

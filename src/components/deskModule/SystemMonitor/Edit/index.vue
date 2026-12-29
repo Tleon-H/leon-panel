@@ -95,25 +95,19 @@ async function handleSubmit() {
   if (!verificationRes)
     return
 
-  if (props.index !== null) {
-    const res = await saveByIndex(props.index, currentMonitorData.value)
-    if (res) {
-      show.value = false
-      emit('done', true)
-    }
-    else {
-      ms.error(t('common.saveFail'))
-    }
+  if (submitLoading.value)
+    return
+  submitLoading.value = true
+  const ok = props.index !== null
+    ? await saveByIndex(props.index, currentMonitorData.value)
+    : await add(currentMonitorData.value)
+  submitLoading.value = false
+  if (ok) {
+    show.value = false
+    emit('done', true)
   }
   else {
-    const res = await add(currentMonitorData.value)
-    if (res) {
-      show.value = false
-      emit('done', true)
-    }
-    else {
-      ms.error(t('common.saveFail'))
-    }
+    ms.error(t('common.saveFail'))
   }
 }
 </script>
@@ -125,7 +119,7 @@ async function handleSubmit() {
       {{ JSON.stringify(currentGenericProgressStyleExtendParam) }}
       {{ JSON.stringify(currentDiskExtendParam) }}
     </div> -->
-    <NTabs v-model:value="active" type="segment">
+    <NTabs v-model:value="active" :inert="submitLoading ? '' : undefined" type="segment">
       <NTabPane :name="MonitorType.cpu" :tab="$t('deskModule.systemMonitor.cpuState')">
         <GenericProgressStyleEditor v-model:genericProgressStyleExtendParam="currentGenericProgressStyleExtendParam" />
       </NTabPane>
@@ -136,7 +130,7 @@ async function handleSubmit() {
         <DiskEditor ref="DiskEditorRef" v-model:disk-extend-param="currentDiskExtendParam" />
       </NTabPane>
     </NTabs>
-    <NButton @click="handleResetExtendParam">
+    <NButton :disabled="submitLoading" @click="handleResetExtendParam">
       {{ t('common.reset') }}
     </NButton>
     <template #footer>

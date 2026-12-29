@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 // Include the network selection suite in the existing card-opening CI entry.
 import '../network/network.test.ts'
 import {
+  contextHostname,
   contextMenuEntries,
   contextNewTabFeatures,
   isFilledContextAddress,
@@ -221,7 +222,10 @@ test('the homepage menu and primary click/Enter/Dock all use protocol-validated 
   const click = home.slice(home.indexOf('function handleItemClick'), home.indexOf('function handWindowIframeIdLoad'))
   const openChosen = home.slice(home.indexOf('function openChosenAddress'), home.indexOf('function handleItemClick'))
 
-  assert.equal(home.match(/@contextmenu="\(e\) => handleContextMenu\(e, itemGroupIndex, item\)"/g)?.length, 2)
+  assert.equal(home.match(/@contextmenu="\(e\) => handleContextMenu\(e, itemGroup, item\)"/g)?.length, 2)
+  assert.equal(home.match(/cardHints\(item, itemGroup\)/g)?.length, 2)
+  assert.equal(home.match(/handleItemClick\(itemGroup, item\)/g)?.length, 4)
+  assert.doesNotMatch(home, /(?:cardHints|handleItemClick|handleContextMenu)\([^)]*itemGroupIndex/)
   assert.match(menu, /contextMenuEntries\(/)
   assert.match(menu, /VisitMode\.VISIT_MODE_LOGIN/)
   assert.doesNotMatch(menu, /networkMode|openLanUrl|openWanUrl|newWindows/)
@@ -243,4 +247,23 @@ test('the homepage menu and primary click/Enter/Dock all use protocol-validated 
     assert.match(zh, new RegExp(label))
   for (const label of ['Default address', 'Intranet address', 'Open in current page', 'Open in new tab', 'Open in an in-page window'])
     assert.match(en, new RegExp(label))
+})
+
+test('only a validated hostname is disclosed in menus and searches', () => {
+  const sample = new URL('https://LOCAL.Example.test:8443/path?q=marker#part')
+  sample.username = 'marker-left'
+  sample.password = 'marker-right'
+  for (const [input, hostname] of [
+    [sample.href, 'local.example.test'],
+    ['//node.test/ui', 'node.test'],
+    ['sample.test:8080/ui', 'sample.test'],
+    ['[2001:db8::2]:8443', '[2001:db8::2]'],
+    ['javascript:alert(1)', ''],
+    ['relative/path with spaces', ''],
+    ['/private', ''],
+    ['#part', ''],
+    ['', ''],
+  ])
+    assert.equal(contextHostname(input), hostname)
+  assert.equal(contextHostname('/private', 'https://panel.example.test'), 'panel.example.test')
 })

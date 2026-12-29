@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { UploadFileInfo } from 'naive-ui'
 import { NAlert, NButton, NCheckbox, NCheckboxGroup, NDivider, NInput, NSpace, NUpload, useMessage } from 'naive-ui'
 import { RoundCardModal, SvgIcon } from '@/components/common'
-import type { IconGroup, ImportJsonResult } from '@/utils/jsonImportExport'
+import { createCardImport, unfinishedCardImports } from '@/utils/panel/cardImport'
+import { getHomeSession } from '@/utils/auth/homeSession'
+import type { IconGroup } from '@/utils/jsonImportExport'
 import { ConfigVersionLowError, FormatError, exportJson, importJsonString } from '@/utils/jsonImportExport'
 import { get as getAbout } from '@/api/system/about'
 import { edit as addGroup, getList as getGroupList } from '@/api/panel/itemIconGroup'
@@ -26,76 +28,18 @@ const uploadLoading = ref(false)
 const version = ref('') // 当前软件版本
 const debug = ref(false)
 
-const importObj = ref<ImportJsonResult | null> (null)
+const owner = getHomeSession()
+let mounted = true
+onBeforeUnmount(() => {
+  mounted = false
+})
+const current = () => mounted && owner !== undefined && owner === getHomeSession() && owner.current()
+type ImportJob = ReturnType<typeof createCardImport>
+let job: ImportJob | undefined
+const progress = ref<ReturnType<ImportJob['status']>>()
 
 const importItems = ref<string[]>(['icons']) // 当前软件版本支持导入导出的项目
 const checkedItems = ref<string[]>(['icons']) // 当前准备导入的项目
-
-// 导入图标
-async function importIcons(): Promise<string | null> {
-  const groups = importObj.value?.geticons()
-  const batchSize = 50
-
-  if (!groups)
-    return null
-
-  try {
-    for (let i = 0; i < groups.length; i++) {
-      const element = groups[i]
-
-      // 创建组得到组id
-      const createGroupResponse = await addGroup<Panel.ItemIconGroup>({
-        title: element.title,
-        sort: element.sort,
-      })
-
-      if (createGroupResponse.code === 0) {
-        const groupId = createGroupResponse.data?.id
-
-        if (groupId) {
-          let addIcons: Panel.ItemInfo[] = []
-
-          // 批量添加子项
-          for (let iconI = 0; iconI < element.children.length; iconI++) {
-            const iconElement = element.children[iconI]
-
-            addIcons.push({
-              title: iconElement.title,
-              sort: iconElement.sort,
-              icon: iconElement.icon,
-              url: iconElement.url,
-              lanUrl: iconElement.lanUrl,
-              description: iconElement.description,
-              openMethod: iconElement.openMethod,
-              itemIconGroupId: groupId,
-            })
-
-            // 每 batchSize 个添加一次
-            if (addIcons.length === batchSize || iconI === element.children.length - 1) {
-              const response = await addMultipleIcons(addIcons)
-
-              if (response.code !== 0)
-                return response.msg
-
-              addIcons = []
-            }
-          }
-        }
-      }
-      else {
-        return createGroupResponse.msg
-      }
-    }
-
-    return null
-  }
-  catch (error) {
-    if (error instanceof Error)
-      return `${t('common.failed')}: ${error.message}`
-    else
-      return t('common.unknownError')
-  }
-}
 
 // 导出图标
 async function exportIcons(): Promise<IconGroup[]> {
@@ -152,61 +96,63 @@ onMounted(() => {
 })
 
 function handleFileChange(options: { file: UploadFileInfo; fileList: Array<UploadFileInfo> }) {
+  if (!current() || loading.value || uploadLoading.value || !options.file.file)
+    return
   uploadLoading.value = true
-  console.log(options.file.file)
-  if (options.file.file) {
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (reader.result) {
-        jsonData.value = reader.result as string
-        importCheck()
-      }
-      else {
-        ms.error(`${t('common.failed')}: ${t('common.repeatLater')}`)
-      }
-      uploadLoading.value = false
-    }
-    reader.readAsText(options.file.file)
+  const reader = new FileReader()
+  reader.onerror = () => {
+    uploadLoading.value = false
+    if (current())
+      ms.error(t('apps.exportImport.errorConfigFileFormat'))
   }
+  reader.onload = () => {
+    if (!current())
+      return
+    if (reader.result) {
+      jsonData.value = reader.result as string
+      importCheck()
+    }
+    else {
+      ms.error(`${t('common.failed')}: ${t('common.repeatLater')}`)
+    }
+    uploadLoading.value = false
+  }
+  reader.readAsText(options.file.file)
 }
 
 // 验证导入文件
 function importCheck() {
+  if (!current() || !owner || !jsonData.value)
+    return
   importWarning.value = []
-  if (jsonData.value) {
-    try {
-      importObj.value = importJsonString(jsonData.value)
-      if (importObj.value) {
-        if (!importObj.value.isPassCheckMd5())
-          importWarning.value.push(t('apps.exportImport.fileModified'))
-
-        if (!importObj.value.isPassCheckConfigVersionOld())
-          importWarning.value.push(t('apps.exportImport.warnConfigFileLow'))
-
-        if (!importObj.value.isPassCheckConfigVersionNew())
-          importWarning.value.push(t('apps.exportImport.softwareVersionLow'))
-
-        // （暂时不做）此处可以判断，当前的配置文件是否存在的导入项目（不存在隐藏importItems里面的值）操作变量：importItems
-
-        // 通过了验证,打开弹窗
-        importRoundModalShow.value = !importRoundModalShow.value
-
-        // console.log(importObj.value.geticons())
-      }
+  progress.value = undefined
+  job = undefined
+  try {
+    const parsed = importJsonString(jsonData.value)
+    if (parsed?.jsonStruct.appName !== 'Leon-Panel-Config')
+      throw new FormatError('Invalid app')
+    const previous = unfinishedCardImports.get(owner.signal)
+    if (previous?.source === jsonData.value) {
+      job = previous.job
+      progress.value = job.status()
     }
-    catch (error) {
-      if (error instanceof ConfigVersionLowError) {
-        ms.error(t('apps.exportImport.errorConfigFileLow'))
-        console.error('The configuration file version is too low to be compatible')
-      }
-      else if (error instanceof FormatError) {
-        ms.error(t('apps.exportImport.errorConfigFileFormat'))
-        console.error('The format is incorrect and cannot be imported')
-      }
+    else {
+      job = createCardImport(parsed.geticons(), {
+        create: group => addGroup<Panel.ItemIconGroup>(group),
+        save: cards => addMultipleIcons<Panel.ItemInfo[]>(cards),
+        read: id => getListByGroupId<Common.ListResponse<Panel.ItemInfo[]>>(id),
+      })
     }
+    if (!parsed.isPassCheckMd5())
+      importWarning.value.push(t('apps.exportImport.fileModified'))
+    if (!parsed.isPassCheckConfigVersionOld())
+      importWarning.value.push(t('apps.exportImport.warnConfigFileLow'))
+    if (!parsed.isPassCheckConfigVersionNew())
+      importWarning.value.push(t('apps.exportImport.softwareVersionLow'))
+    importRoundModalShow.value = true
   }
-  else {
-    ms.error(t('apps.exportImport.errorConfigFileFormat'))
+  catch (error) {
+    ms.error(t(error instanceof ConfigVersionLowError ? 'apps.exportImport.errorConfigFileLow' : 'apps.exportImport.errorConfigFileFormat'))
   }
 }
 
@@ -217,10 +163,8 @@ async function handleStartExport() {
   // 获取软件版本号
   const exportResult = exportJson(version.value)
   if (checkedItems.value.includes('icons')) {
-    console.log('export icons ...')
     const iconGroups = await exportIcons()
     exportResult.addIconsData(iconGroups)
-    console.log('export icons finish', iconGroups)
   }
 
   // console.log('导出结果')
@@ -234,17 +178,26 @@ async function handleStartExport() {
 
 // 开始导入
 async function handleStartImport() {
+  if (loading.value || !current() || !owner || !job || !jsonData.value || !checkedItems.value.includes('icons'))
+    return
   loading.value = true
-  if (checkedItems.value.includes('icons')) {
-    console.log('export icons ...')
-    const errMsg = await importIcons()
-    if (errMsg !== null)
-      ms.success(`${t('common.failed')}:${errMsg}`)
+  unfinishedCardImports.set(owner.signal, { source: jsonData.value, job })
+  try {
+    const result = await job.run(current)
+    if (!current() || !result)
+      return
+    progress.value = result
+    if (result.reason) {
+      ms.error(t(`apps.exportImport.${result.reason}`, result))
+      return
+    }
+    unfinishedCardImports.delete(owner.signal)
+    importRoundModalShow.value = false
+    ms.success(`${t('common.success')}, ${t('apps.exportImport.importCount', result)} ${t('common.refreshPage')}`)
   }
-
-  loading.value = false
-  importRoundModalShow.value = false
-  ms.success(`${t('common.success')}, ${t('common.refreshPage')}`)
+  finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -306,7 +259,7 @@ async function handleStartImport() {
       </div>
     </div>
 
-    <RoundCardModal v-model:show="importRoundModalShow" style="max-width: 400px;" :title=" $t('apps.exportImport.import')">
+    <RoundCardModal :show="importRoundModalShow" style="max-width: 400px;" :title=" $t('apps.exportImport.import')" @update:show="!loading && (importRoundModalShow = $event)">
       <div v-if="importWarning.length > 0">
         <NAlert :title="$t('common.warning')" type="warning">
           <div v-for="(text, index) in importWarning " :key="index">
@@ -314,20 +267,24 @@ async function handleStartImport() {
           </div>
         </NAlert>
       </div>
+      <NAlert v-if="progress?.reason" type="error" data-testid="card-import-status" role="alert">
+        <p>{{ $t(`apps.exportImport.${progress.reason}`, progress) }}</p>
+        <p>{{ $t('apps.exportImport.importCount', progress) }}</p>
+      </NAlert>
       <NDivider title-placement="left">
         {{ $t('apps.exportImport.selectImportData') }}
       </NDivider>
 
       <NSpace justify="center" style="margin-top: 20px;">
-        <NCheckboxGroup v-model:value="checkedItems">
+        <NCheckboxGroup v-model:value="checkedItems" :disabled="loading">
           <NCheckbox v-if="importItems.includes('icons')" value="icons" :label="$t('apps.exportImport.moduleIcon')" />
           <NCheckbox v-if="importItems.includes('style')" value="style" :label="$t('apps.exportImport.moduleStyle')" />
         </NCheckboxGroup>
       </NSpace>
       <NSpace justify="center">
         <div class="mt-[50px]">
-          <NButton type="success" :disabled="checkedItems.length === 0" :loading="loading" @click="handleStartImport">
-            {{ $t('common.continue') }}
+          <NButton v-if="progress?.reason !== 'groupUnknown'" type="success" :disabled="!checkedItems.includes('icons')" :loading="loading" @click="handleStartImport">
+            {{ $t(progress?.reason === 'batchUnknown' ? 'apps.exportImport.checkAgain' : progress?.reason ? 'panelHome.retry' : 'common.continue') }}
           </NButton>
         </div>
       </NSpace>

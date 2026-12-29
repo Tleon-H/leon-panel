@@ -683,6 +683,42 @@ test('a temporary authInfo failure keeps the authorized list and does not touch 
   assert.deepEqual(readHomeSnapshot(storage, login(7), now)?.map(group => group.title), ['缓存文档'])
 })
 
+test('without authInfo only internally consistent live lists are shown in either response order', () => {
+  for (const authFirst of [false, true]) {
+    for (const [groups, allowed] of [
+      [rawGroups(9, '合法公开'), true],
+      [[], true],
+      [rawGroups(9, '异主卡', { userId: 7 }), false],
+      [rawGroups(9, '错组卡', { itemIconGroupId: 1 }), false],
+      [rawGroups(9, '缺失归属', { userId: undefined }), false],
+      [[...rawGroups(9, '本组'), ...rawGroups(7, '异主组')], false],
+    ] as const) {
+      const started = start(boot())
+      const auth = (view: typeof started.state) => receiveHomeViewAuth(view, {
+        generation: 1,
+        tokenIdentity: 'session-a',
+        failure: { status: 503 },
+        readCache: () => assert.fail('must not read a snapshot'),
+        epochNow: 0,
+      })
+      const list = (view: typeof started.state) => receiveHomeViewList(view, {
+        requestId: started.requestId,
+        tokenIdentity: 'session-a',
+        response: { code: 0, data: { list: groups } },
+        epochNow: 0,
+      })
+      const result = authFirst ? list(auth(started.state).state) : auth(list(started.state).state)
+      assert.equal(result.state.auth, 'unavailable')
+      assert.equal(result.state.identity, null)
+      assert.equal(result.state.held, null)
+      assert.equal(result.state.list.failure, allowed ? 'none' : 'retryable')
+      assert.deepEqual(result.state.list.items, allowed ? groups : [])
+      assert.equal(result.write, null)
+      assert.equal(result.clear, null)
+    }
+  }
+})
+
 test('live cards keep long addresses while the snapshot is a separate copy', () => {
   const storage = memory()
   const longUrl = `https://example.com/${'b'.repeat(1500)}`

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import test from 'node:test'
 import { getLocalSetting, removeLocalState, syncThemeAcrossTabs, updateSetting } from './helper.ts'
+import { readTextSize, saveTextSize, syncTextSize, textSizes } from './textSize.ts'
 
 function mockWindow(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -178,4 +179,48 @@ test('a failed read cannot reset a tab or overwrite an existing preference with 
   localStorage.getItem = getItem
   assert.equal(getLocalSetting().theme, 'dark')
   stop()
+})
+
+test('text size is read-only until chosen, remains device-local and ignores stale events', (t) => {
+  const { localStorage, writes, notify } = mockWindow(t)
+  const legacy = JSON.stringify({ data: { language: 'zh-CN', theme: 'schedule', extra: 0 }, expire: null })
+  localStorage.setItem('appSetting', legacy)
+  assert.equal(readTextSize(), 'standard')
+  const key = 'appSetting.textSize'
+  localStorage.setItem(key, 'future-value')
+  assert.equal(readTextSize(), 'standard')
+  assert.equal(localStorage.getItem(key), 'future-value')
+  const updates: string[] = []
+  const stop = syncTextSize(value => updates.push(value))
+  for (const size of textSizes) {
+    assert.equal(saveTextSize(size), true)
+    assert.equal(readTextSize(), size)
+    notify('appSetting')
+    notify(key, {})
+    notify(key, localStorage, 'stale')
+  }
+  assert.deepEqual(updates, [...textSizes])
+  assert.deepEqual(writes, ['appSetting', key, key, key, key])
+  assert.equal(localStorage.getItem('appSetting'), legacy)
+  removeLocalState()
+  assert.equal(readTextSize(), 'large')
+  localStorage.removeItem(key)
+  notify(null)
+  assert.equal(updates.at(-1), 'standard')
+  stop()
+  notify(key)
+  assert.equal(updates.length, 4)
+})
+
+test('text size reports unavailable storage and never rewrites a failed read', (t) => {
+  const { localStorage, writes } = mockWindow(t)
+  localStorage.getItem = () => {
+    throw new Error('disabled')
+  }
+  localStorage.setItem = () => {
+    throw new Error('quota')
+  }
+  assert.equal(readTextSize(), 'standard')
+  assert.equal(saveTextSize('large'), false)
+  assert.deepEqual(writes, [])
 })

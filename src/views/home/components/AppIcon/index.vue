@@ -17,6 +17,7 @@ import {
 interface Prop {
   itemInfo?: Panel.ItemInfo
   sorting?: boolean
+  matchLabel?: string
   size?: number // 默认70
   forceBackground?: string // 强制背景色
   iconTextColor?: string
@@ -184,6 +185,9 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           :style="{ '--leon-text-bg': smallTitleBackground }"
         >{{ itemInfo?.title }}</span>
       </div>
+    </div>
+    <div v-if="matchLabel" class="leon-match-field mt-1 text-center text-xs">
+      {{ matchLabel }}
     </div>
   </div>
 </template>

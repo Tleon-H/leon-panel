@@ -29,14 +29,14 @@ const resolvedProgressColor = computed(() => {
   <template v-if="cardTypeStyle === PanelPanelConfigStyleEnum.info">
     <div class="leon-monitor-progress w-full min-w-0 flex flex-col gap-1.5">
       <div
-        class="leon-monitor-progress-header leon-monitor-ink flex items-baseline justify-between gap-1 min-w-0 text-xs leading-tight"
+        class="leon-monitor-progress-header leon-monitor-ink flex flex-wrap items-baseline justify-between gap-x-1 min-w-0 text-xs leading-tight"
         :style="{ color: textColor }"
       >
-        <span class="leon-monitor-progress-label font-semibold truncate min-w-0" :title="infoCardLeftText">
+        <span class="leon-monitor-progress-label font-semibold truncate max-w-full shrink-0" :title="infoCardLeftText">
           {{ infoCardLeftText }}
         </span>
         <span
-          class="leon-monitor-progress-value shrink-0 whitespace-nowrap font-mono tabular-nums text-[10px] sm:text-[11px]"
+          class="leon-monitor-progress-value max-w-full break-words font-mono tabular-nums text-[10px] sm:text-[11px]"
           :title="infoCardRightText"
         >
           {{ infoCardRightText }}

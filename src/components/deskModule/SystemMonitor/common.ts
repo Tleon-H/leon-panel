@@ -1,4 +1,5 @@
-import type { MonitorData } from './typings'
+import { type MonitorData, MonitorType } from './typings'
+import { getHomeSession } from '@/utils/auth/homeSession'
 import { useModuleConfig } from '@/store/modules'
 
 const modelName = 'systemMonitor'
@@ -8,54 +9,46 @@ export async function saveAll(value: MonitorData[]) {
   return await moduleConfig.saveToCloud(modelName, { list: value })
 }
 
-export async function getAll(): Promise< MonitorData[]> {
+export async function getAll(): Promise<MonitorData[]> {
   const res = await moduleConfig.getValueByNameFromCloud<{ list: MonitorData[] }>(modelName)
-  if (res.code === 0 && res.data && res.data.list)
+  if (res.code !== 0 || (res.data !== null && !Array.isArray(res.data?.list)))
+    throw new Error('Monitor configuration unavailable')
+  // Rendering the default CPU card must not cause a write, even during preview.
+  if (res.data?.list.length)
     return res.data.list
-  return []
+  return [{
+    monitorType: MonitorType.cpu,
+    extendParam: { backgroundColor: '#2a2a2a6b', color: '#fff', progressColor: '#fff', progressRailColor: '#CFCFCFA8' },
+  }]
 }
 
-export async function add(value: MonitorData): Promise<boolean> {
-  let success = true
-  let newData: MonitorData[] = []
+async function update(change: (list: MonitorData[]) => boolean): Promise<boolean> {
+  const session = getHomeSession()
   try {
     const data = await getAll()
-    if (data)
-      newData = data
-
-    newData.push(value)
-    const res = await saveAll(newData)
-    if (res.code !== 0)
-      console.log('save failed', res)
+    if (!session?.current() || !change(data))
+      return false
+    return (await saveAll(data)).code === 0 && session.current()
   }
-  catch (error) {
-    console.error(error)
-    success = false
+  catch {
+    return false
   }
-  return success
 }
 
-export async function saveByIndex(index: number | undefined, value: MonitorData): Promise<boolean> {
-  if (!index)
-    index = 0
+export function add(value: MonitorData) {
+  return update((list) => {
+    list.push(value)
+    return true
+  })
+}
 
-  let success = true
-  let newData: MonitorData[] = []
-  try {
-    const data = await getAll()
-    if (data)
-      newData = data
-
-    newData[index] = value
-    const res = await saveAll(newData)
-    if (res.code !== 0)
-      console.log('save failed', res)
-  }
-  catch (error) {
-    console.error(error)
-    success = false
-  }
-  return success
+export function saveByIndex(index: number, value: MonitorData) {
+  return update((list) => {
+    if (!list[index])
+      return false
+    list[index] = value
+    return true
+  })
 }
 
 export async function getByIndex(index: number): Promise<MonitorData | null> {
@@ -71,18 +64,6 @@ export async function getByIndex(index: number): Promise<MonitorData | null> {
   return null
 }
 
-export async function deleteByIndex(index: number): Promise<boolean> {
-  let success = true
-  try {
-    const data = await getAll()
-    if (data[index])
-      data.splice(index, 1)
-    await saveAll(data)
-  }
-  catch (error) {
-    success = false
-    console.error(error)
-  }
-
-  return success
+export function deleteByIndex(index: number) {
+  return update(list => !!list[index] && list.splice(index, 1).length === 1)
 }

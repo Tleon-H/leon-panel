@@ -1,3 +1,4 @@
+import type { StudioTarget } from '@/utils/studio/studioCloud'
 import { post } from '@/utils/request'
 
 export function edit<T>(req: Panel.ItemIconGroup) {
@@ -55,8 +56,11 @@ export interface DesktopLayoutGroupPayload {
 export interface DesktopLayoutSavePayload {
   groups: DesktopLayoutGroupPayload[]
   deletedGroupIds: number[]
+  deletedWidgetIds?: string[]
   deletedItemIds: number[]
   studioConfig?: Record<string, unknown> | null
+  studioBase?: Record<string, unknown> | null
+  studioTargets?: StudioTarget[]
 }
 
 export function saveDesktopLayout<T>(data: DesktopLayoutSavePayload) {

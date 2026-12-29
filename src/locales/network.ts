@@ -1,6 +1,8 @@
 export const networkZh = {
   title: '网络',
   label: '卡片地址',
+  current: '本次打开',
+  short: { lan: '固定内网', default: '固定默认', checking: '自动 · 识别中用默认', active: '自动 · 当前内网', fallback: '自动 · 回退默认' },
   mode: { auto: '自动', lan: '固定内网', default: '固定默认地址' },
   consent: '选择自动后，此浏览器可定期访问管理员指定的一个内网端点，可能请求局域网权限。仅本机记住模式。',
   guest: '访客仅可手动选择，未填写内网地址时使用默认地址。',
@@ -17,6 +19,7 @@ export const networkZh = {
     mismatch: '响应或标记不符，使用默认地址',
     unavailable: '无法验证，使用默认地址。请检查权限、证书和 CORS。',
     timeout: '检测超时，使用默认地址',
+    expired: '识别结果已过期，使用默认地址',
   },
   policy: '全站识别规则',
   scope: '仅供登录用户使用。只填内网面板来源即可，留空所有字段可关闭识别。请勿填写公网或内外网共用的入口。',
@@ -32,6 +35,8 @@ export const networkZh = {
 export const networkEn = {
   title: 'Network',
   label: 'Card addresses',
+  current: 'Opens with',
+  short: { lan: 'Always LAN', default: 'Always default', checking: 'Auto · Checking (default)', active: 'Auto · LAN', fallback: 'Auto · Default fallback' },
   mode: { auto: 'Auto', lan: 'Always LAN', default: 'Always default' },
   consent: 'Auto lets this browser periodically check one admin-defined LAN endpoint and may request local network access. Only the mode is saved here.',
   guest: 'Guests can select manually. Cards without a LAN address use the default.',
@@ -48,6 +53,7 @@ export const networkEn = {
     mismatch: 'Unexpected response or marker. Using default.',
     unavailable: 'Using default. Check permissions, TLS and CORS.',
     timeout: 'Check timed out. Using default.',
+    expired: 'Network check expired. Using default.',
   },
   policy: 'Site-wide rules',
   scope: 'For signed-in users. A LAN-only panel origin is enough. Clear all fields to disable detection. Never enter a public or shared origin.',

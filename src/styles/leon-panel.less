@@ -192,9 +192,55 @@
   border-radius: var(--leon-card-radius, 18px);
 }
 
+.leon-match-field {
+  color: var(--leon-chrome-text);
+  background: var(--leon-chrome-bg);
+}
+
+.leon-address-option {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.leon-address-option small {
+  max-width: min(214px, 62vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leon-current-address {
+  max-width: min(260px, 80vw);
+  padding: 6px 14px;
+  font-size: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--leon-ui-border);
+}
+
 .leon-card-item {
+  position: relative;
   min-width: 0;
   border-radius: var(--leon-card-radius, 16px);
+}
+
+.leon-card-item[data-destination]:not([data-destination='']):is(:hover, :focus-visible)::after {
+  content: attr(data-destination);
+  pointer-events: none;
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  left: 0;
+  right: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--leon-ui-text);
+  background: var(--leon-ui-surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+  font-size: 11px;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .leon-card-item:focus-visible {
@@ -861,11 +907,6 @@
     opacity: 1;
   }
 
-  .fixed-element {
-    right: 8px;
-    bottom: calc(12px + env(safe-area-inset-bottom));
-  }
-
   .icon-info-box,
   .icon-small-box {
     gap: 12px;
@@ -993,10 +1034,8 @@
 }
 
 .leon-dock-bar {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(14px + env(safe-area-inset-bottom));
+  position: relative;
+  justify-self: center;
   z-index: 45;
   display: flex;
   align-items: center;
@@ -2535,4 +2574,102 @@
     display: none !important;
     opacity: 0 !important;
   }
+}
+
+// Device text sizes. No rule matches the original (standard) scale.
+:root[data-leon-text-size='larger'] {
+  --lp-text-step: 2px;
+}
+:root[data-leon-text-size='large'] {
+  --lp-text-step: 4px;
+}
+
+:root[data-leon-text-size] {
+  --lp-setting-size: calc(13px + var(--lp-text-step));
+  --lp-body-size: calc(14px + var(--lp-text-step));
+  --lp-small-size: calc(12px + var(--lp-text-step));
+
+  .app-icon-info {
+    min-height: calc(70px + 4 * var(--lp-text-step));
+    align-items: center;
+    padding-block: var(--lp-text-step);
+  }
+
+  .app-icon-info-text-box-title {
+    font-size: var(--lp-body-size);
+    line-height: 1.45;
+  }
+
+  .app-icon-info-text-box-description, .app-icon-info-text-box-description .n-ellipsis,
+  .app-icon-small-title, .leon-match-field, .leon-header-greeting {
+    font-size: var(--lp-small-size);
+    line-height: 1.45;
+  }
+
+  .app-icon-small-title, .app-icon-info-text-box .n-ellipsis {
+    display: block !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    height: auto;
+    overflow: visible !important;
+  }
+
+  // Pass min() through to CSS so Less cannot resolve it before var().
+  .icon-info-box {
+    grid-template-columns: repeat(auto-fill, minmax(~"min(100%, calc(200px + 10 * var(--lp-text-step)))", 1fr));
+    gap: calc(18px + var(--lp-text-step));
+  }
+
+  .leon-layout-compact .icon-info-box {
+    grid-template-columns: repeat(auto-fill, minmax(~"min(100%, calc(175px + 10 * var(--lp-text-step)))", 1fr)) !important;
+  }
+
+  .icon-small-box {
+    grid-template-columns: repeat(auto-fill, minmax(~"min(100%, calc(75px + 5 * var(--lp-text-step)))", 1fr));
+  }
+
+  .leon-group-header {
+    flex-wrap: wrap;
+    row-gap: 0.6em;
+    margin-bottom: calc(16px + var(--lp-text-step));
+  }
+
+  .search-container input {
+    font-size: calc(15px + var(--lp-text-step));
+    height: calc(42px + 2 * var(--lp-text-step));
+  }
+
+  .group-title {
+    font-size: calc(15px + var(--lp-text-step));
+    line-height: 1.6;
+  }
+
+  .leon-group-count, .leon-starter-group-label {
+    font-size: calc(11px + var(--lp-text-step));
+    height: auto;
+  }
+
+  .leon-starter-nav-item, .leon-starter-active-label, .leon-mod-title,
+  .leon-mod-chip, .leon-starter-pane .text-xs, .leon-starter-pane [class~='text-[11px]'] {
+    font-size: var(--lp-setting-size);
+    line-height: 1.5;
+  }
+
+  .leon-starter-nav-item {
+    padding-block: 0.65em;
+  }
+
+  .leon-starter-title, .leon-starter-pane, .leon-starter-pane .text-sm {
+    font-size: var(--lp-body-size);
+    line-height: 1.55;
+  }
+
+  .leon-starter-pane .leon-widget-picker-card .truncate {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.group-title, .leon-header-greeting, .leon-home-header .logo, .leon-starter-title {
+  overflow-wrap: anywhere;
 }

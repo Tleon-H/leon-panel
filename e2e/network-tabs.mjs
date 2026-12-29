@@ -49,13 +49,14 @@ const saveProfile = page => pane(page).getByText('保存', { exact: true })
 
 async function settings(page) {
   await page.getByTestId('home-open-settings').click()
-  await page.locator('.leon-starter-nav-item').filter({ hasText: '桌面与布局' }).click()
+  await page.locator('.leon-starter-nav-item').filter({ hasText: '网络与小组件' }).click()
   await page.getByText('网络', { exact: true }).click()
   await page.getByTestId('network-save').waitFor()
 }
 
 async function editProfile(page) {
   await page.getByTestId('home-open-settings').click()
+  await page.locator('.leon-starter-nav-item').filter({ hasText: '我的信息' }).click()
   await pane(page).getByText('编辑', { exact: true }).click()
   await pane(page).locator('input:not([readonly])').first().fill('Changed')
 }
@@ -77,6 +78,7 @@ async function clickOnce(page, target) {
 
 async function logout(page) {
   await page.getByTestId('home-open-settings').click()
+  await page.locator('.leon-starter-nav-item').filter({ hasText: '我的信息' }).click()
   await page.getByText('退出登录', { exact: true }).click()
   await page.locator('.n-dialog').getByText('确定', { exact: true }).click()
 }
@@ -262,8 +264,8 @@ async function fixture(browser, scenario) {
     }
     if (scenario === 'autosave') {
       await a.getByTestId('home-open-settings').click()
-      await a.locator('.leon-starter-nav-item').filter({ hasText: '桌面与布局' }).click()
-      const toggle = pane(a).getByRole('switch').first()
+      await a.getByTestId('appearance-layout').click()
+      const toggle = a.getByTestId('layout-seconds')
       await toggle.click()
       assert.equal(await toggle.getAttribute('aria-checked'), 'true')
     }
