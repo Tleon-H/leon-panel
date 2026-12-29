@@ -6,6 +6,7 @@ import { VueDraggable } from 'vue-draggable-plus'
 import { deletes, edit, getList, saveSort } from '@/api/panel/itemIconGroup'
 import { RoundCardModal, SvgIcon } from '@/components/common'
 import { t } from '@/locales'
+import { getHomeSession } from '@/utils/auth/homeSession'
 import { groupIconStyleControlValue, groupIconStyleFollow, groupIconStyleSelectOptions, normalizeGroupIconStyle } from '@/utils/panel/groupIconStyle'
 
 interface EditModalArg {
@@ -19,6 +20,8 @@ const formRef = ref<FormInst | null>(null)
 const ms = useMessage()
 const dialog = useDialog()
 const sortStatus = ref(false)
+const saving = ref(false)
+const session = getHomeSession()
 
 const defaultMNodal = {
   title: '',
@@ -64,7 +67,9 @@ function handleDragSort() {
   sortStatus.value = true
 }
 
-function handleSaveSort() {
+async function handleSaveSort() {
+  if (saving.value)
+    return
   const saveItems: Common.SortItemRequest[] = []
   for (let i = 0; i < groups.value.length; i++) {
     const element = groups.value[i]
@@ -73,7 +78,11 @@ function handleSaveSort() {
       sort: i + 1,
     })
   }
-  saveSort(saveItems).then(({ code, msg }) => {
+  saving.value = true
+  try {
+    const { code, msg } = await saveSort(saveItems)
+    if (!session?.current())
+      return
     if (code === 0) {
       ms.success(t('common.saveSuccess'))
       sortStatus.value = false
@@ -81,7 +90,14 @@ function handleSaveSort() {
     else {
       ms.error(`${t('common.saveFail')}:${msg}`)
     }
-  })
+  }
+  catch {
+    if (session?.current())
+      ms.error(t('common.saveFail'))
+  }
+  finally {
+    saving.value = false
+  }
 }
 
 function handleDelete(groupInfo: Panel.ItemIconGroup) {
@@ -92,7 +108,7 @@ function handleDelete(groupInfo: Panel.ItemIconGroup) {
     negativeText: t('common.cancel'),
     onPositiveClick: () => {
       if (groupInfo.id) {
-        deletes([groupInfo.id]).then(({ code, msg }) => {
+        deletes([groupInfo.id]).then(({ code }) => {
           if (code !== 0)
             ms.error(t('common.deleteFail'))
           else
@@ -105,28 +121,44 @@ function handleDelete(groupInfo: Panel.ItemIconGroup) {
 }
 
 function handleSaveGroup() {
-  formRef.value?.validate((errors) => {
-    if (!errors) {
-      const payload: Panel.ItemIconGroup = {
-        ...editModalArg.value.model,
-        iconStyle: normalizeGroupIconStyle(groupStyleValue.value),
+  if (saving.value)
+    return
+  formRef.value?.validate(async (errors) => {
+    if (errors || !session?.current())
+      return
+    const model = editModalArg.value.model
+    saving.value = true
+    try {
+      const { code } = await edit({ ...model, iconStyle: normalizeGroupIconStyle(groupStyleValue.value) })
+      if (!session.current() || editModalArg.value.model !== model)
+        return
+      if (code !== 0) {
+        ms.error(t('common.saveFail'))
+        return
       }
-      edit(payload).then(({ code, msg }) => {
-        if (code !== 0)
-          ms.error(msg)
-
-        refreshList()
-        editModalArg.value.show = false
-        editModalArg.value.model = { ...defaultMNodal }
-      })
+      refreshList()
+      editModalArg.value.show = false
+      editModalArg.value.model = { ...defaultMNodal }
     }
-    else { console.log(errors) }
+    catch {
+      if (session.current())
+        ms.error(t('common.saveFail'))
+    }
+    finally {
+      saving.value = false
+    }
   })
 }
 
 function refreshList() {
   getList<Common.ListResponse<Panel.ItemIconGroup[]>>().then(({ code, data }) => {
-    groups.value = data.list
+    if (code === 0 && Array.isArray(data?.list))
+      groups.value = data.list
+    else
+      ms.error(t('panelHome.loadFailed'))
+  }).catch(() => {
+    if (session?.current())
+      ms.error(t('panelHome.loadFailed'))
   })
 }
 
@@ -146,7 +178,7 @@ onMounted(() => {
         {{ $t('common.sort') }}
       </NButton>
 
-      <NButton v-else type="warning" size="small" @click="handleSaveSort">
+      <NButton v-else type="warning" size="small" :loading="saving" @click="handleSaveSort">
         {{ $t('common.saveSort') }}
       </NButton>
     </div>
@@ -156,7 +188,7 @@ onMounted(() => {
         v-model="groups"
         item-key="sort" :animation="300"
         :style="{ padding: sortStatus ? '20px' : '10px' }"
-        :disabled="!sortStatus"
+        :disabled="!sortStatus || saving"
       >
         <div v-for="(item, index) in groups" :key="index" class="w-full">
           <NCard size="small" style="border-radius:10px;margin-bottom: 10px;">
@@ -193,7 +225,7 @@ onMounted(() => {
     </div>
 
     <RoundCardModal v-model:show="editModalArg.show" size="small" type="small" :title="editModalArg.editStatus === 1 ? '添加' : '编辑'" style="width: 400px;">
-      <NForm ref="formRef" :model="editModalArg.model" :rules="editModalArg.rules">
+      <NForm ref="formRef" :disabled="saving" :model="editModalArg.model" :rules="editModalArg.rules">
         <NFormItem path="title" :label="$t('apps.itemGroupManage.groupName')">
           <NInput v-model:value="editModalArg.model.title" type="text" :maxlength="20" show-count />
         </NFormItem>
@@ -211,7 +243,7 @@ onMounted(() => {
         </NFormItem> -->
       </NForm>
       <template #footer>
-        <NButton type="success" size="small" class="float-right" @click="handleSaveGroup">
+        <NButton type="success" size="small" class="float-right" :loading="saving" @click="handleSaveGroup">
           {{ $t('common.confirm') }}
         </NButton>
       </template>

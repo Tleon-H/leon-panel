@@ -1,0 +1,1095 @@
+// Run after the production build with Playwright on NODE_PATH.
+// CHROME_PATH and SHOT_DIR are optional. All page data is synthetic.
+// No server, persistent browser context, real panel, probe or navigation.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve, sep } from 'node:path'
+
+const { chromium } = createRequire(import.meta.url)('playwright')
+const { CHROME_PATH, SHOT_DIR } = process.env
+const root = resolve('dist')
+assert.ok(existsSync(resolve(root, 'index.html')))
+if (SHOT_DIR)
+  mkdirSync(SHOT_DIR, { recursive: true })
+const origin = 'https://panel.example.test'
+const secondOrigin = 'https://other-panel.example.test'
+const sizes = [[360, 800], [390, 844], [768, 740], [1081, 890], [1440, 900]]
+const browser = await chromium.launch({
+  executablePath: CHROME_PATH,
+  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
+})
+const input = '.search-container input'
+const cards = '.leon-card-item'
+const pill = '.komari-anchor .pill'
+const toggle = '.leon-starter-collapse-btn'
+const modeKey = 'leon.network.mode.7'
+// Userinfo, path, query and fragment contain only test sentinels.
+const sampleLink = new URL('https://public-a.example.test:8443/hiddenpath?fixturekey=samplequery#privatehash')
+sampleLink.username = 'marker-left'
+sampleLink.password = 'marker-right'
+const frame = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+const shot = (page, name) => SHOT_DIR && page.screenshot({ path: resolve(SHOT_DIR, `${name}.png`), animations: 'disabled' })
+const focused = el => el.evaluate(node => node === document.activeElement)
+const assertFocus = async (el) => {
+  assert.ok(await focused(el), `Expected focus at ${el}`)
+}
+const byId = (page, id) => page.getByTestId(id)
+
+function multiGroups(iconStyle) {
+  const make = (id, group, title, subdomain) => ({
+    id,
+    itemIconGroupId: group,
+    description: id === 502 ? '' : 'Shared',
+    title,
+    userId: 7,
+    openMethod: 2,
+    icon: { text: title[0], itemType: 1, backgroundColor: '#227299' },
+    url: `https://public-${subdomain}.example.test/`,
+    lanUrl: `https://office-${subdomain}.example.test/`,
+  })
+  return [
+    { id: 41, userId: 7, title: '第一组', iconStyle, items: [make(101, 41, 'North', 'n'), make(102, 41, 'South', 's')] },
+    { id: 87, userId: 7, title: '第二组', iconStyle, items: [make(501, 87, 'Choice A', 'a'), make(502, 87, 'Hidden', 'h'), make(503, 87, 'Choice B', 'b')] },
+  ]
+}
+
+async function setup(width, height, scope = 'owner') {
+  const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : null
+  const guest = scope === 'guest' || scope === 'public'
+  const unavailable = scope === 'mixed' || scope === 'unavailable'
+  const user = { id: 7, role: guest ? 2 : 1, name: 'Example', username: 'fixture-user' }
+  const context = await browser.newContext({
+    viewport: { width, height },
+    isMobile: width <= 390,
+    hasTouch: width <= 390,
+    serviceWorkers: 'block',
+    locale: 'zh-CN',
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  const state = { errors: [], blocked: [], policy: 'origin', reads: 0, gate: Promise.withResolvers() }
+  state.reloads = []
+  state.saves = []
+  state.layouts = []
+  page.on('pageerror', error => state.errors.push(error.message))
+  const cdp = await context.newCDPSession(page)
+  const ax = async () => (await cdp.send('Accessibility.getFullAXTree')).nodes
+    .filter(node => !node.ignored && node.role.value === 'button')
+    .map(node => node.name?.value)
+  await context.addInitScript(({ user, guest }) => {
+    if (!localStorage.getItem('appSetting')) {
+      const save = (key, data) => localStorage.setItem(key, JSON.stringify({ data, expire: null }))
+      save('appSetting', { language: 'zh-CN', theme: 'light' })
+      save('AUTH_TOKEN', { token: guest ? null : 'fixture-session', userInfo: user, visitMode: guest ? 1 : 0, remember: true })
+    }
+    // Record only hostname and disposition. Do not create tabs or contact a target.
+    window.attempts = []
+    window.open = (url, target) => {
+      window.attempts.push([new URL(url).hostname, target])
+      return null
+    }
+  }, { user, guest })
+  await context.route('**/*', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin !== origin && url.origin !== secondOrigin) {
+      state.blocked.push(url.hostname)
+      return route.abort()
+    }
+    if (!url.pathname.startsWith('/api/')) {
+      const path = resolve(root, url.pathname === '/' ? 'index.html' : url.pathname.slice(1))
+      return (path.startsWith(root + sep) && existsSync(path)) ? route.fulfill({ path }) : route.fulfill({ status: 404 })
+    }
+    let data = null
+    if (url.pathname === '/api/user/getAuthInfo') {
+      if (unavailable)
+        return route.fulfill({ status: 503, json: { code: 1200 } })
+      data = { user, visitMode: guest ? 1 : 0 }
+    }
+    // Even explicit external searches in this scenario are only window.open
+    // calls to a fictitious engine, recorded by the stub above.
+    if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('deskModuleSearchBox')) {
+      data = {
+        newWindowOpen: scope === 'search-controls',
+        currentId: 'custom-safe',
+        engines: [{ id: 'custom-safe', title: '模拟引擎', url: 'https://search.example.test/?q=%s' }],
+      }
+    }
+    if (url.pathname === '/api/panel/userConfig/get')
+      data = { panel: { layoutMode: 'standard', systemMonitorShow: !groups, searchBoxShow: true, searchBoxSearchIcon: true } }
+    if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('systemMonitor'))
+      data = { list: ['cpu', 'memory', 'disk'].map(monitorType => ({ monitorType, extendParam: { path: '/' } })) }
+    if (url.pathname === '/api/system/monitor/getCpuState')
+      data = { usages: [27] }
+    if (url.pathname === '/api/system/monitor/getMemonyState')
+      data = { total: 32 * 2 ** 30, used: 13 * 2 ** 30, usedPercent: 41 }
+    if (url.pathname === '/api/system/monitor/getDiskStateByPath')
+      data = { mountpoint: '/', free: 392 * 2 ** 30, used: 120 * 2 ** 30, usedPercent: 23 }
+    if (url.pathname === '/api/system/komari/overview') {
+      assert.equal(guest, false)
+      const nodes = [{
+        name: 'Sample node',
+        online: true,
+        reported: new Date().toISOString(),
+        cpu: 33,
+        disk: 37,
+        memory: 52,
+        load: 0.25,
+        in: 1572864,
+        out: 65536,
+        expires: null,
+        expiry: '',
+        autoRenew: false,
+      }]
+      data = { accountId: user.id, overview: { nodes, url: 'https://example.test', updated: new Date().toISOString() } }
+    }
+    if (url.pathname === '/api/system/network/get') {
+      state.reads++
+      if (state.policy === 'hold')
+        await state.gate.promise
+      data = { trustedOrigin: url.origin, endpoint: '', marker: '' }
+      if (state.policy === 'error')
+        return route.fulfill({ json: { code: 1 } })
+    }
+    if (groups && url.pathname === '/api/panel/itemIconGroup/getList')
+      return route.fulfill({ json: { code: 0, data: { list: groups } } })
+    if (groups && url.pathname === '/api/panel/itemIcon/getListByGroupId') {
+      const { itemIconGroupId } = request.postDataJSON()
+      state.reloads.push(itemIconGroupId)
+      const list = groups.find(group => group.id === itemIconGroupId).items
+      return route.fulfill({ json: { code: 0, data: { list } } })
+    }
+    if (groups && url.pathname === '/api/panel/itemIcon/saveSort') {
+      const saved = request.postDataJSON()
+      state.saves.push(saved)
+      const group = groups.find(group => group.id === saved.itemIconGroupId)
+      group.items = saved.sortItems.map(({ id }) => group.items.find(item => item.id === id))
+    }
+    if (groups && url.pathname === '/api/panel/itemIconGroup/saveDesktopLayout')
+      state.layouts.push(request.postDataJSON())
+    if (url.pathname === '/api/panel/itemIcon/getListByGroupId')
+      data = { list: [{ id: 90, itemIconGroupId: 1, userId: 99, title: 'Foreign', url: 'https://foreign.example.test/', openMethod: 2 }] }
+
+    if (url.pathname === '/api/panel/itemIconGroup/getList') {
+      const items = Array.from({ length: 9 }, (_, i) => ({
+        id: i + 1,
+        userId: (i === 0 && ['mixed', 'foreign'].includes(scope)) ? 99 : user.id,
+        itemIconGroupId: (i === 0 && scope === 'wrong-group') ? 2 : 1,
+        openMethod: 2,
+        title: ['Sample card', 'Single', 'Twin', 'Notes', 'Vault', 'Cache', 'Logs', 'Media', 'Books'][i],
+        description: '示例服务',
+        icon: { text: String(i + 1), itemType: 1, backgroundColor: '#227299' },
+        url: i ? `https://app-${i}.test/` : sampleLink.href,
+        lanUrl: (scope === 'guest' || i === 1) ? '' : i === 2 ? 'https://app-2.test/' : i ? `https://node-${i}.test/` : 'https://office-a.example.test/internalpath?key=lanquery#lanhash',
+      }))
+      data = { list: [{ id: 1, title: '示例应用', iconStyle: 0, userId: user.id, items }] }
+    }
+    return route.fulfill({ json: { code: 0, msg: 'OK', data } })
+  })
+  await page.goto(origin)
+  if (['mixed', 'foreign', 'wrong-group'].includes(scope))
+    await byId(page, 'home-list-error').waitFor()
+  else
+    await page.locator(cards).first().waitFor()
+  if (scope === 'owner') {
+    await page.locator(pill).waitFor()
+    await page.locator('.leon-monitor-progress-value').filter({ hasText: '13.0' }).waitFor()
+  }
+  await frame(page)
+  return { context, page, state, ax, width, height }
+}
+
+async function close({ page, state, context }) {
+  assert.deepEqual(state.errors, [])
+  assert.deepEqual(state.blocked, [])
+  assert.equal(new URL(page.url()).origin, origin)
+  await context.close()
+}
+
+// Clip cards to the actual scrollport. A scrolled-out card can have a bounding
+// box underneath the toolbar but must not be visible or hit-testable there.
+async function layout({ page, width }) {
+  const samples = []
+  const scroll = page.locator('.lp-home-scroll')
+  for (const fraction of [0, 0.5, 1]) {
+    await scroll.evaluate((node, f) => {
+      node.scrollTop = f * (node.scrollHeight - node.clientHeight)
+    }, fraction)
+    await frame(page)
+    const geometry = await scroll.evaluate((node) => {
+      const rect = el => el.getBoundingClientRect()
+      const viewport = rect(node)
+      const tools = [...document.querySelectorAll('.fixed-element button, .n-back-top button')].filter(el => rect(el).width)
+      const links = [...document.querySelectorAll('.leon-card-item')]
+      const ram = document.querySelector('[title="RAM"].leon-monitor-progress-label')
+      const hits = []
+      const overlap = []
+      const points = []
+      for (const [i, link] of links.entries()) {
+        const box = rect(link)
+        const top = Math.max(viewport.top, box.top)
+        const bottom = Math.min(viewport.bottom, box.bottom)
+        if (bottom <= top)
+          continue
+        for (const tool of tools) {
+          const b = rect(tool)
+          const w = Math.min(box.right, b.right) - Math.max(box.left, b.left)
+          const h = Math.min(bottom, b.bottom) - Math.max(top, b.top)
+          if (w > 0 && h > 0) {
+            const hit = document.elementFromPoint(Math.max(box.left, b.left) + w / 2, Math.max(top, b.top) + h / 2)
+            overlap.push([i + 1, tool.dataset.testid, Math.round(w), Math.round(h), tool.contains(hit)])
+          }
+        }
+        if (bottom - top > 6) {
+          const x = box.right - 9
+          const y = (top + bottom) / 2
+          hits.push(link.contains(document.elementFromPoint(x, y)))
+          points.push({ i, x, y })
+        }
+      }
+      const toolHits = tools.map((el) => {
+        const b = rect(el)
+        return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2))
+      })
+      return {
+        scroll: node.scrollTop,
+        visible: hits.length,
+        overlap,
+        points,
+        ram: [ram.clientWidth, ram.scrollWidth],
+        tools: toolHits.length,
+        overflow: Math.max(document.documentElement.scrollWidth - innerWidth, node.scrollWidth - node.clientWidth),
+        correct: hits.every(Boolean) && toolHits.every(Boolean),
+      }
+    })
+    const { points, ...record } = geometry
+    samples.push(record)
+    await shot(page, `${width}-scroll-${fraction}`)
+    assert.deepEqual(record.overlap, [])
+    assert.equal(record.overflow, 0)
+    assert.ok(record.ram[0] >= record.ram[1])
+    assert.ok(record.correct && record.tools >= 3 && record.visible)
+    for (const { i, x, y } of points) {
+      await page.mouse.click(x, y)
+      assert.deepEqual(await page.evaluate(() => window.attempts.splice(0)), [[i ? `app-${i}.test` : 'public-a.example.test', '_blank']])
+    }
+    await page.mouse.move(0, 0)
+    const globe = byId(page, 'network-switch')
+    if (width < 640)
+      await globe.tap()
+    else
+      await globe.click()
+    await byId(page, 'network-mode-auto').waitFor()
+    await page.keyboard.press('Escape')
+    await assertFocus(globe)
+    await byId(page, 'home-toggle-edit-mode').click()
+    await byId(page, 'desktop-edit-bar').waitFor()
+    await byId(page, 'desktop-edit-cancel').click()
+    await byId(page, 'desktop-edit-bar').waitFor({ state: 'hidden' })
+    await byId(page, 'home-open-settings').click()
+    const closeButton = page.getByRole('button', { name: '关闭', exact: true })
+    await closeButton.click()
+    await closeButton.waitFor({ state: 'hidden' })
+  }
+  if (samples.at(-1).scroll) {
+    await byId(page, 'home-back-top').click()
+    assert.equal(await scroll.evaluate(node => node.scrollTop), 0)
+  }
+  await scroll.evaluate((node) => {
+    node.scrollTop = 0
+  })
+  console.log(width, 'grid', JSON.stringify(samples))
+}
+
+async function overview({ page, width, height }) {
+  const control = page.locator(pill)
+  const field = page.locator(input)
+  for (const method of ['mouse', 'slash']) {
+    const before = await control.boundingBox()
+    if (method === 'mouse')
+      await field.click()
+    else
+      await page.keyboard.press('/')
+    await assertFocus(field)
+    assert.match(await field.getAttribute('placeholder'), /回车打开/)
+    const after = await control.boundingBox()
+    const x = after.x + after.width / 2
+    const y = after.y + after.height / 2
+    if (method === 'slash' && width < 640)
+      await page.touchscreen.tap(x, y)
+    else
+      await page.mouse.click(x, y)
+    await frame(page)
+    const open = await control.getAttribute('aria-expanded') === 'true'
+    console.log(width, 'VPS', method, JSON.stringify({ before, after, open }))
+    assert.deepEqual(after, before)
+    assert.ok(open && after.height >= 28 && after.height <= 30)
+    const dialog = page.locator('.komari-anchor dialog[open]')
+    await dialog.getByText('Sample node').waitFor()
+    assert.deepEqual(await dialog.locator('.traffic span').allInnerTexts(), ['↓ 1.5 MiB/s', '↑ 64 KiB/s'])
+    assert.doesNotMatch(await dialog.innerText(), /undefined|NaN/)
+    const box = await dialog.boundingBox()
+    assert.equal(Math.abs(box.y + box.height - height) < 1, width <= 820)
+    if (method === 'mouse')
+      await shot(page, `${width}-overview`)
+    await page.keyboard.press('Escape')
+    await page.locator('.komari-anchor dialog').waitFor({ state: 'detached' })
+    await assertFocus(control)
+    assert.equal(await field.getAttribute('placeholder'), '请输入搜索内容')
+    assert.deepEqual(await control.boundingBox(), before)
+  }
+}
+
+async function networkKeys({ page, width }) {
+  const globe = byId(page, 'network-switch')
+  const key = key => page.keyboard.press(key)
+  const panel = page.locator('#home-network-options')
+  const mode = item => byId(page, `network-mode-${item}`)
+  const stored = () => page.evaluate(key => localStorage.getItem(key), modeKey)
+  assert.equal(await stored(), null)
+  await globe.click()
+  await assertFocus(globe)
+  await key('Escape')
+  await assertFocus(globe)
+  assert.equal(await globe.getAttribute('aria-expanded'), 'false')
+  assert.equal(await panel.count(), 0)
+  await key('Enter')
+  assert.equal(await globe.getAttribute('aria-expanded'), 'true')
+  await shot(page, `${width}-network`)
+  for (const item of ['auto', 'lan', 'default']) {
+    await key('Tab')
+    await assertFocus(mode(item))
+  }
+  await key('Tab')
+  await assertFocus(byId(page, 'home-toggle-edit-mode'))
+  assert.equal(await panel.count(), 0)
+  await key('Shift+Tab')
+  await key('Enter')
+  await key('Tab')
+  await assertFocus(mode('auto'))
+  await key('Escape')
+  await assertFocus(globe)
+  assert.equal(await panel.count(), 0)
+  assert.equal(await stored(), null)
+  await globe.click()
+  await key('Shift+Tab')
+  assert.equal(await panel.count(), 0)
+  await globe.click()
+  await page.mouse.click(5, 5)
+  assert.equal(await panel.count(), 0)
+  console.log(width, 'Escape x2, forward/reverse Tab, outside click, preference unchanged')
+}
+
+async function search({ page, width, state, ax }) {
+  const field = page.locator(input)
+  const results = page.locator(cards)
+  const globe = byId(page, 'network-switch')
+  const attempts = () => page.evaluate(() => window.attempts.splice(0))
+  const name = await page.locator('.search-box-btn-search').getAttribute('aria-label')
+  const lang = await page.locator('html').getAttribute('lang')
+  const names = await ax()
+  assert.ok(names.includes(name))
+  console.log(width, 'search AX', name, lang)
+  assert.equal(name, '搜索')
+  assert.equal(lang, 'zh-CN')
+  for (const [term, label] of [['public-a', '默认主机名'], ['OFFICE-A', '内网主机名'], ['SiNGlE', '标题'], ['app-2.test', '默认主机名 / 内网主机名']]) {
+    await field.fill(term)
+    const count = await results.count()
+    assert.equal(count, 1, term)
+    assert.ok((await results.innerText()).includes(`命中 ${label}`))
+    if (term === 'OFFICE-A') {
+      assert.ok((await ax()).includes('清空搜索'))
+      await shot(page, `${width}-search`)
+      await field.press('Enter')
+      assert.deepEqual(await attempts(), [['public-a.example.test', '_blank']])
+      assert.equal(await globe.getAttribute('data-mode'), 'default')
+    }
+  }
+  for (const term of ['marker-left', 'marker-right', 'hiddenpath', 'samplequery', 'privatehash', 'internalpath', 'lanquery', 'lanhash']) {
+    await field.fill(term)
+    assert.equal(await results.count(), 0)
+  }
+  for (const dot of ['。', '．', '｡']) {
+    await field.fill(`office-a${dot}example${dot}test`)
+    assert.equal(await results.count(), 1)
+    const term = `missing${dot}test`
+    await field.fill(term)
+    assert.match(await byId(page, 'external-search').innerText(), /search\.example\.test/)
+    await field.press('Enter')
+    await page.locator('.search-box-btn-search').click()
+    assert.equal(await field.inputValue(), term)
+    assert.deepEqual(await attempts(), [])
+  }
+  console.log(width, 'IDNA separators U+3002, U+FF0E, U+FF61 matched local hosts and guarded both actions')
+  await field.fill('missing.example.test:8080')
+  const option = byId(page, 'local-only')
+  assert.match(await byId(page, 'external-search').innerText(), /search\.example\.test/)
+  await shot(page, `${width}-miss`)
+  await field.press('Enter')
+  await page.locator('.search-box-btn-search').click()
+  assert.equal(await field.inputValue(), 'missing.example.test:8080')
+  await option.check()
+  assert.equal(await byId(page, 'external-search').count(), 0)
+  for (const term of ['unknown', '192.0.2.10', '[2001:db8::2]', 'node.example.test']) {
+    await field.fill(term)
+    await field.press('Enter')
+    await page.locator('.search-box-btn-search').click()
+    assert.equal(await field.inputValue(), term)
+  }
+  await option.uncheck()
+  assert.deepEqual(await attempts(), [])
+  assert.deepEqual(state.blocked, [])
+  assert.equal(state.reads, 0)
+  console.log(width, 'title, dual hosts, same-host dedup, hidden components, local only, zero external attempts')
+  await field.press('Escape')
+  assert.equal(await results.count(), 9)
+}
+
+async function addresses({ page, width, state }) {
+  const globe = byId(page, 'network-switch')
+  const first = page.locator(cards).first()
+  const second = page.locator(cards).nth(1)
+  const stored = () => page.evaluate(key => localStorage.getItem(key), modeKey)
+  const pick = async (value) => {
+    await globe.click()
+    await byId(page, `network-mode-${value}`).click()
+    await globe.click()
+    assert.equal(await globe.getAttribute('data-mode'), value)
+  }
+  const open = async (el, host) => {
+    await el.click()
+    assert.deepEqual(await page.evaluate(() => window.attempts.splice(0)), [[host, '_blank']])
+  }
+  const expectTarget = async (card, type, host) => {
+    assert.ok((await card.getAttribute('aria-description')).includes(`${type}\n${host}`))
+    assert.ok((await card.getAttribute('data-destination')).includes(`${type}\n${host}`))
+  }
+  const wan = 'public-a.example.test'
+  const lan = 'office-a.example.test'
+  const menu = page.locator('.leon-current-address')
+  assert.equal(await stored(), null)
+  assert.equal(state.reads, 0)
+  await expectTarget(first, '默认地址', wan)
+  await first.click({ button: 'right' })
+  await page.locator('.n-dropdown-menu').first().waitFor()
+  assert.match(await globe.innerText(), /固定默认/)
+  assert.ok((await menu.innerText()).includes(`默认地址\n${wan}`))
+  assert.match(await page.locator('.n-dropdown-menu').first().innerText(), /office-a\.example\.test/)
+  assert.doesNotMatch(await page.locator('body').innerHTML(), /marker-left|marker-right|hiddenpath|samplequery|privatehash|internalpath|lanquery|lanhash/)
+  await shot(page, `${width}-menu`)
+  await page.mouse.click(5, 5)
+  await menu.waitFor({ state: 'hidden' })
+  await open(first, wan)
+  await pick('lan')
+  await expectTarget(first, '内网地址', lan)
+  await expectTarget(second, '默认地址', 'app-1.test')
+  assert.equal(state.reads, 0)
+  await open(second, 'app-1.test')
+  await open(first, lan)
+  await pick('default')
+  const preference = await stored()
+  // Move directly to LAN on entry, before a scale animation could retarget the pointer.
+  await first.click({ button: 'right' })
+  await page.getByText('内网地址', { exact: true }).hover()
+  await open(page.getByText('新标签页打开', { exact: true }), lan)
+  assert.equal(await stored(), preference)
+  await open(first, wan)
+  state.policy = 'hold'
+  await pick('auto')
+  await page.locator('[data-status="checking"]').waitFor()
+  assert.match(await globe.innerText(), /识别中.*默认/)
+  await expectTarget(first, '默认地址', wan)
+  await open(first, wan)
+  await shot(page, `${width}-checking`)
+  state.policy = 'error'
+  state.gate.resolve()
+  await page.locator('[data-status="unavailable"]').waitFor()
+  assert.match(await globe.innerText(), /回退默认/)
+  await open(first, wan)
+  state.policy = 'origin'
+  await globe.click()
+  await byId(page, 'network-retry').click()
+  await page.locator('[data-status="origin"]').waitFor()
+  await globe.click()
+  assert.match(await globe.innerText(), /自动.*当前内网/)
+  await expectTarget(first, '内网地址', lan)
+  await open(first, lan)
+  await first.hover()
+  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /office-a/)
+  await page.mouse.move(0, 0)
+  await second.focus()
+  await page.keyboard.press('Shift+Tab')
+  await assertFocus(first)
+  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /office-a/)
+  await shot(page, `${width}-target`)
+  await page.keyboard.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.attempts.splice(0)), [[lan, '_blank']])
+  assert.equal(JSON.parse(await stored()).data, 'auto')
+  const reads = state.reads
+  await page.goto(secondOrigin)
+  await first.waitFor()
+  assert.equal(await stored(), null)
+  assert.equal(await globe.getAttribute('data-mode'), 'default')
+  assert.equal(state.reads, reads)
+  await open(first, wan)
+  await page.goto(origin)
+  await page.locator('[data-status="origin"]').waitFor()
+  assert.equal(JSON.parse(await stored()).data, 'auto')
+  console.log(width, 'fresh second origin, fixed, single, checking, fallback, trusted origin, keyboard and one-shot override')
+}
+
+async function settings({ page, ax, width }) {
+  const control = page.locator(toggle)
+  const settings = byId(page, 'home-open-settings')
+  await settings.click()
+  await control.waitFor()
+  await byId(page, 'text-size-standard').waitFor()
+  assert.equal(await page.locator('.leon-starter-active-label').innerText(), '外观与布局')
+  if (width < 640)
+    await control.click()
+  await page.locator('.leon-starter-nav-item').filter({ hasText: '我的信息' }).click()
+  await page.locator('.leon-starter-pane .n-select').first().waitFor()
+  const names = await ax()
+  assert.ok(names.includes('关闭'))
+  if (width < 640) {
+    for (const label of ['切换账号', '网络与小组件', '我的信息'])
+      assert.ok(!names.includes(label))
+    const closeButton = page.getByRole('button', { name: '关闭', exact: true })
+    await control.focus()
+    await page.keyboard.press('Tab')
+    await assertFocus(closeButton)
+    await page.keyboard.press('Tab')
+    const editButton = page.getByRole('button', { name: '编辑', exact: true })
+    await assertFocus(editButton)
+    await page.keyboard.press('Shift+Tab')
+    await assertFocus(closeButton)
+    await page.keyboard.press('Tab')
+    await assertFocus(editButton)
+    await page.keyboard.press('Enter')
+    assert.equal(await page.locator('.leon-starter-active-label').innerText(), '我的信息')
+    await closeButton.focus()
+    await page.keyboard.press('Shift+Tab')
+    await assertFocus(control)
+    await page.keyboard.press('Enter')
+    const firstNav = page.locator('.leon-starter-nav-item').first()
+    await firstNav.waitFor()
+    assert.ok((await ax()).includes('切换账号'))
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await assertFocus(firstNav)
+    assert.equal((await ax()).includes('取消'), false)
+    await shot(page, `${width}-expanded`)
+    await page.keyboard.press('Enter')
+    await assertFocus(control)
+    assert.equal(await control.getAttribute('aria-expanded'), 'false')
+    await control.click()
+    await control.click()
+    await assertFocus(control)
+    assert.ok(!(await ax()).includes('切换账号'))
+    await shot(page, `${width}-collapsed`)
+  }
+  else {
+    assert.ok(names.includes('切换账号'))
+    await control.click()
+    await assertFocus(control)
+    assert.ok(!(await ax()).includes('切换账号'))
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await assertFocus(page.getByRole('button', { name: '编辑', exact: true }))
+    await page.keyboard.press('Shift+Tab')
+    await assertFocus(page.getByRole('button', { name: '关闭', exact: true }))
+    await page.keyboard.press('Shift+Tab')
+    await assertFocus(control)
+    await page.keyboard.press('Enter')
+    assert.ok((await ax()).includes('切换账号'))
+  }
+  console.log(width, 'visible focus in both directions and navigation restored')
+  if (width === 390 || width === 1081) {
+    if (width < 640) {
+      await control.click()
+      await page.locator('.leon-starter-nav-item').filter({ hasText: '我的信息' }).click()
+    }
+    await page.locator('.leon-starter-pane .n-select').first().click()
+    await page.getByText('English', { exact: true }).click()
+    await page.locator('html[lang="en-US"] .search-container input').waitFor()
+    assert.ok((await ax()).includes('Search'))
+    await settings.click()
+    await page.getByRole('button', { name: 'Close', exact: true }).waitFor()
+    assert.ok((await ax()).includes('Close'))
+    if (width < 640)
+      assert.ok(!(await ax()).includes('Switch account'))
+    await shot(page, `${width}-english`)
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
+    console.log(width, 'en-US, Search and Close in AX after settings language change')
+  }
+}
+
+async function dragCard(page, from, to) {
+  // Allow the preceding 260 ms Sortable transition to finish before sampling.
+  await page.waitForTimeout(300)
+  const source = await from.boundingBox()
+  const target = await to.boundingBox()
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(source.x + source.width / 2 + 10, source.y + source.height / 2, { steps: 3 })
+  await frame(page)
+  const x = target.x + target.width * 0.82
+  const y = target.y + target.height * 0.6
+  // CDP can dispatch every step across two slots in a few milliseconds.
+  // Finish the gesture after Sortable's 30 ms suppression of adjacent moves.
+  await page.mouse.move(x - 1, y, { steps: 16 })
+  await page.waitForTimeout(95)
+  await page.mouse.move(x, y)
+  await frame(page)
+  await page.mouse.up()
+  await frame(page)
+}
+
+async function editToolbar(width) {
+  const fixture = await setup(width, 800, 'filtered-groups')
+  const { page, state } = fixture
+  const bar = byId(page, 'desktop-edit-bar')
+  const positions = () => page.locator(cards).evaluateAll(nodes => nodes.map(node => {
+    const { x, y, width, height } = node.getBoundingClientRect()
+    return [x, y, width, height]
+  }))
+  const check = async () => {
+    await frame(page)
+    const buttons = bar.getByRole('button')
+    assert.equal(await buttons.count(), 4)
+    for (const button of await buttons.all()) {
+      assert.ok(await button.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+          && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }), width + ' ' + await button.innerText())
+      await button.click({ trial: true })
+    }
+  }
+  const before = await positions()
+  await byId(page, 'home-toggle-edit-mode').click()
+  await check()
+  assert.deepEqual(await positions(), before)
+  await byId(page, 'desktop-edit-group-up').last().click()
+  await bar.locator('.leon-edit-mode-badge').waitFor()
+  await check()
+  await byId(page, 'desktop-edit-cancel').click()
+  await bar.waitFor({ state: 'hidden' })
+  assert.deepEqual(await positions(), before)
+  assert.equal(state.layouts.length, 0)
+  await close(fixture)
+  console.log(width, 'all edit actions reachable before and after changes, no grid shift PASS')
+}
+
+async function filteredGroups(width, height) {
+  const fixture = await setup(width, height, 'filtered-groups')
+  const { page, state } = fixture
+  const group = id => page.locator(`[data-group-id="${id}"]`)
+  const sort = id => group(id).getByRole('button', { name: '排序', exact: true })
+  const list = group(87).locator(cards)
+  const card = list.filter({ hasText: 'Choice A' })
+  const field = page.locator(input)
+  const attempts = () => page.evaluate(() => window.attempts.splice(0))
+  const order = id => group(id).locator(cards).evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')))
+  const original = ['Choice A', 'Hidden', 'Choice B']
+  const reversed = ['Choice B', 'Hidden', 'Choice A']
+  const assertSort = async (id, active) => {
+    assert.equal(await sort(id).getAttribute('aria-pressed'), String(active))
+    assert.equal(await sort(id).evaluate(el => el.classList.contains('is-active')), active)
+    assert.equal(await group(id).getByText('保存排序', { exact: true }).isVisible(), active)
+  }
+  const pressSort = async (id) => {
+    await group(id).hover()
+    await sort(id).click()
+    await frame(page)
+  }
+  const checkAction = async (action, edit, host) => {
+    await action()
+    if (edit) {
+      assert.deepEqual(await attempts(), [])
+      const title = byId(page, 'edit-item-title-input').locator('input')
+      assert.equal(await title.inputValue(), 'Choice A')
+      await page.keyboard.press('Escape')
+      await title.waitFor({ state: 'hidden' })
+    }
+    else {
+      assert.deepEqual(await attempts(), [[host, '_blank']])
+      assert.equal(await page.getByRole('dialog').count(), 0)
+    }
+  }
+  const checkCard = async (edit, host, filtered) => {
+    await assertSort(87, edit)
+    assert.equal(await card.locator('.app-icon').evaluate(el => el.classList.contains('cursor-move')), edit)
+    await card.hover()
+    const preview = await card.evaluate(el => getComputedStyle(el, '::after').content)
+    assert.equal(preview.includes(host), !edit)
+    // Only one quick sort can be active. Tab skips the disabled sort button.
+    if (await sort(87).isDisabled())
+      await group(87).locator('.group-buttons button').first().focus()
+    else
+      await sort(87).focus()
+    await page.keyboard.press('Tab')
+    await assertFocus(card)
+    const description = await card.getAttribute('aria-description')
+    if (edit) {
+      assert.match(description, /修改项目/)
+      assert.doesNotMatch(description, /example\.test/)
+      assert.equal(await card.getAttribute('data-destination'), '')
+    }
+    else {
+      assert.ok(description.includes(host))
+      assert.ok((await card.getAttribute('data-destination')).includes(host))
+    }
+    if (filtered)
+      await shot(page, `${width}-groups-${edit ? 'sort' : 'open'}-${(await field.inputValue())}`)
+    await card.click({ button: 'right' })
+    await frame(page)
+    const menu = page.locator('.leon-current-address')
+    if (edit)
+      assert.equal(await page.locator('.n-dropdown-menu').count(), 0)
+    else
+      assert.ok((await menu.innerText()).includes(host))
+    await page.mouse.click(3, 3)
+    await checkAction(() => card.click(), edit, host)
+    await checkAction(() => card.press('Enter'), edit, host)
+    if (filtered) {
+      await checkAction(() => field.press('Enter'), edit, host)
+      await checkAction(() => page.locator('.search-box-btn-search').click(), edit, host)
+    }
+  }
+
+  const wan = 'public-a.example.test'
+  const lan = 'office-a.example.test'
+  assert.equal(await group(87).getAttribute('data-group-style'), width === 390 ? '1' : '0')
+  await pressSort(87)
+  await checkCard(true, wan, false)
+  for (const term of ['office-a', 'public-a']) {
+    await field.fill(term)
+    assert.equal(await group(41).count(), 0)
+    assert.equal(await list.count(), 1)
+    await checkCard(true, wan, true)
+  }
+  await Promise.all([
+    page.waitForResponse(`${origin}/api/panel/itemIcon/getListByGroupId`),
+    pressSort(87),
+  ])
+  assert.deepEqual(state.reloads, [87])
+  await field.press('Escape')
+  await assertSort(87, false)
+  await assertSort(41, false)
+  assert.deepEqual(await order(87), original)
+
+  await pressSort(41)
+  assert.equal(await sort(87).isDisabled(), true)
+  assert.equal(await byId(page, 'home-toggle-edit-mode').isDisabled(), true)
+  await checkCard(false, wan, false)
+  await field.fill('Shared')
+  await dragCard(page, group(41).locator(cards).last(), list.first())
+  assert.deepEqual(await order(41), ['North', 'South'])
+  assert.deepEqual(await order(87), ['Choice A', 'Choice B'])
+  assert.equal(state.saves.length + state.layouts.length, 0)
+  await field.focus()
+  await field.press('ArrowDown')
+  await field.press('ArrowDown')
+  assert.ok(await card.evaluate(el => el.classList.contains('leon-search-hit')))
+  await checkAction(() => field.press('Enter'), false, wan)
+  await field.fill('office-a')
+  await checkCard(false, wan, true)
+  await byId(page, 'network-switch').click()
+  await byId(page, 'network-mode-lan').click()
+  await byId(page, 'network-switch').click()
+  await field.fill('public-a')
+  await checkCard(false, lan, true)
+  await field.press('Escape')
+  await pressSort(41)
+  assert.deepEqual(state.reloads, [87, 41])
+
+  // Entering sort from a filtered result restores and locks the full model.
+  await field.fill('Choice')
+  await pressSort(87)
+  assert.equal(await field.inputValue(), '')
+  assert.equal(await field.isDisabled(), true)
+  assert.deepEqual(await order(87), original)
+  assert.deepEqual(await order(41), ['North', 'South'])
+  await pressSort(87)
+  assert.equal(await field.isDisabled(), false)
+  assert.equal(state.saves.length + state.layouts.length, 0)
+
+  // Sorting first, then filtering permits a same-group drag in visible slots.
+  await pressSort(87)
+  await assertSort(87, true)
+  await field.fill('Choice')
+  await checkAction(() => page.locator('.search-box-btn-search').click(), true)
+  await dragCard(page, list.first(), list.last())
+  assert.deepEqual(await order(87), ['Choice B', 'Choice A'])
+  await field.press('Escape')
+  await assertSort(41, false)
+  await assertSort(87, true)
+  assert.deepEqual(await order(87), reversed)
+  assert.deepEqual(await order(41), ['North', 'South'])
+  await shot(page, `${width}-groups-merged`)
+  await field.fill('Choice')
+  await Promise.all([
+    page.waitForResponse(`${origin}/api/panel/itemIcon/saveSort`),
+    group(87).getByText('保存排序', { exact: true }).click(),
+  ])
+  await frame(page)
+  await assertSort(87, false)
+  assert.deepEqual(state.saves, [{
+    itemIconGroupId: 87,
+    sortItems: [503, 502, 501].map((id, index) => ({ id, sort: index + 1 })),
+  }])
+  await field.press('Escape')
+  await assertSort(41, false)
+  await assertSort(87, false)
+  assert.deepEqual(await order(87), reversed)
+  assert.deepEqual(state.reloads, [87, 41, 87])
+  console.log(width, 'opposite group states, both hosts, all actions, cancel, filtered drag and complete save')
+
+  // Global editing always clears search before moving cards across groups.
+  await field.fill('Choice')
+  await byId(page, 'home-toggle-edit-mode').click()
+  assert.equal(await field.inputValue(), '')
+  assert.equal(await field.isDisabled(), true)
+  assert.equal(await group(41).count(), 1)
+  assert.equal(await group(41).getByTestId('desktop-edit-group-up').isDisabled(), true)
+  assert.equal(await group(87).getByTestId('desktop-edit-group-up').isEnabled(), true)
+  assert.deepEqual(await order(41), ['North', 'South'])
+  assert.deepEqual(await order(87), reversed)
+  assert.equal(await byId(page, 'desktop-edit-bar').isVisible(), true)
+  await dragCard(page, group(41).locator(cards).last(), list.first())
+  assert.deepEqual(await order(41), ['North'])
+  assert.ok((await order(87)).includes('South'))
+  await byId(page, 'desktop-edit-cancel').click()
+  assert.deepEqual(await order(87), reversed)
+  assert.deepEqual(await order(41), ['North', 'South'])
+  assert.equal(state.layouts.length, 0)
+
+  await field.fill('Choice')
+  await byId(page, 'home-toggle-edit-mode').click()
+  assert.equal(await field.isDisabled(), true)
+  await dragCard(page, list.first(), list.last())
+  assert.deepEqual(await order(87), ['Hidden', 'Choice A', 'Choice B'])
+  await dragCard(page, list.first(), list.nth(1))
+  assert.deepEqual(await order(87), original)
+  await Promise.all([
+    page.waitForResponse(`${origin}/api/panel/itemIconGroup/saveDesktopLayout`),
+    byId(page, 'desktop-edit-save').click(),
+  ])
+  assert.equal(state.layouts.length, 1)
+  const layout = state.layouts[0]
+  assert.deepEqual(layout.groups.map(g => [g.id, g.items.map(item => item.id)]), [[41, [101, 102]], [87, [501, 502, 503]]])
+  assert.deepEqual(layout.deletedItemIds, [])
+  assert.deepEqual(layout.deletedGroupIds, [])
+  assert.deepEqual(await attempts(), [])
+  await close(fixture)
+  console.log(width, 'cross-group move after clear, rollback, complete draft payload PASS')
+}
+
+async function expiration() {
+  const fixture = await setup(1081, 890)
+  const { page, state } = fixture
+  const globe = byId(page, 'network-switch')
+  const first = page.locator(cards).first()
+  const menu = page.locator('.leon-current-address')
+  const attempts = () => page.evaluate(() => window.attempts.splice(0))
+  const jump = () => page.evaluate(() => {
+    // Advance the wall clock alone. The 60s recheck must not have fired.
+    const now = Date.now
+    Date.now = () => now() + 61000
+  })
+  await globe.click()
+  await byId(page, 'network-mode-auto').click()
+  await page.locator('[data-status="origin"]').waitFor()
+  await globe.click()
+  assert.match(await first.getAttribute('data-destination'), /office-a/)
+  await jump()
+  await frame(page)
+  assert.equal(state.reads, 1)
+  assert.equal(await globe.getAttribute('data-status'), 'expired')
+  assert.match(await globe.innerText(), /回退默认/)
+  assert.match(await globe.getAttribute('aria-label'), /已过期/)
+  await first.hover()
+  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /public-a/)
+  await first.focus()
+  assert.match(await first.getAttribute('aria-description'), /默认地址\s+public-a/)
+  await first.click({ button: 'right' })
+  assert.match(await menu.innerText(), /回退默认.*默认地址\s+public-a/)
+  await shot(page, 'expired')
+  await page.mouse.click(3, 3)
+  await first.click()
+  assert.deepEqual(await attempts(), [['public-a.example.test', '_blank']])
+
+  // Restore while validation is blocked. The previous positive result stays invalid.
+  state.policy = 'hold'
+  await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+  await page.locator('[data-status="checking"]').waitFor()
+  assert.match(await first.getAttribute('data-destination'), /public-a/)
+  state.gate.resolve()
+  await page.locator('[data-status="origin"]').waitFor()
+  await first.click({ button: 'right' })
+  assert.match(await menu.innerText(), /内网地址\s+office-a/)
+  await jump()
+  await frame(page)
+  assert.match(await menu.innerText(), /默认地址\s+public-a/)
+  assert.equal(state.reads, 2)
+  await page.mouse.click(3, 3)
+  await first.press('Enter')
+  assert.deepEqual(await attempts(), [['public-a.example.test', '_blank']])
+
+  await page.locator('[data-group-id] [aria-label="排序"]').click()
+  const single = page.locator(cards).nth(1)
+  await single.hover()
+  assert.equal(await single.getAttribute('data-destination'), '')
+  assert.doesNotMatch(await single.getAttribute('aria-description'), /app-1/)
+  await shot(page, 'sorting')
+  await single.click()
+  await page.getByRole('dialog').waitFor()
+  assert.deepEqual(await attempts(), [])
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await Promise.all([
+    page.waitForResponse(`${origin}/api/panel/itemIcon/getListByGroupId`),
+    page.locator('[data-group-id] [aria-label="排序"]').click(),
+  ])
+  await frame(page)
+  assert.equal(await page.locator(cards).count(), 9)
+  assert.doesNotMatch(await page.locator('body').innerHTML(), /foreign\.example\.test/)
+  await close(fixture)
+  console.log('clock +61s before timer, hover, focus, open menu expiry, click, Enter, pageshow, edit-only sorting and foreign group refresh rejected PASS')
+}
+
+async function searchControls() {
+  const fixture = await setup(1081, 890, 'search-controls')
+  const { page } = fixture
+  const field = page.locator(input)
+  const local = byId(page, 'local-only')
+  const external = byId(page, 'external-search')
+  const disabled = byId(page, 'local-search-disabled')
+  const options = page.locator('.search-options')
+  const attempts = () => page.evaluate(() => window.attempts.splice(0))
+  const action = button => button ? page.locator('.search-box-btn-search').click() : field.press('Enter')
+  const change = async (enabled) => {
+    await byId(page, 'home-open-settings').click()
+    await byId(page, 'appearance-layout').click()
+    const sw = page.locator('.leon-toggle-row').filter({ hasText: '允许搜索栏搜索项目' }).getByRole('switch')
+    await sw.click()
+    assert.equal(await sw.getAttribute('aria-checked'), String(enabled))
+    await page.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.locator(toggle).waitFor({ state: 'hidden' })
+    assert.equal(await local.isVisible(), true)
+    assert.equal(await local.isChecked(), true)
+    assert.equal(await disabled.isVisible(), !enabled)
+    assert.deepEqual(await attempts(), [])
+  }
+  await field.fill('unknown')
+  await local.check()
+  await change(false)
+  for (const term of ['unknown', 'missing.example.test', 'missing．test', 'missing｡test']) {
+    await field.fill(term)
+    assert.match(await disabled.innerText(), /本地项目搜索已停用.*取消勾选/)
+    assert.equal(await external.count(), 0)
+    await action(false)
+    await action(true)
+    assert.equal(await field.inputValue(), term)
+    assert.deepEqual(await attempts(), [])
+  }
+  await shot(page, 'disabled-local')
+  await field.fill('office-a')
+  assert.equal(await page.locator(cards).count(), 9)
+  await change(true)
+  assert.equal(await page.locator(cards).count(), 1)
+  await change(false)
+  await local.uncheck()
+  assert.deepEqual(await attempts(), [])
+  for (const button of [false, true]) {
+    await field.fill('unknown')
+    assert.match(await options.innerText(), /search\.example\.test/)
+    await action(button)
+    assert.deepEqual(await attempts(), [['search.example.test', '_blank']])
+    await field.fill('missing｡test')
+    assert.match(await external.innerText(), /search\.example\.test/)
+    await action(button)
+    assert.deepEqual(await attempts(), [])
+  }
+  await shot(page, 'disabled-engine')
+  await external.click()
+  assert.deepEqual(await attempts(), [['search.example.test', '_blank']])
+  await close(fixture)
+  console.log('local-only survives off/on/off; cancellation and ordinary Enter/button plus explicit address confirmation recorded by stub only PASS')
+}
+
+async function permissions(scope) {
+  const fixture = await setup(390, 844, scope)
+  const { page, state } = fixture
+  const field = page.locator(input)
+  const first = page.locator(cards).first()
+  const guest = scope === 'guest' || scope === 'public'
+  const allowed = guest || scope === 'unavailable'
+  assert.equal(await page.locator(cards).count(), allowed ? 9 : 0)
+  if (guest) {
+    await byId(page, 'network-switch').click()
+    assert.equal(await byId(page, 'network-mode-auto').count(), 0)
+    if (scope === 'public')
+      await byId(page, 'network-mode-lan').click()
+    await page.keyboard.press('Escape')
+    await first.click({ button: 'right' })
+    await page.locator('.leon-current-address').waitFor()
+    assert.equal(await page.getByText('内网地址', { exact: true }).count(), scope === 'public' ? 1 : 0)
+    await page.mouse.click(5, 5)
+  }
+  if (scope === 'public' || scope === 'unavailable') {
+    await field.fill('office-a.example.test')
+    assert.equal(await page.locator(cards).count(), 1)
+    assert.match(await first.innerText(), /命中 内网主机名/)
+    await shot(page, scope)
+    await field.press('Enter')
+    const host = scope === 'public' ? 'office-a.example.test' : 'public-a.example.test'
+    assert.deepEqual(await page.evaluate(() => window.attempts), [[host, '_blank']])
+  }
+  else {
+    assert.doesNotMatch(await page.locator('body').innerHTML(), /office-a/)
+    if (!allowed)
+      assert.doesNotMatch(await page.locator('body').innerHTML(), /public-a/)
+    if (scope === 'mixed')
+      await shot(page, scope)
+    for (const term of ['office-a.example.test', ...(allowed ? [] : ['public-a.example.test'])]) {
+      await field.fill(term)
+      await page.keyboard.press('Enter')
+      assert.equal(await page.locator(cards).count(), 0)
+      assert.deepEqual(await page.evaluate(() => window.attempts), [])
+    }
+  }
+  if (scope === 'mixed' || scope === 'unavailable')
+    assert.equal(await page.evaluate(() => localStorage.getItem('leon.home.snapshot')), null)
+  assert.equal(state.reads, 0)
+  await close(fixture)
+  console.log('visibility', scope, allowed ? 'authorized list preserved' : 'inconsistent list rejected', 'PASS')
+}
+
+try {
+  console.log('Chromium', browser.version())
+  for (const [width, height] of sizes) {
+    const fixture = await setup(width, height)
+    await layout(fixture)
+    await overview(fixture)
+    await networkKeys(fixture)
+    await search(fixture)
+    await addresses(fixture)
+    await settings(fixture)
+    await close(fixture)
+  }
+  await filteredGroups(1081, 890)
+  await filteredGroups(390, 844)
+  await editToolbar(641)
+  await editToolbar(768)
+  await expiration()
+  await searchControls()
+  for (const scope of ['guest', 'public', 'foreign', 'wrong-group', 'mixed', 'unavailable'])
+    await permissions(scope)
+  console.log('PASS 5 viewports, 2 multi-group layouts, 2 interaction regressions and 6 owner/visibility cases, zero external requests')
+}
+finally {
+  await browser.close()
+}

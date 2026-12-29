@@ -83,6 +83,16 @@ export function identityFromAuthInfo(data: unknown): HomeSnapshotIdentity | null
   return { kind, accountId }
 }
 
+// If authInfo is temporarily unavailable the list API still enforces one
+// effective owner (login or public). Check internal consistency only. This
+// does not establish an identity or grant access to snapshots or Auto mode.
+export function consistentHomeList(items: unknown[]): boolean {
+  if (items.length === 0)
+    return true
+  const owner = positiveId((items[0] as { userId?: unknown } | null)?.userId)
+  return owner !== null && homeListOwnership(items, owner) === 'match'
+}
+
 export function homeListOwnership(items: unknown, accountId: number): HomeListOwnership {
   if (!Array.isArray(items))
     return 'foreign'
@@ -100,6 +110,9 @@ export function homeListOwnership(items: unknown, accountId: number): HomeListOw
       if (!card || typeof card !== 'object' || Array.isArray(card))
         return 'foreign'
       if ((card as { userId?: unknown }).userId !== accountId)
+        return 'foreign'
+      const groupId = (card as { itemIconGroupId?: unknown }).itemIconGroupId
+      if (groupId != null && groupId !== (group as { id?: unknown }).id)
         return 'foreign'
     }
   }

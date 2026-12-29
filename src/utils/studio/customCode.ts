@@ -17,6 +17,7 @@ export const CUSTOM_CODE_MODULE_NAME = 'leonStudioCustomCode'
 export const CUSTOM_STYLE_ELEMENT_ID = 'leon-studio-custom-css'
 export const MAX_CUSTOM_SNIPPETS = 30
 export const MAX_SNIPPET_LENGTH = 20000
+export const MAX_SNIPPET_NAME_LENGTH = 80
 
 export interface LocationLike {
   search?: string
@@ -162,7 +163,7 @@ export function normalizeCustomCodeConfig(raw: unknown): LeonCustomCodeConfig {
     seen.add(id)
     snippets.push({
       id,
-      name: (typeof rec.name === 'string' && rec.name.trim() !== '') ? rec.name.trim().slice(0, 80) : `Snippet ${snippets.length + 1}`,
+      name: (typeof rec.name === 'string' && rec.name.trim() !== '') ? rec.name.trim().slice(0, MAX_SNIPPET_NAME_LENGTH) : `Snippet ${snippets.length + 1}`,
       type,
       enabled: Boolean(rec.enabled),
       code: typeof rec.code === 'string' ? rec.code.slice(0, MAX_SNIPPET_LENGTH) : '',

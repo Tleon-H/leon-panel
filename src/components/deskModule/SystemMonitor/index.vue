@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { NButton, NDropdown, useDialog, useMessage } from 'naive-ui'
 import AppIconSystemMonitor from './AppIconSystemMonitor/index.vue'
-import { type CardStyle, type MonitorData, MonitorType } from './typings'
+import type { CardStyle, MonitorData } from './typings'
 import Edit from './Edit/index.vue'
 import { deleteByIndex, getAll, saveAll } from './common'
 import { useThemeMode } from '@/hooks/useTheme'
@@ -79,24 +79,11 @@ function handleClick(index: number, item: MonitorData) {
 }
 
 async function getData() {
-  monitorDatas.value = await getAll()
-
-  if (monitorDatas.value.length === 0) {
-    // 防止空 - 默认数据
-    monitorDatas.value.push(
-      {
-        extendParam: {
-          backgroundColor: '#2a2a2a6b',
-          color: '#fff',
-          progressColor: '#fff',
-          progressRailColor: '#CFCFCFA8',
-        },
-        monitorType: MonitorType.cpu,
-      },
-    )
-
-    // 生成并保存
-    saveAll(monitorDatas.value)
+  try {
+    monitorDatas.value = await getAll()
+  }
+  catch {
+    ms.error(t('common.networkError'))
   }
 }
 
@@ -109,9 +96,11 @@ function handleSaveDone() {
 }
 
 async function handleSaveSort() {
-  const { code } = await saveAll(monitorDatas.value)
-  if (code === 0)
+  const res = await saveAll(monitorDatas.value).catch(() => null)
+  if (res?.code === 0)
     monitorGroup.value.sortStatus = false
+  else
+    ms.error(t('common.saveFail'))
 }
 
 function handleContextMenu(e: MouseEvent, index: number | null, item: MonitorData) {
@@ -147,6 +136,8 @@ async function deleteOneByIndex(index: number) {
   const res = await deleteByIndex(index)
   if (res)
     getData()
+  else
+    ms.error(t('common.saveFail'))
 }
 
 function handleRightMenuSelect(key: string | number) {

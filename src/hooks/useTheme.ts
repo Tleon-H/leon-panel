@@ -29,7 +29,32 @@ export function useTheme() {
 
   const themeBundle = computed(() => buildNaiveThemeBundle(panelState.activePanelConfig, isDark.value))
 
-  const themeOverrides = computed<GlobalThemeOverrides>(() => themeBundle.value.overrides)
+  const app = useAppStore()
+  const themeOverrides = computed<GlobalThemeOverrides>(() => {
+    const { overrides } = themeBundle.value
+    if (app.textSize === 'standard')
+      return overrides
+    const step = app.textSize === 'larger' ? 2 : 4
+    const font = (px: number) => `${px + step}px`
+    const height = (px: number) => `${px + step * 2}px`
+    return {
+      ...overrides,
+      common: {
+        ...overrides.common,
+        fontSize: font(14),
+        fontSizeTiny: font(12),
+        fontSizeSmall: font(13),
+        fontSizeMedium: font(14),
+        fontSizeLarge: font(15),
+        fontSizeHuge: font(16),
+        heightTiny: height(22),
+        heightSmall: height(28),
+        heightMedium: height(34),
+        heightLarge: height(40),
+        heightHuge: height(46),
+      },
+    }
+  })
 
   watch(
     () => isDark.value,

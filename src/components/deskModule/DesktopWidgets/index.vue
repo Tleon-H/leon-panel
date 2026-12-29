@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { SvgIcon } from '@/components/common'
 import { VisitMode } from '@/enums/auth'
 import { t } from '@/locales'
 import { useAuthStore, useStudioStore } from '@/store'
+import type { StudioTarget } from '@/utils/studio/studioCloud'
 import {
   type DesktopCountdownEntry,
   type DesktopWidgetItem,
@@ -23,7 +24,7 @@ const props = withDefaults(defineProps<{
 const studioStore = useStudioStore()
 const authStore = useAuthStore()
 
-const canEdit = computed(() => authStore.visitMode === VisitMode.VISIT_MODE_LOGIN)
+const canEdit = computed(() => studioStore.loaded && !!authStore.token && authStore.visitMode === VisitMode.VISIT_MODE_LOGIN)
 
 const enabledWidgets = computed<DesktopWidgetItem[]>({
   get: () => studioStore.config.widgets.filter(item => item.enabled),
@@ -39,6 +40,8 @@ const todoDrafts = ref<Record<string, string>>({})
 const memoSyncing = ref<Record<string, boolean>>({})
 let timer: ReturnType<typeof setInterval> | null = null
 let syncSaveTimer: ReturnType<typeof setTimeout> | null = null
+let syncVersion = 0
+const scheduledFields = new Map<string, StudioTarget>()
 
 const WEEKDAY_KEYS = [
   'deskModule.clock.sun',
@@ -62,21 +65,48 @@ function widgetMeta(type: DesktopWidgetType) {
   return WIDGET_META[type] || WIDGET_META.clock
 }
 
-function scheduleCloudSync(delayMs = 450, widgetId?: string) {
+async function flushCloudSync() {
+  if (syncSaveTimer)
+    clearTimeout(syncSaveTimer)
+  syncSaveTimer = null
+  if (!canEdit.value)
+    return
+  const version = ++syncVersion
+  const fields = [...scheduledFields.values()]
+  scheduledFields.clear()
+  await studioStore.saveStudioConfig('full', fields)
+  if (syncVersion === version)
+    memoSyncing.value = {}
+}
+
+function scheduleCloudSync(widgetId: string, field: 'content' | 'todoItems', delayMs: number) {
   if (!canEdit.value || props.editMode)
     return
-  if (widgetId)
+  syncVersion++
+  scheduledFields.set(`${widgetId}:${field}`, { section: 'widgets', widgetId, field })
+  if (field === 'content')
     memoSyncing.value = { ...memoSyncing.value, [widgetId]: true }
   if (syncSaveTimer)
     clearTimeout(syncSaveTimer)
-  syncSaveTimer = setTimeout(() => {
-    syncSaveTimer = null
-    studioStore.saveStudioConfig().finally(() => {
-      if (widgetId)
-        memoSyncing.value = { ...memoSyncing.value, [widgetId]: false }
-    })
-  }, delayMs)
+  syncSaveTimer = setTimeout(flushCloudSync, delayMs)
 }
+
+// Capture the pre-edit contents before desktop drag, delete or resize
+// mutates them. Only the explicit desktop save may persist those changes.
+watch(() => props.editMode, (editing) => {
+  if (editing && syncSaveTimer)
+    flushCloudSync()
+}, { flush: 'sync' })
+
+watch(() => studioStore.session, () => {
+  syncVersion++
+  if (syncSaveTimer)
+    clearTimeout(syncSaveTimer)
+  syncSaveTimer = null
+  memoSyncing.value = {}
+  todoDrafts.value = {}
+  scheduledFields.clear()
+}, { flush: 'sync' })
 
 function toggleWidgetSpan(widget: DesktopWidgetItem) {
   widget.colSpan = widget.colSpan === 2 ? 1 : 2
@@ -145,8 +175,9 @@ function formatWidgetDateLine() {
 function handleMemoInput(widget: DesktopWidgetItem, event: Event) {
   if (!canEdit.value)
     return
+  studioStore.noteStudioEdit('widgets', 'content', widget.id)
   widget.content = (event.target as HTMLTextAreaElement).value
-  scheduleCloudSync(500, widget.id)
+  scheduleCloudSync(widget.id, 'content', 500)
 }
 
 function todoStats(widget: DesktopWidgetItem) {
@@ -174,7 +205,7 @@ function addTodoItem(widget: DesktopWidgetItem) {
     done: false,
   })
   todoDrafts.value[widget.id] = ''
-  scheduleCloudSync(200)
+  scheduleCloudSync(widget.id, 'todoItems', 200)
 }
 
 function toggleTodoItem(widget: DesktopWidgetItem, itemId: string) {
@@ -184,14 +215,14 @@ function toggleTodoItem(widget: DesktopWidgetItem, itemId: string) {
   if (!item)
     return
   item.done = !item.done
-  scheduleCloudSync(200)
+  scheduleCloudSync(widget.id, 'todoItems', 200)
 }
 
 function removeTodoItem(widget: DesktopWidgetItem, itemId: string) {
   if (!canEdit.value || !widget.todoItems)
     return
   widget.todoItems = widget.todoItems.filter(i => i.id !== itemId)
-  scheduleCloudSync(200)
+  scheduleCloudSync(widget.id, 'todoItems', 200)
 }
 
 function countdownMeta(entry: DesktopCountdownEntry) {
@@ -268,15 +299,18 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer)
     clearInterval(timer)
-  if (syncSaveTimer) {
-    clearTimeout(syncSaveTimer)
-    if (canEdit.value && !props.editMode)
-      studioStore.saveStudioConfig()
-  }
+  if (syncSaveTimer)
+    flushCloudSync()
 })
 </script>
 
 <template>
+  <div v-if="studioStore.saveFailed && canEdit && !editMode" role="alert" class="text-center">
+    {{ $t(studioStore.saveIssue) }}
+    <button type="button" data-testid="desktop-widget-retry" class="underline" @click="studioStore.saveStudioConfig('retry')">
+      {{ $t('common.retry') }}
+    </button>
+  </div>
   <section
     v-if="enabledWidgets.length > 0"
     class="leon-section"
@@ -430,6 +464,7 @@ onBeforeUnmount(() => {
               v-model="todoDrafts[widget.id]"
               type="text"
               class="leon-todo-add-input"
+              maxlength="140"
               data-testid="todo-add-input"
               :placeholder="$t('apps.leonStudio.todoAddPlaceholder')"
               @keydown.enter.prevent="addTodoItem(widget)"

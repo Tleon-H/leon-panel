@@ -6,7 +6,7 @@ export interface NetworkConfig {
   marker: string
 }
 
-export type NetworkStatus = 'manual' | 'checking' | 'origin' | 'verified' | 'unconfigured' | 'blocked' | 'mismatch' | 'unavailable' | 'timeout'
+export type NetworkStatus = 'manual' | 'checking' | 'origin' | 'verified' | 'unconfigured' | 'blocked' | 'mismatch' | 'unavailable' | 'timeout' | 'expired'
 
 export const recheckMs = 60_000
 const timeoutMs = 4000
@@ -48,7 +48,7 @@ interface Environment {
   sessionCurrent(): boolean
   loadConfig(signal: AbortSignal): Promise<unknown>
   request: typeof fetch
-  publish(status: NetworkStatus): void
+  publish(status: NetworkStatus, lan: boolean): void
 }
 
 async function detect(env: Environment, signal: AbortSignal, deadline: number): Promise<NetworkStatus> {
@@ -91,13 +91,30 @@ export function createNetworkSelector(env: Environment) {
   let validUntil = 0
   let mode: NetworkMode = 'default'
 
+  function selectedLan() {
+    return mode === 'lan' || (mode === 'auto' && validUntil > 0)
+  }
+
+  function publish(status: NetworkStatus) {
+    env.publish(status, selectedLan())
+  }
+
+  // A delayed timer must never extend a positive check. Invalidate the
+  // selection and its displayed result together, even if the clock rolls back.
+  function expire() {
+    if (validUntil && Date.now() >= validUntil) {
+      validUntil = 0
+      publish('expired')
+    }
+  }
+
   function reset(next: NetworkMode) {
     clearTimeout(timer)
     current?.abort()
     current = undefined
     validUntil = 0
     mode = next
-    env.publish('manual')
+    publish('manual')
   }
 
   async function refresh(next: NetworkMode, signedIn: boolean) {
@@ -108,13 +125,13 @@ export function createNetworkSelector(env: Environment) {
     const check = new AbortController()
     const deadline = Date.now() + timeoutMs
     current = check
-    env.publish('checking')
+    publish('checking')
     timer = setTimeout(() => {
       if (current !== check || !env.sessionCurrent())
         return
       current = undefined
       check.abort()
-      env.publish('timeout')
+      publish('timeout')
     }, timeoutMs)
     const result = await detect(env, check.signal, deadline).catch(() => 'unavailable' as const)
     if (current !== check || !env.sessionCurrent())
@@ -123,17 +140,18 @@ export function createNetworkSelector(env: Environment) {
     current = undefined
     // Background throttling or sleep can delay the timeout callback.
     if (Date.now() >= deadline) {
-      env.publish('timeout')
+      publish('timeout')
       return
     }
     if (result === 'origin' || result === 'verified')
       validUntil = Date.now() + recheckMs
-    env.publish(result)
+    publish(result)
   }
 
   function preferLan() {
-    return mode === 'lan' || (mode === 'auto' && Date.now() < validUntil)
+    expire()
+    return selectedLan()
   }
 
-  return { refresh, reset, preferLan }
+  return { refresh, reset, expire, preferLan }
 }

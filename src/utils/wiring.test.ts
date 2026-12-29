@@ -134,7 +134,9 @@ test('cpu, memory, and disk cards mount and unmount through the shared poll hook
   }
   const progress = source('src/components/deskModule/SystemMonitor/components/GenericProgress/index.vue')
   assert.match(progress, /flex-col/)
-  assert.match(progress, /whitespace-nowrap/)
+  assert.match(progress, /leon-monitor-progress-header[^"]*flex-wrap/)
+  assert.match(progress, /leon-monitor-progress-label[^"]*shrink-0/)
+  assert.match(progress, /leon-monitor-progress-value[^"]*break-words/)
   assert.doesNotMatch(progress, /float-right/)
   assert.doesNotMatch(progress, /max-width:\s*135px/)
 })

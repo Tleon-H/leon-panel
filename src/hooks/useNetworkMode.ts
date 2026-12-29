@@ -1,5 +1,6 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { InjectionKey } from 'vue'
+import { useEventListener, useRafFn } from '@vueuse/core'
 import { useAuthStore } from '@/store'
 import { networkPolicy } from '@/api/system/network'
 import { VisitMode } from '@/enums/auth'
@@ -28,6 +29,14 @@ export function provideNetworkMode(homeCurrent: () => boolean) {
   const admin = computed(() => confirmed.value && signedIn.value && auth.userInfo?.role === 1)
   const mode = ref<NetworkMode>('default')
   const status = ref<NetworkStatus>('manual')
+  const lanActive = ref(false)
+  const summaryKey = computed(() => {
+    if (mode.value !== 'auto')
+      return mode.value
+    if (status.value === 'checking')
+      return 'checking'
+    return lanActive.value ? 'active' : 'fallback'
+  })
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   const selector = createNetworkSelector({
     origin: window.location.origin,
@@ -35,13 +44,30 @@ export function provideNetworkMode(homeCurrent: () => boolean) {
     sessionCurrent,
     loadConfig: signal => networkPolicy(auth.token!, signal),
     request: (url, options) => window.fetch(url, options),
-    publish(value) {
-      clearTimeout(retryTimer)
+    publish(value, lan) {
       status.value = value
+      lanActive.value = lan
+      // Keep the original scheduled recheck when a late timer is detected.
+      if (value === 'expired')
+        return
+      clearTimeout(retryTimer)
       if (value !== 'manual' && value !== 'checking')
         retryTimer = setTimeout(refresh, recheckMs)
     },
   })
+
+  // Background throttling can delay the recheck past its deadline. Check
+  // before painting a positive Auto result and before handling user input.
+  // These checks never read storage, start a request or extend the lease.
+  const expiry = useRafFn(selector.expire, { immediate: false })
+  watch([mode, lanActive], ([current, lan]) => {
+    if (current === 'auto' && lan)
+      expiry.resume()
+    else
+      expiry.pause()
+  })
+  useEventListener(document, ['pointerover', 'pointerdown', 'focusin', 'keydown', 'contextmenu'], selector.expire, true)
+  useEventListener(window, 'focus', selector.expire)
 
   function refresh() {
     if (!sessionCurrent())
@@ -136,7 +162,7 @@ export function provideNetworkMode(homeCurrent: () => boolean) {
     window.removeEventListener('storage', storageChanged)
   })
 
-  const network = { confirm, authCurrent, sessionCurrent, confirmed, accountId, admin, signedIn, mode, status, choose, refresh, preferLan }
+  const network = { confirm, authCurrent, sessionCurrent, confirmed, accountId, admin, signedIn, mode, status, lanActive, summaryKey, choose, refresh, preferLan }
   provide(key, network)
   return network
 }

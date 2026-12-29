@@ -1,8 +1,11 @@
 // 检查批量上传和自己的图库。登录密码只从环境变量读取，不写进输出。
 // BASE_URL、E2E_USERNAME、E2E_PASSWORD、E2E_MEMBER_PASSWORD 必填。
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
+import { openApp, useLocalAssets } from './settings-nav.mjs'
 
 const require = createRequire(import.meta.url)
 const puppeteer = require('puppeteer-core')
@@ -86,39 +89,6 @@ async function login(page, account, secret) {
   await page.waitForFunction(() => location.hash === '#/' && document.body.innerText.includes('APP'), { timeout: 20000 })
 }
 
-async function openApps(page) {
-  const opened = await page.evaluate(() => document.body.innerText.includes('系统应用'))
-  if (opened)
-    return
-  await page.waitForFunction(() => !document.querySelector('.n-modal-mask'))
-  const buttons = await page.$$('.fixed-element button')
-  await buttons[buttons.length - 1].click()
-  try {
-    await page.waitForFunction(() => document.body.innerText.includes('系统应用'), { timeout: 8000 })
-  }
-  catch (error) {
-    await page.screenshot({ path: `${shots}/leon-open-apps-failed.png` })
-    throw error
-  }
-}
-
-async function openApp(page, name) {
-  await openApps(page)
-  const visible = await page.evaluate(label => document.body.innerText.includes(label), name)
-  if (!visible) {
-    await page.evaluate(() => {
-      const header = [...document.querySelectorAll('div')].find(node => node.textContent?.trim() === '系统应用')
-      header?.click()
-    })
-    await page.waitForFunction(label => document.body.innerText.includes(label), {}, name)
-  }
-  await page.evaluate((label) => {
-    const target = [...document.querySelectorAll('span, div')].find(node => node.textContent?.trim() === label)
-    target?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  }, name)
-  await page.waitForFunction(label => document.body.innerText.includes(label), {}, name)
-}
-
 async function closeApps(page) {
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => !document.body.innerText.includes('系统应用'))
@@ -135,15 +105,16 @@ async function readToken(page) {
 const browser = await puppeteer.launch({
   executablePath: chromePath,
   headless: 'new',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--lang=zh-CN'],
+  args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
   defaultViewport: { width: 1280, height: 800 },
 })
 
+const work = mkdtempSync(join(tmpdir(), 'own-gallery-'))
 try {
   const page = await browser.newPage()
-  const bluePath = `/tmp/${blueName}`
-  const greenPath = `/tmp/${greenName}`
-  const { writeFileSync } = await import('node:fs')
+  await useLocalAssets(page, baseUrl)
+  const bluePath = join(work, blueName)
+  const greenPath = join(work, greenName)
   writeFileSync(bluePath, png(37, 99, 235))
   writeFileSync(greenPath, png(22, 163, 74))
 
@@ -171,9 +142,9 @@ try {
   note('管理员只公开了自己的一张图片')
 
   await closeApps(page)
-  await page.waitForSelector('span[title="添加"]')
+  await page.waitForSelector('.group-buttons button[title="添加"]')
   await page.evaluate(() => {
-    document.querySelector('span[title="添加"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    document.querySelector('.group-buttons button[title="添加"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
   await page.waitForSelector('[data-testid="open-own-icons"]')
   await page.click('[data-testid="open-own-icons"]')
@@ -187,37 +158,41 @@ try {
     document.querySelector(`[data-testid="own-gallery"] [data-filename="${name}"] [data-testid="own-gallery-pick"]`)?.click()
   }, greenName)
   await page.waitForFunction(() => !document.querySelector('[data-testid="own-gallery"]'))
-  const iconSrc = await page.$eval('input[placeholder="输入图标地址或上传"]', node => node.value)
+  await page.waitForFunction(() => document.querySelectorAll('.n-modal-mask').length === 1)
+  const iconSrc = await page.$eval('[data-testid=icon-src-input] input', node => node.value)
   if (!iconSrc.includes('/uploads/'))
     throw new Error('选用自己的图片后图标地址没有变化')
-  const title = await page.$('.n-modal input[maxlength="20"]')
+  const title = await page.$('[data-testid=edit-item-title-input] input')
   await title.click({ clickCount: 3 })
   await title.type('示例项目')
-  const url = await page.$('input[placeholder="http(s)://"]')
+  const url = await page.$('[data-testid=edit-item-url-input] input')
   await url.click({ clickCount: 3 })
-  await url.type('https://example.com')
+  await url.type('https://example.invalid/')
+  if (await title.evaluate(node => node.value) !== '示例项目' || await url.evaluate(node => node.value) !== 'https://example.invalid/')
+    throw new Error('未能填写示例标题和链接')
   const savedItem = page.waitForResponse(response => response.url().includes('/api/panel/itemIcon/edit'))
-  await page.evaluate(() => {
-    const button = [...document.querySelectorAll('button')].find(node => node.textContent?.trim() === '保存')
-    button?.click()
-  })
+  await page.locator('[data-testid=edit-item-save-btn]').click()
   const itemResponse = await savedItem
   const itemBody = await itemResponse.json()
   const savedSrc = itemBody.data?.icon?.src || ''
-  if (itemBody.code !== 0 || !savedSrc.includes('/uploads/'))
+  if (itemBody.code !== 0 || !savedSrc.includes('/uploads/') || savedSrc !== iconSrc)
     throw new Error(`保存图标失败 ${itemBody.code}`)
   await page.waitForFunction(() => !document.body.innerText.includes('添加项目'))
   note('已把自己的图片选为项目图标')
 
-  await openApp(page, '风格设置')
+  await openApp(page, '外观与布局')
+  await page.waitForSelector('[data-testid=appearance-wallpaper]')
+  await page.click('[data-testid=appearance-wallpaper]')
   await page.waitForSelector('[data-testid="open-own-wallpapers"]')
   await page.click('[data-testid="open-own-wallpapers"]')
   await page.waitForSelector(`[data-testid="own-gallery"] [data-filename="${blueName}"]`)
   await page.screenshot({ path: `${shots}/leon-own-wallpaper-desktop.png` })
-  await page.evaluate((name) => {
-    document.querySelector(`[data-testid="own-gallery"] [data-filename="${name}"] [data-testid="own-gallery-pick"]`)?.click()
-  }, blueName)
-  await page.waitForFunction(() => document.body.innerText.includes('配置已保存'), { timeout: 10000 })
+  const selected = await page.$eval(`[data-testid="own-gallery"] [data-filename="${blueName}"] .own-preview img`, img => img.getAttribute('src'))
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/panel/userConfig/set'))
+  await page.locator(`[data-testid="own-gallery"] [data-filename="${blueName}"] [data-testid="own-gallery-pick"]`).click()
+  const result = await (await saved).json()
+  if (result.code !== 0 || result.data?.panel?.backgroundImageSrc !== selected)
+    throw new Error('壁纸保存响应与选中的图片不一致')
   const token = await readToken(page)
   const wallpaper = await page.evaluate(async (session) => {
     const response = await fetch('/api/panel/userConfig/get', {
@@ -228,7 +203,7 @@ try {
     const body = await response.json()
     return body.data?.panel?.backgroundImageSrc || ''
   }, token)
-  if (!wallpaper.includes('/uploads/'))
+  if (!wallpaper.includes('/uploads/') || wallpaper !== selected)
     throw new Error('选用自己的图片后壁纸没有保存')
   note('已把自己的图片选为壁纸')
 
@@ -240,7 +215,9 @@ try {
   await page.screenshot({ path: `${shots}/leon-batch-upload-mobile.png` })
   note('已保存手机宽度文件管理')
   await closeApps(page)
-  await openApp(page, '风格设置')
+  await openApp(page, '外观与布局')
+  await page.waitForSelector('[data-testid=appearance-wallpaper]')
+  await page.click('[data-testid=appearance-wallpaper]')
   await page.waitForSelector('[data-testid="open-own-wallpapers"]')
   await page.click('[data-testid="open-own-wallpapers"]')
   await page.waitForSelector('[data-testid="own-gallery"]')
@@ -296,7 +273,9 @@ try {
   await page.screenshot({ path: `${shots}/leon-own-files-member-desktop.png` })
   note('普通账号的文件管理只有自己的图片')
 
-  await openApp(page, '风格设置')
+  await openApp(page, '外观与布局')
+  await page.waitForSelector('[data-testid=appearance-wallpaper]')
+  await page.click('[data-testid=appearance-wallpaper]')
   await page.click('[data-testid="open-own-wallpapers"]')
   await page.waitForSelector(`[data-testid="own-gallery"] [data-filename="${orangeName}"]`)
   const memberOwn = await page.$eval('[data-testid="own-gallery"]', node => node.innerText)
@@ -304,6 +283,8 @@ try {
     throw new Error('自己的图库混入了别人的公开或私人图片')
   await page.keyboard.press('Escape')
   await openApp(page, '公共图库')
+  await page.waitForSelector('[data-testid=public-gallery-tab-local]')
+  await page.click('[data-testid=public-gallery-tab-local]')
   await page.waitForSelector(`[data-testid="public-gallery"] [data-filename="${blueName}"]`)
   const publicText = await page.$eval('[data-testid="public-gallery"]', node => node.innerText)
   if (publicText.includes(greenName) || publicText.includes(orangeName))
@@ -313,4 +294,5 @@ try {
 }
 finally {
   await browser.close()
+  rmSync(work, { recursive: true, force: true })
 }

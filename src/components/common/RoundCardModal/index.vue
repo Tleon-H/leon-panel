@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useAttrs } from 'vue'
-import { NModal } from 'naive-ui'
+import { NButton, NModal } from 'naive-ui'
 const props = defineProps<{
   title?: string
   show: boolean
@@ -30,7 +30,7 @@ const showModal = computed({
 </script>
 
 <template>
-  <NModal v-model:show="showModal" preset="card" :size="size" v-bind="bindAttrs" style="border-radius: var(--leon-ui-modal-radius, 8px);" :style="$parent" :title="title">
+  <NModal v-model:show="showModal" preset="card" :closable="false" :size="size" v-bind="bindAttrs" style="border-radius: var(--leon-ui-modal-radius, 8px);" :style="$parent" :title="title">
     <template #cover>
       <slot name="cover" />
     </template>
@@ -39,6 +39,9 @@ const showModal = computed({
     </template>
     <template #header-extra>
       <slot name="header-extra" />
+      <NButton quaternary circle size="small" :aria-label="$t('common.close')" @click="showModal = false">
+        <span aria-hidden="true" class="text-xl leading-none">×</span>
+      </NButton>
     </template>
     <template #footer>
       <slot name="footer" />

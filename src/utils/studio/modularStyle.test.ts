@@ -115,10 +115,17 @@ test('Style Studio pins the live preview dock above an independent scroll pane a
   assert.match(style, /CARD_HOVER_EFFECT_OPTIONS/)
   assert.match(style, /CURSOR_PRESET_OPTIONS/)
 
-  // LeonStudio focuses strictly on layout, header toggles, visual widget picker, and custom code without duplicating theme/modular pickers
+  // The former layout page still owns network, widgets and admin code.
   assert.doesNotMatch(studio, /APPEARANCE_PRESETS/)
   assert.doesNotMatch(studio, /CARD_HOVER_EFFECT_OPTIONS/)
-  assert.match(studio, /layout-mode-select/)
+  assert.match(style, /layout-mode-select/)
+  assert.match(style, /text-size-\$\{size\}/)
+  assert.match(style, /data-testid="color-mode"/)
+  assert.doesNotMatch(studio, /layout-mode-select|layoutRedirectTip|panelConfig/)
+  assert.doesNotMatch(style, /switchStarterApp|applyWallpaperOnly|handleCardSurfaceSelect/)
+  assert.doesNotMatch(readFileSync(fileURLToPath(new URL('../../components/apps/UserInfo/index.vue', import.meta.url)), 'utf8'), /appStore\.setTheme|themeOptions/)
+  assert.match(studio, /<NetworkSettings/)
+  assert.match(studio, /v-if="isAdmin"/)
   assert.match(studio, /visual-widget-picker/)
 })
 

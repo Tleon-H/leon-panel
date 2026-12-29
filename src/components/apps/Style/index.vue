@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NAlert,
   NButton,
@@ -9,35 +9,42 @@ import {
   NInput,
   NModal,
   NPopconfirm,
-  NSlider,
   NSpin,
   NSwitch,
   NUpload,
   useMessage,
 } from 'naive-ui'
+import StudioSaveStatus from '../LeonStudio/StudioSaveStatus.vue'
+import AppearanceRange from './AppearanceRange.vue'
+import PageLayout from './PageLayout.vue'
+import { type TextSize, textSizes } from '@/store/modules/app/textSize'
+import { DARK_START_HOUR, LIGHT_START_HOUR } from '@/utils/panel/themeSchedule'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums/panel'
 import { t } from '@/locales'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { useSessionImageUpload } from '@/hooks/useSessionImageUpload'
-import { homeSessionCurrent } from '@/utils/auth/homeSession'
+import { usePanelSave } from '@/hooks/usePanelSave'
+import { getHomeSession, homeSessionCurrent } from '@/utils/auth/homeSession'
 import { useThemeMode } from '@/hooks/useTheme'
-import { useAuthStore, usePanelState, useStudioStore } from '@/store'
+import { useAppStore, useAuthStore, usePanelState, useStudioStore } from '@/store'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
   type AppearancePresetId,
   type AppearancePresetScopes,
-  type CardSurfacePresetId,
   DEFAULT_APPEARANCE_SCOPES,
   type IconBadgeStyleId,
+  type PanelLayoutMode,
+  type PanelStyleUndo,
   applyThemePackJson,
   exportThemePackJson,
   findBuiltinWallpaperPresetId,
   hasSelectedScope,
+  inferWallpaperToneFromSrc,
+  presetFields,
   resolveHomepageThemeVars,
-  shouldAutoSavePanelConfig,
 } from '@/utils/panel/appearance'
 import {
   CARD_HOVER_EFFECT_OPTIONS,
@@ -58,8 +65,12 @@ import {
 } from '@/utils/studio/modularStyle'
 
 interface StyleUndoSnapshot {
+  reset?: boolean
+  panelUndo?: PanelStyleUndo
+  studio?: boolean
   panelConfig: Panel.panelConfig
   modular: StudioModularStyleConfig
+  modularReset: boolean
   gridOverlay: boolean
   hardShadowHover: boolean
   reduceMotion: boolean
@@ -71,7 +82,30 @@ const authStore = useAuthStore()
 const panelState = usePanelState()
 const studioStore = useStudioStore()
 const ms = useMessage()
-const switchStarterApp = inject<((target: string) => void) | undefined>('leonSwitchStarterApp', undefined)
+const isEditable = computed(() => panelState.isCloudConfigReady)
+const appStore = useAppStore()
+const colorModes = ['auto', 'light', 'dark', 'schedule'] as const
+const scheduleTimes = {
+  light: `${String(LIGHT_START_HOUR).padStart(2, '0')}:00`,
+  dark: `${String(DARK_START_HOUR).padStart(2, '0')}:00`,
+}
+const layouts: Array<{ label: string; value: PanelLayoutMode }> = [
+  { label: t('apps.leonStudio.layoutStandard'), value: 'standard' },
+  { label: t('apps.leonStudio.layoutCompact'), value: 'compact' },
+  { label: t('apps.leonStudio.layoutDock'), value: 'dock' },
+]
+const mode = computed({ get: () => appStore.theme, set: appStore.setTheme })
+const layout = computed({
+  get: () => panelState.panelConfig.layoutMode || 'standard',
+  set: (value: PanelLayoutMode) => {
+    if (isEditable.value)
+      panelState.panelConfig.layoutMode = value
+  },
+})
+function selectTextSize(size: TextSize) {
+  if (!appStore.setTextSize(size))
+    ms.warning(t('apps.baseSettings.localUnavailable'))
+}
 
 const showWallpaperInput = ref(false)
 const showPublicWallpapers = ref(false)
@@ -95,9 +129,83 @@ const PublicGallery = defineRecoverableAsyncModal({
   },
 })
 const showColorFineTune = ref(false)
-const previewCollapsed = ref(false)
-const activeSection = ref('presets')
+const openColor = ref('')
+function colorTrigger(name: string) {
+  return {
+    'role': 'button',
+    'data-color': name,
+    'placement': 'bottom-end' as const,
+    'tabindex': isEditable.value ? 0 : -1,
+    'aria-expanded': openColor.value === name,
+    'show': openColor.value === name,
+    'onUpdate:show': (open: boolean) => {
+      if (open || openColor.value === name)
+        openColor.value = open ? name : ''
+    },
+    'onKeydown': (event: KeyboardEvent) => {
+      if (!isEditable.value || !['Enter', ' '].includes(event.key))
+        return
+      event.preventDefault()
+      openColor.value = openColor.value === name ? '' : name
+    },
+  }
+}
+
+const previewCollapsed = ref(window.innerWidth < 900 || window.innerHeight < 760)
+const activeSection = ref('common')
 const scrollPaneRef = ref<HTMLElement | null>(null)
+// Naive UI teleports the panel into the settings modal, outside the trigger's
+// tab order. Own focus only while this picker is open, before the modal's Esc.
+watch(openColor, async (name, _, onCleanup) => {
+  if (!name)
+    return
+  await nextTick()
+  if (openColor.value !== name)
+    return
+  const trigger = scrollPaneRef.value?.querySelector<HTMLElement>(`[data-color="${name}"]`)
+  const panels = trigger?.closest('.n-modal')?.querySelectorAll<HTMLElement>('.n-color-picker-panel')
+  const popup = panels?.[panels.length - 1]
+  if (!popup || !trigger) {
+    openColor.value = ''
+    return
+  }
+  function onKey(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      openColor.value = ''
+      trigger?.focus()
+      return
+    }
+    if (!popup?.contains(event.target as Node))
+      return
+    // Whitespace is not part of a color channel. A blur after a lone space
+    // can otherwise normalize an untouched legacy RGBA value and save it.
+    if (event.key === ' ' && event.target instanceof HTMLInputElement)
+      event.preventDefault()
+    if (event.key !== 'Tab')
+      return
+    const inputs = popup.querySelectorAll('input')
+    const edge = event.shiftKey ? inputs[0] : inputs[inputs.length - 1]
+    if (edge === event.target) {
+      event.preventDefault()
+      openColor.value = ''
+      trigger?.focus()
+    }
+  }
+  function onFocus(event: FocusEvent) {
+    if (!popup?.contains(event.target as Node) && event.target !== trigger)
+      openColor.value = ''
+  }
+  window.addEventListener('keydown', onKey, true)
+  window.addEventListener('focusin', onFocus)
+  onCleanup(() => {
+    window.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('focusin', onFocus)
+  })
+  popup.querySelector('input')?.focus({ preventScroll: true })
+})
+
 const styleScrollEdge = useScrollEdgeFade(scrollPaneRef)
 const undoStack = ref<StyleUndoSnapshot[]>([])
 
@@ -111,32 +219,36 @@ const selectedScopes = ref<AppearancePresetScopes>({
   ...(panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES),
 })
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-let skipNextAutoSave = false
-const saveFailedMessage = ref('')
+const { uploadCloud, saveFailedMessage } = usePanelSave()
 const savingStudio = ref(false)
-const mountedToken = authStore.token || ''
-const isEditable = computed(() => panelState.isCloudConfigReady)
-const canUndo = computed(() => undoStack.value.length > 0)
-const displayedWallpaperTone = computed(() => {
-  const config = panelState.panelConfig
-  const presetId = findBuiltinWallpaperPresetId(config.backgroundImageSrc)
-  return config.wallpaperTone ?? (presetId ? APPEARANCE_PRESETS[presetId].wallpaper.wallpaperTone : undefined)
+const savingStyles = ref(false)
+const session = getHomeSession()
+const canUndo = computed(() => {
+  const last = undoStack.value.at(-1)
+  return !!last && (!last.studio || studioStore.loaded) && isEditable.value
+    && !savingStyles.value && panelState.panelSaveState !== 'saving'
 })
+watch([() => authStore.token, () => panelState.cloudConfigState], () => {
+  undoStack.value = []
+})
+const customWallpaper = computed(() => {
+  const src = panelState.panelConfig.backgroundImageSrc?.trim()
+  return src && !findBuiltinWallpaperPresetId(src)
+})
+const displayedWallpaperTone = computed(() => panelState.panelConfig.wallpaperTone
+  ?? inferWallpaperToneFromSrc(panelState.panelConfig.backgroundImageSrc))
 
 const { colorMode } = useThemeMode()
 const presetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const fontPresetList = computed(() => FONT_PRESET_IDS.map(id => FONT_PRESETS[id]))
 const activeHomepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 
-const sectionNavItems = [
-  { id: 'presets', icon: 'lucide:palette', labelKey: 'apps.leonStudio.modular.navPresets' },
-  { id: 'wallpaper', icon: 'lucide:wallpaper', labelKey: 'apps.leonStudio.modular.navWallpaper' },
-  { id: 'card', icon: 'lucide:layout-grid', labelKey: 'apps.leonStudio.modular.navCard' },
-  { id: 'icon', icon: 'lucide:boxes', labelKey: 'apps.leonStudio.modular.navIcon' },
-  { id: 'font-cursor', icon: 'lucide:compass', labelKey: 'apps.leonStudio.modular.navFontCursor' },
-  { id: 'hover-fx', icon: 'lucide:sparkles', labelKey: 'apps.leonStudio.modular.navHoverFx' },
-]
+const sectionNavItems = ['common', 'themes', 'layout', 'cards', 'wallpaper', 'effects'] as const
+watch(activeSection, () => {
+  openColor.value = ''
+  scrollPaneRef.value?.scrollTo(0, 0)
+  styleScrollEdge.refresh()
+}, { flush: 'post' })
 
 const sandboxCanvasStyle = computed(() => {
   const bgSrc = activeHomepageTheme.value.wallpaperSrc.trim()
@@ -195,42 +307,57 @@ function cloneSnapshot(): StyleUndoSnapshot {
   return {
     panelConfig: JSON.parse(JSON.stringify(panelState.panelConfig)) as Panel.panelConfig,
     modular: { ...studioStore.config.modular },
+    modularReset: studioStore.modularReset,
     gridOverlay: studioStore.config.effects.gridOverlay,
     hardShadowHover: studioStore.config.effects.hardShadowHover,
     reduceMotion: studioStore.config.effects.reduceMotion,
   }
 }
 
-function pushUndoSnapshot() {
-  undoStack.value.push(cloneSnapshot())
+function pushUndoSnapshot(snapshot: StyleUndoSnapshot = { ...cloneSnapshot(), studio: true }) {
+  if ((snapshot.studio && !studioStore.loaded) || !isEditable.value)
+    return
+  undoStack.value.push(snapshot)
   if (undoStack.value.length > MAX_UNDO_STEPS)
     undoStack.value.shift()
 }
 
-function undoLastChange() {
-  const prev = undoStack.value.pop()
-  if (!prev)
-    return
-  studioStore.config.modular = { ...prev.modular }
-  studioStore.config.effects.gridOverlay = prev.gridOverlay
-  studioStore.config.effects.hardShadowHover = prev.hardShadowHover
-  studioStore.config.effects.reduceMotion = prev.reduceMotion
-  studioStore.applyRuntimeModularStyle()
-  persistStudio()
+// Capture both sides synchronously. Sliders and other edits made later
+// are not part of this operation and must survive its undo.
+function recordPanelChange(change: () => boolean | void, explicit: string[] = [], studio = false) {
+  const before = cloneSnapshot()
+  if (change() === false)
+    return false
+  const panelUndo = panelState.captureStyleUndo(before.panelConfig, explicit)
+  if (panelUndo.fields.length || studio)
+    pushUndoSnapshot({ ...before, panelUndo, studio })
+  return true
+}
 
-  if (isEditable.value) {
-    clearSaveTimer()
-    skipNextAutoSave = true
-    panelState.panelConfig = prev.panelConfig
-    panelState.recordState()
-    uploadCloud(true)
+async function undoLastChange() {
+  const prev = undoStack.value.at(-1)
+  if (!prev || !canUndo.value || !homeSessionCurrent())
+    return
+  const panel = prev.reset || !!prev.panelUndo?.fields.length
+  if (panel && !panelState.restorePanelStyles(prev.panelConfig, prev.panelUndo))
+    return
+  if (prev.studio) {
+    studioStore.config.modular = { ...prev.modular }
+    studioStore.modularReset = prev.modularReset
+    studioStore.config.effects.gridOverlay = prev.gridOverlay
+    studioStore.config.effects.hardShadowHover = prev.hardShadowHover
+    studioStore.config.effects.reduceMotion = prev.reduceMotion
+    studioStore.applyRuntimeModularStyle()
   }
-  ms.info(t('apps.leonStudio.modular.undoSuccess'))
+  // On failure the exact patch remains in the corresponding retry control.
+  undoStack.value.pop()
+  if (await saveStyles('undo', panel, !!prev.studio))
+    ms.info(t('apps.leonStudio.modular.undoSuccess'))
 }
 
 function handleStudioKeydown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
+  if (target && (target.tagName === 'SELECT' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
     return
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'z' && canUndo.value) {
     event.preventDefault()
@@ -241,35 +368,11 @@ function handleStudioKeydown(event: KeyboardEvent) {
 onMounted(() => {
   if (authStore.token && panelState.cloudConfigState === 'idle')
     panelState.updatePanelConfigByCloud()
-  if (!studioStore.loaded)
+  if (!studioStore.loaded && !studioStore.loadFailed)
     studioStore.loadFromCloud()
   studioStore.applyRuntimeModularStyle()
   window.addEventListener('keydown', handleStudioKeydown)
 })
-
-function scrollToSection(sectionId: string) {
-  activeSection.value = sectionId
-  const container = scrollPaneRef.value
-  if (!container)
-    return
-  const target = container.querySelector<HTMLElement>(`[data-section="${sectionId}"]`)
-  if (target)
-    container.scrollTo({ top: Math.max(0, target.offsetTop - 8), behavior: 'smooth' })
-}
-
-function handlePaneScroll() {
-  const container = scrollPaneRef.value
-  if (!container)
-    return
-  const threshold = container.scrollTop + 48
-  let current = sectionNavItems[0].id
-  for (const nav of sectionNavItems) {
-    const el = container.querySelector<HTMLElement>(`[data-section="${nav.id}"]`)
-    if (el && el.offsetTop <= threshold)
-      current = nav.id
-  }
-  activeSection.value = current
-}
 
 function handleDemoPointerMove(event: PointerEvent) {
   applyCardPointerFx(event, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion)
@@ -290,55 +393,8 @@ function cursorPreviewStyle(cursor: CursorPresetId, svgUri: string) {
   return { cursor: `url("${svgUri}") ${hotspot}, pointer` }
 }
 
-function clearSaveTimer() {
-  if (saveTimer !== null) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-  }
-}
-
-watch(
-  () => authStore.token,
-  () => {
-    clearSaveTimer()
-    saveFailedMessage.value = ''
-  },
-)
-
-watch(
-  () => panelState.panelConfig,
-  (config) => {
-    if (!panelState.isCloudConfigReady || !homeSessionCurrent())
-      return
-    if (skipNextAutoSave) {
-      skipNextAutoSave = false
-      return
-    }
-    if (!shouldAutoSavePanelConfig(config, panelState.lastSyncedPanelJson ?? null))
-      return
-    panelState.recordState()
-    clearSaveTimer()
-    saveTimer = setTimeout(() => {
-      saveTimer = null
-      if (!panelState.isCloudConfigReady || !shouldAutoSavePanelConfig(panelState.panelConfig, panelState.lastSyncedPanelJson ?? null))
-        return
-      uploadCloud(true)
-    }, 450)
-  },
-  { deep: true },
-)
-
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleStudioKeydown)
-  const hadTimer = saveTimer !== null
-  clearSaveTimer()
-  if (
-    hadTimer
-    && panelState.isCloudConfigReady
-    && (authStore.token || '') === mountedToken
-    && shouldAutoSavePanelConfig(panelState.panelConfig, panelState.lastSyncedPanelJson ?? null)
-  )
-    uploadCloud(true)
 })
 
 function scopeSummary(scopes: AppearancePresetScopes): string {
@@ -362,6 +418,10 @@ function previewPreset(presetId: AppearancePresetId) {
   panelState.startAppearancePreview(presetId, { ...selectedScopes.value })
 }
 
+function applyPanelPreset(presetId: AppearancePresetId, scopes: AppearancePresetScopes) {
+  return recordPanelChange(() => panelState.applyAppearancePreset(presetId, scopes), presetFields(presetId, scopes))
+}
+
 function applyPreset(presetId: AppearancePresetId) {
   if (!panelState.isCloudConfigReady)
     return
@@ -369,14 +429,9 @@ function applyPreset(presetId: AppearancePresetId) {
     ms.warning(t('apps.baseSettings.presets.selectAtLeastOne'))
     return
   }
-  pushUndoSnapshot()
-  clearSaveTimer()
-  skipNextAutoSave = true
   const scopesSnapshot = { ...selectedScopes.value }
-  if (!panelState.applyAppearancePreset(presetId, scopesSnapshot)) {
-    skipNextAutoSave = false
+  if (!applyPanelPreset(presetId, scopesSnapshot))
     return
-  }
   const preset = APPEARANCE_PRESETS[presetId]
   uploadCloud(true).then((ok) => {
     if (ok) {
@@ -388,75 +443,55 @@ function applyPreset(presetId: AppearancePresetId) {
   })
 }
 
-function applyWallpaperOnly(presetId: AppearancePresetId) {
-  if (!isEditable.value)
-    return
-  pushUndoSnapshot()
-  clearSaveTimer()
-  skipNextAutoSave = true
-  if (!panelState.applyAppearancePreset(presetId, { wallpaper: true, cardStyle: false, iconStyle: false })) {
-    skipNextAutoSave = false
-    return
-  }
-  uploadCloud(true)
-}
-
-function handleCardSurfaceSelect(surface: CardSurfacePresetId) {
-  if (!isEditable.value)
-    return
-  pushUndoSnapshot()
-  if (surface === 'default') {
-    panelState.setCardSurface('default')
-    return
-  }
-  clearSaveTimer()
-  skipNextAutoSave = true
-  if (!panelState.applyAppearancePreset(surface, { wallpaper: false, cardStyle: true, iconStyle: false })) {
-    skipNextAutoSave = false
-    return
-  }
-  uploadCloud(true)
-}
-
 function setIconStyleView(style: PanelPanelConfigStyleEnum) {
   if (!isEditable.value)
     return
-  pushUndoSnapshot()
-  panelState.panelConfig.iconStyle = style
+  recordPanelChange(() => {
+    panelState.panelConfig.iconStyle = style
+  })
 }
 
 function selectIconBadge(style: IconBadgeStyleId) {
   if (!isEditable.value)
     return
-  pushUndoSnapshot()
-  panelState.panelConfig.iconBadgeStyle = style
+  recordPanelChange(() => {
+    panelState.panelConfig.iconBadgeStyle = style
+  })
 }
 
 function selectAccentColor(color: string) {
   if (!isEditable.value)
     return
-  pushUndoSnapshot()
-  panelState.panelConfig.cardAccentColor = color
+  recordPanelChange(() => {
+    panelState.panelConfig.cardAccentColor = color
+  })
 }
 
 function setWallpaperTone(tone: 'dark' | 'light') {
   if (!isEditable.value)
     return
-  pushUndoSnapshot()
-  panelState.panelConfig.wallpaperTone = tone
+  recordPanelChange(() => {
+    panelState.panelConfig.wallpaperTone = tone
+  })
 }
 
-async function persistStudio(successMessage?: unknown) {
+async function persistStudio(scope: 'clock' | 'style' | 'reset' | 'undo' | 'retry' = 'style') {
+  if (!studioStore.loaded || !homeSessionCurrent())
+    return false
   savingStudio.value = true
   try {
-    const res = await studioStore.saveStudioConfig()
-    if (res.code === 0) {
-      if (typeof successMessage === 'string' && successMessage)
-        ms.success(successMessage)
-    }
-    else {
-      ms.error(res.msg || t('common.failed'))
-    }
+    const res = await studioStore.saveStudioConfig(scope)
+    if (res.stale || !homeSessionCurrent())
+      return false
+    if (res.code === 0)
+      return true
+    ms.error(t('common.saveFail'))
+    return false
+  }
+  catch {
+    if (homeSessionCurrent())
+      ms.error(t('common.saveFail'))
+    return false
   }
   finally {
     savingStudio.value = false
@@ -465,6 +500,7 @@ async function persistStudio(successMessage?: unknown) {
 
 function selectHoverFx(effect: CardHoverEffectId) {
   pushUndoSnapshot()
+  studioStore.noteStudioEdit('modular', 'cardHoverEffect')
   studioStore.config.modular.cardHoverEffect = effect
   studioStore.config.effects.hardShadowHover = effect === 'bauhaus-pop'
   studioStore.applyRuntimeModularStyle()
@@ -473,6 +509,7 @@ function selectHoverFx(effect: CardHoverEffectId) {
 
 function selectCursorPreset(cursor: CursorPresetId) {
   pushUndoSnapshot()
+  studioStore.noteStudioEdit('modular', 'cursorPreset')
   studioStore.config.modular.cursorPreset = cursor
   studioStore.applyRuntimeModularStyle()
   persistStudio()
@@ -480,6 +517,7 @@ function selectCursorPreset(cursor: CursorPresetId) {
 
 function selectFontPreset(font: FontPresetId) {
   pushUndoSnapshot()
+  studioStore.noteStudioEdit('modular', 'fontPreset')
   studioStore.config.modular.fontPreset = font
   studioStore.applyRuntimeModularStyle()
   persistStudio()
@@ -487,16 +525,19 @@ function selectFontPreset(font: FontPresetId) {
 
 function selectIconShape(shape: IconShapeId) {
   pushUndoSnapshot()
+  studioStore.noteStudioEdit('modular', 'iconShape')
   studioStore.config.modular.iconShape = shape
   studioStore.applyRuntimeModularStyle()
   persistStudio()
 }
 
 function selectIconTone(tone: IconToneFilterId) {
-  pushUndoSnapshot()
-  studioStore.config.modular.iconToneFilter = tone
-  if (isEditable.value)
-    panelState.panelConfig.iconMonochrome = tone === 'soft-mono'
+  recordPanelChange(() => {
+    studioStore.noteStudioEdit('modular', 'iconToneFilter')
+    studioStore.config.modular.iconToneFilter = tone
+    if (isEditable.value)
+      panelState.panelConfig.iconMonochrome = tone === 'soft-mono'
+  }, [], true)
   studioStore.applyRuntimeModularStyle()
   persistStudio()
 }
@@ -514,21 +555,33 @@ function handleReduceMotionChange(val: boolean) {
   persistStudio()
 }
 
-function resetAllVisualDefaults() {
-  pushUndoSnapshot()
-  studioStore.config.modular = defaultModularStyleConfig()
-  studioStore.config.effects.gridOverlay = false
-  studioStore.config.effects.reduceMotion = false
-  studioStore.applyRuntimeModularStyle()
-  persistStudio(t('apps.leonStudio.modular.resetModularDone'))
-  if (isEditable.value) {
-    clearSaveTimer()
-    skipNextAutoSave = true
-    if (panelState.restoreDefaultPanelConfig())
-      uploadCloud(true)
-    else
-      skipNextAutoSave = false
+// Avoid competing SQLite write transactions for one user action. The two
+// modules keep their own drafts and retry controls on partial failure.
+async function saveStyles(scope: 'undo' | 'reset', panel = true, studio = true) {
+  savingStyles.value = true
+  try {
+    const panelSaved = !panel || await uploadCloud(true)
+    if (!session?.current())
+      return false
+    const studioSaved = !studio || await persistStudio(scope)
+    return panelSaved && studioSaved && session.current()
   }
+  finally {
+    savingStyles.value = false
+  }
+}
+
+async function resetAllVisualDefaults() {
+  if (!isEditable.value || !studioStore.loaded || panelState.panelSaveState === 'saving' || !homeSessionCurrent())
+    return
+  const before = cloneSnapshot()
+  if (!panelState.restoreDefaultPanelConfig())
+    return
+  pushUndoSnapshot({ ...before, reset: true, studio: true })
+  Object.assign(studioStore.config.modular, defaultModularStyleConfig())
+  studioStore.applyRuntimeModularStyle()
+  if (await saveStyles('reset'))
+    ms.success(t('apps.leonStudio.modular.resetModularDone'))
 }
 
 function openExportThemeJson() {
@@ -569,11 +622,10 @@ function confirmImportThemeJson() {
     ms.error(t('apps.leonStudio.invalidThemeJson'))
     return
   }
-  pushUndoSnapshot()
-  clearSaveTimer()
-  skipNextAutoSave = true
-  panelState.panelConfig = result.config
-  panelState.recordState()
+  recordPanelChange(() => {
+    panelState.notePanelFields(result.fields)
+    panelState.panelConfig = result.config
+  }, result.fields)
   uploadCloud(true).then((ok) => {
     if (ok) {
       themeJsonModalShow.value = false
@@ -590,100 +642,77 @@ const wallpaperUpload = useSessionImageUpload({
   category: 'wallpaper',
   enabled: () => isEditable.value,
   apply(src) {
-    pushUndoSnapshot()
-    panelState.setWallpaperSource(src)
+    recordPanelChange(() => panelState.setWallpaperSource(src), ['backgroundImageSrc', 'wallpaperTone'])
   },
 })
 
 function usePublicWallpaper(src: string) {
-  pushUndoSnapshot()
-  panelState.setWallpaperSource(src)
+  recordPanelChange(() => panelState.setWallpaperSource(src), ['backgroundImageSrc', 'wallpaperTone'])
   showPublicWallpapers.value = false
 }
 
 function useOwnWallpaper(src: string) {
-  pushUndoSnapshot()
-  panelState.setWallpaperSource(src)
+  recordPanelChange(() => panelState.setWallpaperSource(src), ['backgroundImageSrc', 'wallpaperTone'])
   showOwnWallpapers.value = false
 }
 
 function retryLoadCloudConfig() {
   panelState.updatePanelConfigByCloud()
 }
-
-function uploadCloud(silentSuccess = false): Promise<boolean> {
-  clearSaveTimer()
-  if (!homeSessionCurrent())
-    return Promise.resolve(false)
-  return panelState.savePanelConfigToCloud().then((result) => {
-    if (result.stale || result.blocked || !homeSessionCurrent())
-      return false
-    if (result.ok) {
-      saveFailedMessage.value = ''
-      if (!silentSuccess)
-        ms.success(t('apps.baseSettings.configSaved'))
-      return true
-    }
-    if (result.msg) {
-      const errText = t('apps.baseSettings.configFailed', { message: result.msg })
-      saveFailedMessage.value = errText
-      ms.error(errText)
-    }
-    else {
-      const errText = t('common.networkError')
-      saveFailedMessage.value = errText
-      ms.error(errText)
-    }
-    return false
-  })
-}
 </script>
 
 <template>
-  <div class="leon-visual-studio">
-    <!-- 顶部常驻区：实时预览 + 撤销/导入导出工具栏 + 紧凑图标锚点栏 -->
+  <div class="leon-visual-studio" :inert="savingStyles ? '' : undefined">
     <div class="leon-pinned-dock">
-      <NAlert
-        v-if="panelState.cloudConfigState === 'loading' || panelState.cloudConfigState === 'idle'"
-        type="info"
-        class="mb-2"
-        data-testid="panel-config-loading"
-      >
-        <div class="flex items-center gap-2">
-          <NSpin size="small" />
-          <span>{{ $t('apps.baseSettings.configLoading') }}</span>
-        </div>
-      </NAlert>
-
-      <NAlert
-        v-else-if="panelState.cloudConfigState === 'error'"
-        type="error"
-        class="mb-2"
-        data-testid="panel-config-load-error"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span>{{ panelState.cloudConfigError || $t('apps.baseSettings.configLoadFailed') }}</span>
-          <NButton size="tiny" type="error" secondary data-testid="panel-config-load-retry" @click="retryLoadCloudConfig">
-            {{ $t('apps.baseSettings.configLoadRetry') }}
-          </NButton>
-        </div>
-      </NAlert>
-
-      <NAlert
-        v-if="saveFailedMessage && isEditable"
-        type="warning"
-        class="mb-2"
-        data-testid="panel-config-save-error"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span>{{ saveFailedMessage }}</span>
-          <NButton size="tiny" type="warning" secondary data-testid="panel-config-save-retry" @click="uploadCloud()">
-            {{ $t('apps.baseSettings.configSaveRetry') }}
-          </NButton>
-        </div>
-      </NAlert>
-
+      <div class="leon-section-nav" role="group" :aria-label="$t('apps.baseSettings.appName')">
+        <button
+          v-for="nav in sectionNavItems"
+          :key="nav"
+          type="button"
+          class="leon-section-nav-pill"
+          :class="{ 'is-active': activeSection === nav }"
+          :aria-pressed="activeSection === nav"
+          :data-testid="`appearance-${nav}`"
+          @click="activeSection = nav"
+        >
+          {{ $t(`apps.baseSettings.sections.${nav}`) }}
+        </button>
+      </div>
+      <div class="leon-sandbox-toolbar lp-glass-toolbar-nested">
+        <button
+          type="button"
+          class="preview-toggle"
+          data-testid="toggle-preview-collapse"
+          :aria-expanded="!previewCollapsed"
+          @click="previewCollapsed = !previewCollapsed"
+        >
+          <SvgIcon :icon="previewCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'" />
+          {{ $t('apps.leonStudio.modular.sandboxTitleShort') }}
+        </button>
+        <NButton
+          size="tiny"
+          secondary
+          :disabled="!canUndo"
+          data-testid="style-undo-btn"
+          :title="$t('apps.leonStudio.modular.undoTooltip')"
+          @click="undoLastChange"
+        >
+          <template #icon>
+            <SvgIcon icon="lucide:refresh-cw" class="text-[12px]" />
+          </template>
+          {{ $t('apps.leonStudio.modular.undoBtn') }}
+        </NButton>
+        <NPopconfirm style="max-width: min(24em, 90vw);" @positive-click="resetAllVisualDefaults">
+          <template #trigger>
+            <NButton size="tiny" secondary :disabled="!isEditable || !studioStore.loaded || panelState.panelSaveState === 'saving'" :loading="savingStudio" data-testid="modular-reset-btn">
+              {{ $t('common.reset') }}
+            </NButton>
+          </template>
+          {{ $t('apps.baseSettings.resetWarnText') }}
+        </NPopconfirm>
+      </div>
       <div
+        v-if="!previewCollapsed"
         class="leon-sandbox-shell"
         :class="{
           'leon-fx-grid-overlay': studioStore.config.effects.gridOverlay,
@@ -695,32 +724,204 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
       >
         <div class="leon-sandbox-mask" :style="sandboxMaskStyle" />
         <div class="leon-sandbox-inner">
-          <div class="flex flex-wrap items-center justify-between gap-1.5">
-            <span
-              class="leon-sandbox-pill lp-glass-clear"
-              :style="{
-                background: activeHomepageTheme.controlBackground,
-                color: activeHomepageTheme.controlTextColor,
-              }"
-            >
-              <SvgIcon icon="lucide:sparkles" class="text-[12px]" />
-              <span>{{ $t('apps.leonStudio.modular.sandboxTitleShort') }}</span>
-            </span>
-
-            <div class="leon-sandbox-toolbar lp-glass-toolbar-nested flex flex-wrap items-center">
-              <NButton
-                size="tiny"
-                secondary
-                :disabled="!canUndo"
-                data-testid="style-undo-btn"
-                :title="$t('apps.leonStudio.modular.undoTooltip')"
-                @click="undoLastChange"
+          <div class="grid grid-cols-2 gap-2">
+            <div class="leon-hover-demo-wrap">
+              <div
+                class="leon-hover-demo-card"
+                :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
+                :style="sandboxCardStyle"
+                @pointerenter="handleDemoPointerMove"
+                @pointermove="handleDemoPointerMove"
+                @pointerleave="handleDemoPointerLeave"
               >
-                <template #icon>
-                  <SvgIcon icon="lucide:refresh-cw" class="text-[12px]" />
-                </template>
-                {{ $t('apps.leonStudio.modular.undoBtn') }}
-              </NButton>
+                <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
+                  <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
+                    <SvgIcon icon="lucide:container" class="text-[20px] text-white" />
+                  </div>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-semibold truncate">
+                    {{ $t('apps.leonStudio.modular.sandboxCardDockerTitle') }}
+                  </div>
+                  <div class="text-[11px] truncate mt-0.5" :style="{ color: sandboxSecondaryTextColor }">
+                    Leon Panel
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="leon-hover-demo-wrap">
+              <div
+                class="leon-hover-demo-card"
+                :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
+                :style="sandboxCardStyle"
+                @pointerenter="handleDemoPointerMove"
+                @pointermove="handleDemoPointerMove"
+                @pointerleave="handleDemoPointerLeave"
+              >
+                <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
+                  <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">
+                    <SvgIcon icon="lucide:play-circle" class="text-[20px] text-white" />
+                  </div>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-semibold truncate">
+                    {{ $t('apps.leonStudio.modular.sandboxCardMediaTitle') }}
+                  </div>
+                  <div class="text-[11px] truncate mt-0.5" :style="{ color: sandboxSecondaryTextColor }">
+                    4K HDR
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="lp-scroll-edge-host flex-1 min-h-0 flex flex-col">
+      <div ref="scrollPaneRef" class="leon-visual-scroll">
+        <div>
+          <div aria-live="polite">
+            <NAlert
+              v-if="panelState.cloudConfigState === 'loading' || panelState.cloudConfigState === 'idle'"
+              type="info"
+              class="mb-2"
+              data-testid="panel-config-loading"
+            >
+              <div class="flex items-center gap-2">
+                <NSpin size="small" />
+                <span>{{ $t('apps.baseSettings.configLoading') }}</span>
+              </div>
+            </NAlert>
+
+            <NAlert
+              v-else-if="panelState.cloudConfigState === 'error'"
+              type="error"
+              class="mb-2"
+              data-testid="panel-config-load-error"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span>{{ panelState.cloudConfigError || $t('apps.baseSettings.configLoadFailed') }}</span>
+                <NButton size="tiny" type="error" secondary data-testid="panel-config-load-retry" @click="retryLoadCloudConfig">
+                  {{ $t('apps.baseSettings.configLoadRetry') }}
+                </NButton>
+              </div>
+            </NAlert>
+
+            <NAlert
+              v-if="saveFailedMessage && isEditable"
+              type="warning"
+              class="mb-2"
+              data-testid="panel-config-save-error"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span>{{ saveFailedMessage }}</span>
+                <NButton size="tiny" type="warning" secondary data-testid="panel-config-save-retry" @click="uploadCloud()">
+                  {{ $t('apps.baseSettings.configSaveRetry') }}
+                </NButton>
+              </div>
+            </NAlert>
+
+            <StudioSaveStatus :busy="savingStudio" @retry="persistStudio('retry')" />
+          </div>
+
+          <div v-if="activeSection === 'common'" class="space-y-3" data-section="common">
+            <NCard size="small">
+              <h3 class="leon-mod-title">
+                {{ $t('apps.baseSettings.device') }}
+              </h3>
+              <div class="setting-row">
+                <span>{{ $t('apps.baseSettings.textSize') }}</span>
+                <div class="size-choices" role="group" :aria-label="$t('apps.baseSettings.textSize')">
+                  <button
+                    v-for="size in textSizes"
+                    :key="size"
+                    type="button"
+                    :aria-pressed="appStore.textSize === size"
+                    :data-testid="`text-size-${size}`"
+                    @click="selectTextSize(size)"
+                  >
+                    {{ $t(`apps.baseSettings.sizes.${size}`) }}
+                  </button>
+                </div>
+              </div>
+              <label class="setting-row">
+                <span>{{ $t('apps.userInfo.theme') }}</span>
+                <select v-model="mode" data-testid="color-mode">
+                  <option v-for="value in colorModes" :key="value" :value="value">
+                    {{ $t(`apps.userInfo.themeStyle.${value}`) }}
+                  </option>
+                </select>
+              </label>
+              <p v-if="mode === 'schedule'" class="text-xs mt-1" data-testid="theme-schedule-hint">
+                {{ $t('apps.userInfo.scheduleHint', scheduleTimes) }}
+              </p>
+            </NCard>
+            <NCard size="small">
+              <h3 class="leon-mod-title">
+                {{ $t('apps.baseSettings.personal') }}
+              </h3>
+              <label class="setting-row">
+                <span>{{ $t('apps.baseSettings.layout') }}</span>
+                <select v-model="layout" data-testid="layout-mode-select" :disabled="!isEditable">
+                  <option v-for="option in layouts" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+              </label>
+              <div class="setting-row">
+                <span>{{ $t('apps.baseSettings.cardStyleSection') }}</span>
+                <div class="flex items-center gap-2 text-xs">
+                  <label v-if="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.info" class="flex items-center gap-1.5">
+                    <span class="opacity-75">{{ $t('apps.baseSettings.hideDescription') }}</span>
+                    <NSwitch v-model:value="panelState.panelConfig.iconTextInfoHideDescription" :disabled="!isEditable" :aria-label="$t('apps.baseSettings.hideDescription')" size="small" />
+                  </label>
+                  <label v-else-if="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.icon" class="flex items-center gap-1.5">
+                    <span class="opacity-75">{{ $t('apps.baseSettings.hideTitle') }}</span>
+                    <NSwitch v-model:value="panelState.panelConfig.iconTextIconHideTitle" :disabled="!isEditable" :aria-label="$t('apps.baseSettings.hideTitle')" size="small" />
+                  </label>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  class="leon-visual-tile"
+                  :class="{ 'is-active': panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.info }"
+                  :aria-pressed="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.info"
+                  :disabled="!isEditable"
+                  data-testid="icon-view-info"
+                  @click="setIconStyleView(PanelPanelConfigStyleEnum.info)"
+                >
+                  <span class="leon-wireframe-info" aria-hidden="true">
+                    <span class="wf-sq" />
+                    <span class="wf-lines"><i /><i class="short" /></span>
+                  </span>
+                  <span class="text-xs font-semibold">{{ $t('apps.baseSettings.detailIcon') }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="leon-visual-tile"
+                  :class="{ 'is-active': panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.icon }"
+                  :aria-pressed="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.icon"
+                  :disabled="!isEditable"
+                  data-testid="icon-view-small"
+                  @click="setIconStyleView(PanelPanelConfigStyleEnum.icon)"
+                >
+                  <span class="leon-wireframe-small" aria-hidden="true">
+                    <span class="wf-sq" />
+                    <i />
+                  </span>
+                  <span class="text-xs font-semibold">{{ $t('apps.baseSettings.smallIcon') }}</span>
+                </button>
+              </div>
+            </NCard>
+          </div>
+
+          <PageLayout v-else-if="activeSection === 'layout'" :disabled="!isEditable" @save-clock="persistStudio('clock')" />
+
+          <NCard v-else-if="activeSection === 'themes'" size="small" data-section="presets" data-testid="appearance-presets-card">
+            <div class="flex flex-wrap items-center gap-2 mb-3">
               <NButton size="tiny" secondary :disabled="!isEditable" data-testid="theme-json-export" :title="$t('apps.leonStudio.exportThemeJson')" @click="openExportThemeJson">
                 <template #icon>
                   <SvgIcon icon="lucide:file-down" class="text-[12px]" />
@@ -733,616 +934,424 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
                 </template>
                 {{ $t('apps.leonStudio.importThemeJson') }}
               </NButton>
-              <NPopconfirm @positive-click="resetAllVisualDefaults">
-                <template #trigger>
-                  <NButton size="tiny" secondary :loading="savingStudio" data-testid="modular-reset-btn">
-                    {{ $t('common.reset') }}
-                  </NButton>
-                </template>
-                {{ $t('apps.baseSettings.resetWarnText') }}
-              </NPopconfirm>
-              <NButton
-                v-if="switchStarterApp"
-                size="tiny"
-                secondary
-                :title="$t('apps.leonStudio.gotoLayoutStudio')"
-                @click="switchStarterApp?.('LeonStudio')"
-              >
-                <template #icon>
-                  <SvgIcon icon="lucide:layout-grid" class="text-[12px]" />
-                </template>
-              </NButton>
-              <NButton
-                size="tiny"
-                secondary
-                data-testid="toggle-preview-collapse"
-                :title="previewCollapsed ? $t('apps.leonStudio.modular.expandPreview') : $t('apps.leonStudio.modular.collapsePreview')"
-                @click="previewCollapsed = !previewCollapsed"
-              >
-                <template #icon>
-                  <SvgIcon :icon="previewCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'" class="text-[12px]" />
-                </template>
-              </NButton>
             </div>
-          </div>
-
-          <div v-show="!previewCollapsed" class="mt-2">
-            <div class="grid grid-cols-2 gap-2">
-              <div class="leon-hover-demo-wrap">
-                <div
-                  class="leon-hover-demo-card"
-                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
-                  :style="sandboxCardStyle"
-                  @pointerenter="handleDemoPointerMove"
-                  @pointermove="handleDemoPointerMove"
-                  @pointerleave="handleDemoPointerLeave"
-                >
-                  <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
-                    <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);">
-                      <SvgIcon icon="lucide:container" class="text-[20px] text-white" />
-                    </div>
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-semibold truncate">
-                      {{ $t('apps.leonStudio.modular.sandboxCardDockerTitle') }}
-                    </div>
-                    <div class="text-[11px] truncate mt-0.5" :style="{ color: sandboxSecondaryTextColor }">
-                      192.168.2.200
-                    </div>
-                  </div>
-                </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div class="leon-mod-title">
+                <SvgIcon icon="lucide:palette" class="text-[14px] opacity-80" />
+                <span>{{ $t('apps.baseSettings.presets.scopeLabel') }}</span>
               </div>
-
-              <div class="leon-hover-demo-wrap">
-                <div
-                  class="leon-hover-demo-card"
-                  :class="{ 'leon-themed-card': activeHomepageTheme.card.isLiquidGlass }"
-                  :style="sandboxCardStyle"
-                  @pointerenter="handleDemoPointerMove"
-                  @pointermove="handleDemoPointerMove"
-                  @pointerleave="handleDemoPointerLeave"
-                >
-                  <div class="leon-icon-badge leon-icon-badge-fullbleed shrink-0">
-                    <div class="item-icon leon-demo-icon-full" style="background: linear-gradient(135deg, #8b5cf6, #ec4899);">
-                      <SvgIcon icon="lucide:play-circle" class="text-[20px] text-white" />
-                    </div>
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-semibold truncate">
-                      {{ $t('apps.leonStudio.modular.sandboxCardMediaTitle') }}
-                    </div>
-                    <div class="text-[11px] truncate mt-0.5" :style="{ color: sandboxSecondaryTextColor }">
-                      4K HDR
-                    </div>
-                  </div>
-                </div>
+              <div class="flex flex-wrap items-center gap-3 text-xs">
+                <NCheckbox v-model:checked="selectedScopes.wallpaper" size="small" :disabled="!isEditable" data-testid="preset-scope-wallpaper">
+                  {{ $t('apps.baseSettings.presets.scopeWallpaper') }}
+                </NCheckbox>
+                <NCheckbox v-model:checked="selectedScopes.cardStyle" size="small" :disabled="!isEditable" data-testid="preset-scope-cardStyle">
+                  {{ $t('apps.baseSettings.presets.scopeCardStyle') }}
+                </NCheckbox>
+                <NCheckbox v-model:checked="selectedScopes.iconStyle" size="small" :disabled="!isEditable" data-testid="preset-scope-iconStyle">
+                  {{ $t('apps.baseSettings.presets.scopeIconStyle') }}
+                </NCheckbox>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
 
-      <!-- 紧凑锚点导航条 -->
-      <div class="leon-section-nav" role="tablist">
-        <button
-          v-for="nav in sectionNavItems"
-          :key="nav.id"
-          type="button"
-          class="leon-section-nav-pill"
-          :class="{ 'is-active': activeSection === nav.id }"
-          @click="scrollToSection(nav.id)"
-        >
-          <SvgIcon :icon="nav.icon" class="text-[13px]" />
-          <span>{{ $t(nav.labelKey) }}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- 下方独立滚动区：纯视觉缩略图 + 短标签 -->
-    <div class="lp-scroll-edge-host flex-1 min-h-0 flex flex-col">
-      <div ref="scrollPaneRef" class="leon-visual-scroll" @scroll.passive="handlePaneScroll">
-        <fieldset :disabled="!isEditable" class="leon-style-fieldset space-y-2.5">
-        <!-- 1. 整套主题（纯色卡视觉网格，键盘与触屏均可直接预览/应用） -->
-        <NCard size="small" data-section="presets" data-testid="appearance-presets-card">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div class="leon-mod-title">
-              <SvgIcon icon="lucide:palette" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.navPresets') }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-3 text-xs">
-              <NCheckbox v-model:checked="selectedScopes.wallpaper" size="small" :disabled="!isEditable" data-testid="preset-scope-wallpaper">
-                {{ $t('apps.baseSettings.presets.scopeWallpaper') }}
-              </NCheckbox>
-              <NCheckbox v-model:checked="selectedScopes.cardStyle" size="small" :disabled="!isEditable" data-testid="preset-scope-cardStyle">
-                {{ $t('apps.baseSettings.presets.scopeCardStyle') }}
-              </NCheckbox>
-              <NCheckbox v-model:checked="selectedScopes.iconStyle" size="small" :disabled="!isEditable" data-testid="preset-scope-iconStyle">
-                {{ $t('apps.baseSettings.presets.scopeIconStyle') }}
-              </NCheckbox>
-            </div>
-          </div>
-
-          <div class="preset-grid">
-            <div
-              v-for="preset in presetList"
-              :key="preset.id"
-              class="preset-option"
-              :class="{ 'is-active': panelState.panelConfig.cardSurface === preset.id }"
-              :title="$t(preset.descKey)"
-              :data-testid="`preset-card-${preset.id}`"
-            >
+            <p class="mb-2 text-xs">
+              {{ $t('apps.baseSettings.presets.hint') }}
+            </p>
+            <div class="preset-grid">
               <div
-                class="preset-swatch"
-                :style="{
-                  backgroundColor: preset.swatch.canvas,
-                  backgroundImage: `url(${preset.wallpaper.backgroundImageSrc})`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: 'center',
-                }"
+                v-for="preset in presetList"
+                :key="preset.id"
+                class="preset-option"
+                :class="{ 'is-active': panelState.panelConfig.cardSurface === preset.id }"
+                :title="$t(preset.descKey)"
+                :data-testid="`preset-card-${preset.id}`"
               >
-                <span v-if="panelState.panelConfig.cardSurface === preset.id" class="leon-selected-check" aria-hidden="true">
-                  <SvgIcon icon="lucide:check" class="text-[10px]" />
-                </span>
                 <div
-                  class="preset-swatch-card"
+                  class="preset-swatch"
                   :style="{
-                    background: preset.swatch.card,
-                    borderColor: preset.swatch.border,
+                    backgroundColor: preset.swatch.canvas,
+                    backgroundImage: `url(${preset.wallpaper.backgroundImageSrc})`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
                   }"
                 >
-                  <span class="preset-swatch-dot" :style="{ background: preset.swatch.accent }" />
-                  <div class="preset-swatch-lines">
-                    <span class="preset-swatch-line" :style="{ background: preset.swatch.text }" />
-                    <span class="preset-swatch-line short" :style="{ background: preset.swatch.text }" />
+                  <span v-if="panelState.panelConfig.cardSurface === preset.id" class="leon-selected-check" role="img" :aria-label="$t('apps.baseSettings.currentSurface')" :title="$t('apps.baseSettings.currentSurface')">
+                    <SvgIcon icon="lucide:check" class="text-[10px]" />
+                  </span>
+                  <div
+                    class="preset-swatch-card"
+                    :style="{
+                      background: preset.swatch.card,
+                      borderColor: preset.swatch.border,
+                    }"
+                  >
+                    <span class="preset-swatch-dot" :style="{ background: preset.swatch.accent }" />
+                    <div class="preset-swatch-lines">
+                      <span class="preset-swatch-line" :style="{ background: preset.swatch.text }" />
+                      <span class="preset-swatch-line short" :style="{ background: preset.swatch.text }" />
+                    </div>
                   </div>
+                </div>
+
+                <div class="flex items-center justify-between gap-1 mt-1.5">
+                  <span class="font-semibold text-xs truncate">{{ $t(preset.nameKey) }}</span>
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5 mt-1.5">
+                  <NButton
+                    size="tiny"
+                    secondary
+                    :disabled="!isEditable"
+                    :aria-label="`${$t('apps.baseSettings.presets.preview')} ${$t(preset.nameKey)}`"
+                    :data-testid="`preset-preview-${preset.id}`"
+                    @click="previewPreset(preset.id)"
+                  >
+                    {{ $t('apps.baseSettings.presets.preview') }}
+                  </NButton>
+                  <NButton
+                    size="tiny"
+                    type="primary"
+                    :disabled="!isEditable"
+                    :aria-label="`${$t('apps.leonStudio.modular.applyShort')} ${$t(preset.nameKey)}`"
+                    :data-testid="`preset-apply-${preset.id}`"
+                    @click="applyPreset(preset.id)"
+                  >
+                    {{ $t('apps.leonStudio.modular.applyShort') }}
+                  </NButton>
+                </div>
+              </div>
+            </div>
+          </NCard>
+
+          <NCard v-else-if="activeSection === 'wallpaper'" size="small" data-section="wallpaper">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div class="leon-mod-title">
+                <SvgIcon icon="lucide:wallpaper" class="text-[14px] opacity-80" />
+                <span>{{ $t('apps.leonStudio.modular.navWallpaper') }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <NUpload v-bind="wallpaperUpload" :disabled="!isEditable">
+                  <NButton size="tiny" secondary :disabled="!isEditable" data-testid="upload-wallpaper-btn">
+                    <template #icon>
+                      <SvgIcon icon="lucide:upload" class="text-[12px]" />
+                    </template>
+                    {{ $t('apps.leonStudio.modular.uploadShort') }}
+                  </NButton>
+                </NUpload>
+                <NButton size="tiny" secondary :disabled="!isEditable" data-testid="open-own-wallpapers" @click="showOwnWallpapers = true">
+                  <template #icon>
+                    <SvgIcon icon="lucide:image" class="text-[12px]" />
+                  </template>
+                  {{ $t('apps.leonStudio.modular.ownGalleryShort') }}
+                </NButton>
+                <NButton size="tiny" secondary :disabled="!isEditable" data-testid="open-public-wallpapers" @click="showPublicWallpapers = true">
+                  <template #icon>
+                    <SvgIcon icon="lucide:images" class="text-[12px]" />
+                  </template>
+                  {{ $t('apps.leonStudio.modular.publicGalleryShort') }}
+                </NButton>
+                <NButton
+                  size="tiny"
+                  :type="showWallpaperInput ? 'primary' : 'default'"
+                  secondary
+                  :disabled="!isEditable"
+                  :aria-expanded="showWallpaperInput"
+                  @click="showWallpaperInput = !showWallpaperInput"
+                >
+                  URL
+                </NButton>
+              </div>
+            </div>
+
+            <div v-if="showWallpaperInput" class="mt-2">
+              <NInput
+                :value="panelState.panelConfig.backgroundImageSrc"
+                type="text"
+                size="small"
+                clearable
+                :disabled="!isEditable"
+                data-testid="wallpaper-url-input"
+                :input-props="{ 'aria-label': $t('apps.baseSettings.customImageAddress') }"
+                placeholder="https://... /assets/..."
+                @update:value="handleWallpaperUrlInput"
+              />
+            </div>
+
+            <div class="tune-grid mt-3">
+              <AppearanceRange v-model:value="panelState.panelConfig.backgroundBlur" :disabled="!isEditable" :label="$t('apps.baseSettings.vague')" :max="20" suffix="px" />
+              <AppearanceRange v-model:value="panelState.panelConfig.backgroundMaskNumber" :disabled="!isEditable" :label="$t('apps.baseSettings.mask')" :max="1" :step="0.05" suffix="%" />
+              <div v-if="customWallpaper" class="flex flex-wrap items-center gap-1.5">
+                <span class="text-xs">{{ $t('apps.baseSettings.wallpaperTone') }}</span>
+                <button
+                  type="button"
+                  class="leon-mod-chip"
+                  :class="{ 'is-active': displayedWallpaperTone === 'dark' }"
+                  :aria-pressed="displayedWallpaperTone === 'dark'"
+                  :disabled="!isEditable"
+                  data-testid="wallpaper-tone-dark"
+                  @click="setWallpaperTone('dark')"
+                >
+                  {{ $t('apps.leonStudio.modular.toneDarkShort') }}
+                </button>
+                <button
+                  type="button"
+                  class="leon-mod-chip"
+                  :class="{ 'is-active': displayedWallpaperTone === 'light' }"
+                  :aria-pressed="displayedWallpaperTone === 'light'"
+                  :disabled="!isEditable"
+                  data-testid="wallpaper-tone-light"
+                  @click="setWallpaperTone('light')"
+                >
+                  {{ $t('apps.leonStudio.modular.toneLightShort') }}
+                </button>
+              </div>
+              <label class="flex items-center justify-end gap-2 text-xs">
+                <span class="opacity-80">{{ $t('apps.leonStudio.fxGridOverlay') }}</span>
+                <NSwitch :disabled="!studioStore.loaded" :value="studioStore.config.effects.gridOverlay" :aria-label="$t('apps.leonStudio.fxGridOverlay')" size="small" @update:value="handleGridOverlayChange" />
+              </label>
+            </div>
+
+            <NModal v-model:show="showOwnWallpapers" preset="card" :title="$t('apps.ownGallery.title')" style="width: min(720px, 96vw);">
+              <OwnGallery v-if="showOwnWallpapers" selectable @select="useOwnWallpaper" />
+            </NModal>
+            <NModal v-model:show="showPublicWallpapers" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(720px, 96vw);">
+              <PublicGallery v-if="showPublicWallpapers" locked-category="wallpaper" selectable @select="usePublicWallpaper" />
+            </NModal>
+          </NCard>
+
+          <div v-else-if="activeSection === 'cards'" class="space-y-3">
+            <NCard size="small" data-section="card" data-testid="card-style-settings">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="leon-mod-title">
+                  <SvgIcon icon="lucide:layout-grid" class="text-[14px] opacity-80" />
+                  <span>{{ $t('apps.leonStudio.modular.navCard') }}</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    v-for="color in quickAccentColors"
+                    :key="color"
+                    type="button"
+                    class="leon-color-dot"
+                    :aria-label="`${$t('apps.baseSettings.cardAccentColor')} ${color}`"
+                    :class="{ 'is-active': panelState.panelConfig.cardAccentColor === color }"
+                    :aria-pressed="panelState.panelConfig.cardAccentColor === color"
+                    :style="{ backgroundColor: color }"
+                    :title="color"
+                    :disabled="!isEditable"
+                    @click="selectAccentColor(color)"
+                  />
+                  <NButton size="tiny" secondary :aria-expanded="showColorFineTune" @click="showColorFineTune = !showColorFineTune">
+                    {{ $t('apps.leonStudio.modular.fineTuneShort') }}
+                  </NButton>
                 </div>
               </div>
 
-              <div class="flex items-center justify-between gap-1 mt-1.5">
-                <span class="font-semibold text-xs truncate">{{ $t(preset.nameKey) }}</span>
+              <div class="tune-grid">
+                <AppearanceRange v-model:value="panelState.panelConfig.cardBorderRadius" :disabled="!isEditable" :label="$t('apps.baseSettings.cardRadius')" :max="24" suffix="px" />
+                <AppearanceRange v-model:value="panelState.panelConfig.cardBlur" :disabled="!isEditable" :label="$t('apps.baseSettings.cardBlur')" :step="2" :max="24" suffix="px" />
+              </div>
+              <div v-if="showColorFineTune" class="color-fields mt-2.5 pt-2.5 border-t border-slate-300/40 dark:border-zinc-700/60 tune-grid">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardBackgroundColor') }}</span>
+                  <NColorPicker
+                    v-model:value="panelState.panelConfig.cardBackgroundColor"
+                    :aria-label="$t('apps.baseSettings.cardBackgroundColor')"
+                    v-bind="colorTrigger('cardBackgroundColor')"
+                    :disabled="!isEditable"
+                    :show-alpha="true"
+                    size="small"
+                    :modes="['rgb', 'hex']"
+                  />
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardAccentColor') }}</span>
+                  <NColorPicker
+                    v-model:value="panelState.panelConfig.cardAccentColor"
+                    :aria-label="$t('apps.baseSettings.cardAccentColor')"
+                    v-bind="colorTrigger('cardAccentColor')"
+                    :disabled="!isEditable"
+                    :show-alpha="false"
+                    size="small"
+                    :modes="['hex']"
+                  />
+                </div>
+              </div>
+            </NCard>
+
+            <NCard size="small" data-section="icon">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="leon-mod-title">
+                  <SvgIcon icon="lucide:boxes" class="text-[14px] opacity-80" />
+                  <span>{{ $t('apps.leonStudio.modular.navIcon') }}</span>
+                </div>
+              </div>
+              <div class="space-y-3">
+                <div class="choice-grid">
+                  <button
+                    v-for="shape in ICON_SHAPE_OPTIONS"
+                    :key="shape.id"
+                    type="button"
+                    class="leon-visual-tile is-centered"
+                    :class="{ 'is-active': studioStore.config.modular.iconShape === shape.id }"
+                    :aria-pressed="studioStore.config.modular.iconShape === shape.id"
+                    :title="$t(shape.descKey)"
+                    :disabled="!studioStore.loaded"
+                    :data-testid="`modular-shape-${shape.id}`"
+                    @click="selectIconShape(shape.id)"
+                  >
+                    <span class="leon-shape-glyph-lg" :class="`is-${shape.id}`" />
+                    <span class="text-[11px] font-semibold truncate">{{ $t(shape.nameKey) }}</span>
+                  </button>
+                </div>
+
+                <div class="choice-grid">
+                  <button
+                    v-for="tone in ICON_TONE_OPTIONS"
+                    :key="tone.id"
+                    type="button"
+                    class="leon-visual-tile is-centered"
+                    :class="{ 'is-active': studioStore.config.modular.iconToneFilter === tone.id }"
+                    :aria-pressed="studioStore.config.modular.iconToneFilter === tone.id"
+                    :title="$t(tone.descKey)"
+                    :disabled="!studioStore.loaded || !isEditable"
+                    :data-testid="`modular-tone-${tone.id}`"
+                    @click="selectIconTone(tone.id)"
+                  >
+                    <span class="leon-tone-sample-icon" :class="`is-${tone.id}`">
+                      <SvgIcon icon="lucide:sparkles" class="text-[14px] text-white" />
+                    </span>
+                    <span class="text-[11px] font-semibold truncate">{{ $t(tone.nameKey) }}</span>
+                  </button>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="badge in iconBadgeOptions"
+                      :key="badge.id"
+                      type="button"
+                      class="leon-mod-chip"
+                      :class="{ 'is-active': (panelState.panelConfig.iconBadgeStyle || 'precision') === badge.id }"
+                      :aria-pressed="(panelState.panelConfig.iconBadgeStyle || 'precision') === badge.id"
+                      :disabled="!isEditable"
+                      @click="selectIconBadge(badge.id)"
+                    >
+                      {{ $t(badge.labelKey) }}
+                    </button>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[11px] opacity-70">{{ $t('common.textColor') }}</span>
+                    <NColorPicker
+                      v-model:value="panelState.panelConfig.iconTextColor"
+                      :aria-label="$t('common.textColor')"
+                      v-bind="colorTrigger('iconTextColor')"
+                      :disabled="!isEditable"
+                      style="width: 72px;"
+                      :show-alpha="false"
+                      size="small"
+                      :modes="['hex']"
+                    />
+                  </div>
+                </div>
+              </div>
+            </NCard>
+          </div>
+
+          <div v-else-if="activeSection === 'effects'" class="space-y-3">
+            <NCard size="small" data-section="font-cursor">
+              <div class="leon-mod-title mb-2">
+                <SvgIcon icon="lucide:book-open" class="text-[14px] opacity-80" />
+                <span>{{ $t('apps.leonStudio.modular.fontTitle') }}</span>
               </div>
 
-              <div class="grid grid-cols-2 gap-1.5 mt-1.5">
-                <NButton
-                  size="tiny"
-                  secondary
-                  :disabled="!isEditable"
-                  :data-testid="`preset-preview-${preset.id}`"
-                  @click="previewPreset(preset.id)"
-                >
-                  {{ $t('apps.baseSettings.presets.preview') }}
-                </NButton>
-                <NButton
-                  size="tiny"
-                  type="primary"
-                  :disabled="!isEditable"
-                  :data-testid="`preset-apply-${preset.id}`"
-                  @click="applyPreset(preset.id)"
-                >
-                  {{ $t('apps.leonStudio.modular.applyShort') }}
-                </NButton>
-              </div>
-            </div>
-          </div>
-        </NCard>
-
-        <!-- 2. 画布壁纸（10 枚真实缩略图 + 一行紧凑工具条） -->
-        <NCard size="small" data-section="wallpaper">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div class="leon-mod-title">
-              <SvgIcon icon="lucide:wallpaper" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.navWallpaper') }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <NUpload v-bind="wallpaperUpload" :disabled="!isEditable">
-                <NButton size="tiny" secondary :disabled="!isEditable" data-testid="upload-wallpaper-btn">
-                  <template #icon>
-                    <SvgIcon icon="lucide:upload" class="text-[12px]" />
-                  </template>
-                  {{ $t('apps.leonStudio.modular.uploadShort') }}
-                </NButton>
-              </NUpload>
-              <NButton size="tiny" secondary :disabled="!isEditable" data-testid="open-own-wallpapers" @click="showOwnWallpapers = true">
-                <template #icon>
-                  <SvgIcon icon="lucide:image" class="text-[12px]" />
-                </template>
-                {{ $t('apps.leonStudio.modular.ownGalleryShort') }}
-              </NButton>
-              <NButton size="tiny" secondary :disabled="!isEditable" data-testid="open-public-wallpapers" @click="showPublicWallpapers = true">
-                <template #icon>
-                  <SvgIcon icon="lucide:images" class="text-[12px]" />
-                </template>
-                {{ $t('apps.leonStudio.modular.publicGalleryShort') }}
-              </NButton>
-              <NButton
-                size="tiny"
-                :type="showWallpaperInput ? 'primary' : 'default'"
-                secondary
-                :disabled="!isEditable"
-                @click="showWallpaperInput = !showWallpaperInput"
-              >
-                URL
-              </NButton>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <button
-              v-for="preset in presetList"
-              :key="`wall-${preset.id}`"
-              type="button"
-              class="leon-swatch-tile"
-              :class="{ 'is-active': panelState.panelConfig.backgroundImageSrc === preset.wallpaper.backgroundImageSrc }"
-              :disabled="!isEditable"
-              @click="applyWallpaperOnly(preset.id)"
-            >
-              <div
-                class="leon-wall-swatch"
-                :style="{
-                  backgroundColor: preset.swatch.canvas,
-                  backgroundImage: `url(${preset.wallpaper.backgroundImageSrc})`,
-                }"
-              >
-                <span v-if="panelState.panelConfig.backgroundImageSrc === preset.wallpaper.backgroundImageSrc" class="leon-selected-check" aria-hidden="true">
-                  <SvgIcon icon="lucide:check" class="text-[10px]" />
-                </span>
-                <span class="leon-wall-label">{{ $t(preset.nameKey) }}</span>
-              </div>
-            </button>
-          </div>
-
-          <div v-if="showWallpaperInput" class="mt-2">
-            <NInput
-              :value="panelState.panelConfig.backgroundImageSrc"
-              type="text"
-              size="small"
-              clearable
-              :disabled="!isEditable"
-              data-testid="wallpaper-url-input"
-              placeholder="https://... /assets/..."
-              @update:value="handleWallpaperUrlInput"
-            />
-          </div>
-
-          <div class="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.vague') }}</span>
-              <NSlider v-model:value="panelState.panelConfig.backgroundBlur" class="flex-1" :step="1" :min="0" :max="20" />
-              <span class="text-[11px] font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.backgroundBlur ?? 0 }}</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.mask') }}</span>
-              <NSlider v-model:value="panelState.panelConfig.backgroundMaskNumber" class="flex-1" :step="0.05" :min="0" :max="1" />
-              <span class="text-[11px] font-mono opacity-75 w-8 text-right">{{ Math.round((panelState.panelConfig.backgroundMaskNumber ?? 0) * 100) }}%</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                class="leon-mod-chip"
-                :class="{ 'is-active': displayedWallpaperTone === 'dark' }"
-                :disabled="!isEditable"
-                data-testid="wallpaper-tone-dark"
-                @click="setWallpaperTone('dark')"
-              >
-                {{ $t('apps.leonStudio.modular.toneDarkShort') }}
-              </button>
-              <button
-                type="button"
-                class="leon-mod-chip"
-                :class="{ 'is-active': displayedWallpaperTone === 'light' }"
-                :disabled="!isEditable"
-                data-testid="wallpaper-tone-light"
-                @click="setWallpaperTone('light')"
-              >
-                {{ $t('apps.leonStudio.modular.toneLightShort') }}
-              </button>
-            </div>
-            <label class="flex items-center justify-end gap-2 text-xs">
-              <span class="opacity-80">{{ $t('apps.leonStudio.fxGridOverlay') }}</span>
-              <NSwitch :value="studioStore.config.effects.gridOverlay" size="small" @update:value="handleGridOverlayChange" />
-            </label>
-          </div>
-
-          <NModal v-model:show="showOwnWallpapers" preset="card" :title="$t('apps.ownGallery.title')" style="width: min(720px, 96vw);">
-            <OwnGallery v-if="showOwnWallpapers" selectable @select="useOwnWallpaper" />
-          </NModal>
-          <NModal v-model:show="showPublicWallpapers" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(720px, 96vw);">
-            <PublicGallery v-if="showPublicWallpapers" locked-category="wallpaper" selectable @select="usePublicWallpaper" />
-          </NModal>
-        </NCard>
-
-        <!-- 3. 卡片材质与快捷色点 -->
-        <NCard size="small" data-section="card" data-testid="card-style-settings">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div class="leon-mod-title">
-              <SvgIcon icon="lucide:layout-grid" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.navCard') }}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button
-                v-for="color in quickAccentColors"
-                :key="color"
-                type="button"
-                class="leon-color-dot"
-                :class="{ 'is-active': panelState.panelConfig.cardAccentColor === color }"
-                :style="{ backgroundColor: color }"
-                :title="color"
-                :disabled="!isEditable"
-                @click="selectAccentColor(color)"
-              />
-              <NButton size="tiny" secondary @click="showColorFineTune = !showColorFineTune">
-                {{ $t('apps.leonStudio.modular.fineTuneShort') }}
-              </NButton>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <button
-              v-for="preset in presetList"
-              :key="`surface-${preset.id}`"
-              type="button"
-              class="leon-swatch-tile"
-              :class="{ 'is-active': panelState.panelConfig.cardSurface === preset.id }"
-              :disabled="!isEditable"
-              @click="handleCardSurfaceSelect(preset.id)"
-            >
-              <div
-                class="leon-surface-swatch"
-                :style="{
-                  background: preset.swatch.card,
-                  borderColor: preset.swatch.border,
-                  color: preset.swatch.text,
-                }"
-              >
-                <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="{ background: preset.swatch.accent }" />
-                <span class="text-[11px] font-semibold truncate">{{ $t(preset.nameKey) }}</span>
-              </div>
-            </button>
-          </div>
-
-          <div class="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardRadius') }}</span>
-              <NSlider v-model:value="panelState.panelConfig.cardBorderRadius" class="flex-1" :step="1" :min="0" :max="24" />
-              <span class="text-[11px] font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.cardBorderRadius ?? 14 }}px</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardBlur') }}</span>
-              <NSlider v-model:value="panelState.panelConfig.cardBlur" class="flex-1" :step="2" :min="0" :max="24" />
-              <span class="text-[11px] font-mono opacity-75 w-8 text-right">{{ panelState.panelConfig.cardBlur ?? 0 }}px</span>
-            </div>
-          </div>
-
-          <div v-if="showColorFineTune" class="mt-2.5 pt-2.5 border-t border-slate-300/40 dark:border-zinc-700/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardBackgroundColor') }}</span>
-              <NColorPicker
-                v-model:value="panelState.panelConfig.cardBackgroundColor"
-                :show-alpha="true"
-                size="small"
-                :modes="['rgb', 'hex']"
-              />
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs opacity-75 shrink-0">{{ $t('apps.baseSettings.cardAccentColor') }}</span>
-              <NColorPicker
-                v-model:value="panelState.panelConfig.cardAccentColor"
-                :show-alpha="false"
-                size="small"
-                :modes="['hex']"
-              />
-            </div>
-          </div>
-        </NCard>
-
-        <!-- 4. 图标外观（全图形对比：视图线框 · 形状轮廓 · 真实彩色图标滤镜对比） -->
-        <NCard size="small" data-section="icon">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div class="leon-mod-title">
-              <SvgIcon icon="lucide:boxes" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.navIcon') }}</span>
-            </div>
-            <div class="flex items-center gap-2 text-xs">
-              <label v-if="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.info" class="flex items-center gap-1.5">
-                <span class="opacity-75">{{ $t('apps.baseSettings.hideDescription') }}</span>
-                <NSwitch v-model:value="panelState.panelConfig.iconTextInfoHideDescription" size="small" />
-              </label>
-              <label v-else-if="panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.icon" class="flex items-center gap-1.5">
-                <span class="opacity-75">{{ $t('apps.baseSettings.hideTitle') }}</span>
-                <NSwitch v-model:value="panelState.panelConfig.iconTextIconHideTitle" size="small" />
-              </label>
-            </div>
-          </div>
-
-          <div class="space-y-3">
-            <!-- 4.1 卡片视图线框 + 容器胶囊 -->
-            <div class="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                class="leon-visual-tile"
-                :class="{ 'is-active': panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.info }"
-                :disabled="!isEditable"
-                data-testid="icon-view-info"
-                @click="setIconStyleView(PanelPanelConfigStyleEnum.info)"
-              >
-                <span class="leon-wireframe-info" aria-hidden="true">
-                  <span class="wf-sq" />
-                  <span class="wf-lines"><i /><i class="short" /></span>
-                </span>
-                <span class="text-xs font-semibold">{{ $t('apps.baseSettings.detailIcon') }}</span>
-              </button>
-
-              <button
-                type="button"
-                class="leon-visual-tile"
-                :class="{ 'is-active': panelState.panelConfig.iconStyle === PanelPanelConfigStyleEnum.icon }"
-                :disabled="!isEditable"
-                data-testid="icon-view-small"
-                @click="setIconStyleView(PanelPanelConfigStyleEnum.icon)"
-              >
-                <span class="leon-wireframe-small" aria-hidden="true">
-                  <span class="wf-sq" />
-                  <i />
-                </span>
-                <span class="text-xs font-semibold">{{ $t('apps.baseSettings.smallIcon') }}</span>
-              </button>
-            </div>
-
-            <!-- 4.2 几何形状（4 枚大号图形卡片） -->
-            <div class="grid grid-cols-4 gap-2">
-              <button
-                v-for="shape in ICON_SHAPE_OPTIONS"
-                :key="shape.id"
-                type="button"
-                class="leon-visual-tile is-centered"
-                :class="{ 'is-active': studioStore.config.modular.iconShape === shape.id }"
-                :title="$t(shape.descKey)"
-                :data-testid="`modular-shape-${shape.id}`"
-                @click="selectIconShape(shape.id)"
-              >
-                <span class="leon-shape-glyph-lg" :class="`is-${shape.id}`" />
-                <span class="text-[11px] font-semibold truncate">{{ $t(shape.nameKey) }}</span>
-              </button>
-            </div>
-
-            <!-- 4.3 色彩滤镜（真实彩色图标缩略对比，一眼看出区别） -->
-            <div class="grid grid-cols-4 gap-2">
-              <button
-                v-for="tone in ICON_TONE_OPTIONS"
-                :key="tone.id"
-                type="button"
-                class="leon-visual-tile is-centered"
-                :class="{ 'is-active': studioStore.config.modular.iconToneFilter === tone.id }"
-                :title="$t(tone.descKey)"
-                :data-testid="`modular-tone-${tone.id}`"
-                @click="selectIconTone(tone.id)"
-              >
-                <span class="leon-tone-sample-icon" :class="`is-${tone.id}`">
-                  <SvgIcon icon="lucide:sparkles" class="text-[14px] text-white" />
-                </span>
-                <span class="text-[11px] font-semibold truncate">{{ $t(tone.nameKey) }}</span>
-              </button>
-            </div>
-
-            <!-- 4.4 容器样式胶囊 + 图标文字色 -->
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div class="flex flex-wrap gap-1.5">
+              <div class="choice-grid mb-3.5">
                 <button
-                  v-for="badge in iconBadgeOptions"
-                  :key="badge.id"
+                  v-for="font in fontPresetList"
+                  :key="font.id"
                   type="button"
-                  class="leon-mod-chip"
-                  :class="{ 'is-active': (panelState.panelConfig.iconBadgeStyle || 'precision') === badge.id }"
-                  :disabled="!isEditable"
-                  @click="selectIconBadge(badge.id)"
+                  class="leon-visual-tile is-centered"
+                  :class="{ 'is-active': studioStore.config.modular.fontPreset === font.id }"
+                  :aria-pressed="studioStore.config.modular.fontPreset === font.id"
+                  :disabled="!studioStore.loaded"
+                  :data-testid="`modular-font-${font.id}`"
+                  @click="selectFontPreset(font.id)"
                 >
-                  {{ $t(badge.labelKey) }}
+                  <span
+                    class="text-base font-bold leading-tight"
+                    :style="{ fontFamily: font.fontFamily, letterSpacing: font.letterSpacing }"
+                  >
+                    {{ $t('apps.baseSettings.fontSample') }}
+                  </span>
+                  <span class="text-[11px] opacity-75 truncate">{{ $t(font.nameKey) }}</span>
                 </button>
               </div>
-              <div class="flex items-center gap-1.5">
-                <span class="text-[11px] opacity-70">{{ $t('common.textColor') }}</span>
-                <NColorPicker
-                  v-model:value="panelState.panelConfig.iconTextColor"
-                  style="width: 72px;"
-                  :show-alpha="false"
-                  size="small"
-                  :modes="['hex']"
-                />
+
+              <div class="pt-3 border-t border-slate-300/40 dark:border-zinc-700/60">
+                <div class="leon-mod-title mb-2">
+                  <SvgIcon icon="lucide:compass" class="text-[14px] opacity-80" />
+                  <span>{{ $t('apps.leonStudio.modular.cursorTitleShort') }}</span>
+                </div>
+
+                <div class="choice-grid">
+                  <button
+                    v-for="opt in CURSOR_PRESET_OPTIONS"
+                    :key="opt.id"
+                    type="button"
+                    class="leon-visual-tile is-centered"
+                    :class="{ 'is-active': studioStore.config.modular.cursorPreset === opt.id }"
+                    :aria-pressed="studioStore.config.modular.cursorPreset === opt.id"
+                    :style="cursorPreviewStyle(opt.id, opt.previewSvgUri)"
+                    :title="$t(opt.descKey)"
+                    :disabled="!studioStore.loaded"
+                    :data-testid="`modular-cursor-${opt.id}`"
+                    @click="selectCursorPreset(opt.id)"
+                  >
+                    <span class="leon-cursor-svg-box">
+                      <img :src="opt.previewSvgUri" width="24" height="24" alt="" class="block select-none">
+                    </span>
+                    <span class="text-[11px] font-semibold truncate">{{ $t(opt.nameKey) }}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        </NCard>
+            </NCard>
 
-        <!-- 5. 字体排版与硬件级指针（悬停指针卡片直接局部试用指针手感） -->
-        <NCard size="small" data-section="font-cursor">
-          <div class="leon-mod-title mb-2">
-            <SvgIcon icon="lucide:book-open" class="text-[14px] opacity-80" />
-            <span>{{ $t('apps.leonStudio.modular.fontTitle') }}</span>
-          </div>
+            <NCard size="small" data-section="hover-fx">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="leon-mod-title">
+                  <SvgIcon icon="lucide:sparkles" class="text-[14px] opacity-80" />
+                  <span>{{ $t('apps.leonStudio.modular.navHoverFx') }}</span>
+                </div>
+                <label class="flex items-center gap-2 text-xs">
+                  <span class="opacity-80">{{ $t('apps.leonStudio.fxReduceMotion') }}</span>
+                  <NSwitch :disabled="!studioStore.loaded" :value="studioStore.config.effects.reduceMotion" :aria-label="$t('apps.leonStudio.fxReduceMotion')" size="small" @update:value="handleReduceMotionChange" />
+                </label>
+              </div>
 
-          <div class="grid grid-cols-3 gap-2 mb-3.5">
-            <button
-              v-for="font in fontPresetList"
-              :key="font.id"
-              type="button"
-              class="leon-visual-tile is-centered"
-              :class="{ 'is-active': studioStore.config.modular.fontPreset === font.id }"
-              :data-testid="`modular-font-${font.id}`"
-              @click="selectFontPreset(font.id)"
-            >
-              <span
-                class="text-base font-bold leading-tight"
-                :style="{ fontFamily: font.fontFamily, letterSpacing: font.letterSpacing }"
-              >
-                Aa 导航
-              </span>
-              <span class="text-[11px] opacity-75 truncate">{{ $t(font.nameKey) }}</span>
-            </button>
+              <div class="choice-grid">
+                <button
+                  v-for="opt in CARD_HOVER_EFFECT_OPTIONS"
+                  :key="opt.id"
+                  type="button"
+                  class="leon-fx-live-tile"
+                  :class="[`fx-preview-${opt.id}`, { 'is-active': studioStore.config.modular.cardHoverEffect === opt.id }]"
+                  :title="$t(opt.descKey)"
+                  :disabled="!studioStore.loaded"
+                  :aria-pressed="studioStore.config.modular.cardHoverEffect === opt.id"
+                  :data-testid="`modular-hover-${opt.id}`"
+                  @pointerenter="(e) => handleFxTilePointerMove(e, opt.id)"
+                  @pointermove="(e) => handleFxTilePointerMove(e, opt.id)"
+                  @pointerleave="resetCardPointerFx"
+                  @click="selectHoverFx(opt.id)"
+                >
+                  <span class="leon-fx-mini-card" aria-hidden="true">
+                    <i class="fx-dot" />
+                    <i class="fx-bar" />
+                  </span>
+                  <span class="text-xs font-semibold truncate relative z-10">{{ $t(opt.nameKey) }}</span>
+                </button>
+              </div>
+            </NCard>
           </div>
-
-          <div class="pt-3 border-t border-slate-300/40 dark:border-zinc-700/60">
-            <div class="leon-mod-title mb-2">
-              <SvgIcon icon="lucide:compass" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.cursorTitleShort') }}</span>
-            </div>
-
-            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
-              <button
-                v-for="opt in CURSOR_PRESET_OPTIONS"
-                :key="opt.id"
-                type="button"
-                class="leon-visual-tile is-centered"
-                :class="{ 'is-active': studioStore.config.modular.cursorPreset === opt.id }"
-                :style="cursorPreviewStyle(opt.id, opt.previewSvgUri)"
-                :title="$t(opt.descKey)"
-                :data-testid="`modular-cursor-${opt.id}`"
-                @click="selectCursorPreset(opt.id)"
-              >
-                <span class="leon-cursor-svg-box">
-                  <img :src="opt.previewSvgUri" width="24" height="24" alt="" class="block select-none">
-                </span>
-                <span class="text-[11px] font-semibold truncate">{{ $t(opt.nameKey) }}</span>
-              </button>
-            </div>
-          </div>
-        </NCard>
-
-        <!-- 6. 指针划过标签动效（每张选项卡片自身就是交互体验演示） -->
-        <NCard size="small" data-section="hover-fx">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div class="leon-mod-title">
-              <SvgIcon icon="lucide:sparkles" class="text-[14px] opacity-80" />
-              <span>{{ $t('apps.leonStudio.modular.navHoverFx') }}</span>
-            </div>
-            <label class="flex items-center gap-2 text-xs">
-              <span class="opacity-80">{{ $t('apps.leonStudio.fxReduceMotion') }}</span>
-              <NSwitch :value="studioStore.config.effects.reduceMotion" size="small" @update:value="handleReduceMotionChange" />
-            </label>
-          </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <button
-              v-for="opt in CARD_HOVER_EFFECT_OPTIONS"
-              :key="opt.id"
-              type="button"
-              class="leon-fx-live-tile"
-              :class="[`fx-preview-${opt.id}`, { 'is-active': studioStore.config.modular.cardHoverEffect === opt.id }]"
-              :title="$t(opt.descKey)"
-              :data-testid="`modular-hover-${opt.id}`"
-              @pointerenter="(e) => handleFxTilePointerMove(e, opt.id)"
-              @pointermove="(e) => handleFxTilePointerMove(e, opt.id)"
-              @pointerleave="resetCardPointerFx"
-              @click="selectHoverFx(opt.id)"
-            >
-              <span class="leon-fx-mini-card" aria-hidden="true">
-                <i class="fx-dot" />
-                <i class="fx-bar" />
-              </span>
-              <span class="text-xs font-semibold truncate relative z-10">{{ $t(opt.nameKey) }}</span>
-            </button>
-          </div>
-        </NCard>
-      </fieldset>
+        </div>
       </div>
       <span class="lp-scroll-edge is-top" :class="{ 'is-visible': styleScrollEdge.showTop.value }" aria-hidden="true" />
       <span class="lp-scroll-edge is-bottom" :class="{ 'is-visible': styleScrollEdge.showBottom.value }" aria-hidden="true" />
@@ -1355,15 +1364,19 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
       style="width: min(620px, 95vw);"
     >
       <div class="space-y-3">
+        <p class="text-sm">
+          {{ $t('apps.leonStudio.themeFileHint') }}
+        </p>
         <NInput
           v-model:value="themeJsonText"
           type="textarea"
-          :rows="12"
+          :rows="9"
+          :input-props="{ 'aria-label': $t(themeJsonMode === 'export' ? 'apps.leonStudio.exportThemeJson' : 'apps.leonStudio.importThemeJson') }"
           :readonly="themeJsonMode === 'export'"
           class="font-mono"
           :placeholder="$t('apps.leonStudio.importThemeJsonPlaceholder')"
         />
-        <div class="flex justify-end gap-2">
+        <div class="flex flex-wrap justify-end gap-2">
           <template v-if="themeJsonMode === 'export'">
             <NButton size="small" @click="copyThemeJson">
               {{ $t('apps.leonStudio.copyJson') }}
@@ -1394,6 +1407,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   flex-direction: column;
   overflow: hidden;
   gap: 8px;
+  container-type: inline-size;
 }
 
 .leon-pinned-dock {
@@ -1407,18 +1421,6 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   overflow-y: auto;
   padding-right: 2px;
   padding-bottom: 12px;
-}
-
-.leon-style-fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.leon-style-fieldset:disabled {
-  opacity: 0.65;
-  pointer-events: none;
 }
 
 .leon-sandbox-shell {
@@ -1442,26 +1444,21 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   padding: 9px 11px;
 }
 
-.leon-sandbox-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .leon-sandbox-toolbar {
-  gap: 6px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--lp-fill-quaternary, rgba(148, 163, 184, 0.10));
-  border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.22));
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  flex-wrap: wrap;
+  padding: 0.5em 0;
 }
 
-.leon-sandbox-toolbar :deep(.n-button) {
-  border-radius: 999px !important;
+.preview-toggle {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.25em 0.5em;
+  font-size: var(--lp-setting-size, 13px);
 }
 
 .leon-hover-demo-wrap {
@@ -1488,36 +1485,24 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 }
 
 .leon-section-nav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
   padding: 4px;
-  margin-top: 6px;
-  border-radius: 999px;
+  border-radius: 12px;
   background: var(--lp-fill-quaternary, rgba(116, 116, 128, 0.08));
   border: 1px solid var(--lp-separator-nonopaque, rgba(148, 163, 184, 0.2));
-  scrollbar-width: none;
 }
 
-.leon-section-nav::-webkit-scrollbar {
-  display: none;
-}
-
-.leon-section-nav-pill {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  font-size: 12px;
+.leon-section-nav-pill, .size-choices button {
+  padding: 0.4em 0.25em;
+  border-radius: 8px;
+  font-size: var(--lp-setting-size, 13px);
   font-weight: 500;
-  border: 1px solid transparent;
-  background: transparent;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
   color: inherit;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
 }
 
 .leon-section-nav-pill:hover,
@@ -1530,6 +1515,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   transform: scale(0.97);
 }
 
+.size-choices [aria-pressed='true'],
 .leon-section-nav-pill.is-active {
   background: var(--lp-segmented-active-bg, color-mix(in srgb, var(--leon-ui-primary, #0ea5e9) 15%, transparent));
   color: var(--lp-segmented-active-fg, var(--leon-ui-primary, #0ea5e9));
@@ -1539,7 +1525,7 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5em), 1fr));
   gap: 8px;
 }
 
@@ -1832,7 +1818,6 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
 }
 
 .leon-mod-chip:disabled,
-.leon-swatch-tile:disabled,
 .leon-visual-tile:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -2013,59 +1998,134 @@ function uploadCloud(silentSuccess = false): Promise<boolean> {
   box-shadow: 3px 3px 0 0 var(--leon-ui-primary, #0ea5e9);
 }
 
-.leon-swatch-tile {
-  padding: 0;
-  border-radius: 9px;
-  overflow: hidden;
-  border: 1.5px solid rgba(148, 163, 184, 0.25);
-  background: transparent;
-  cursor: pointer;
-  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
-  text-align: left;
+.leon-visual-studio :focus-visible {
+  outline: 2px solid var(--leon-ui-primary);
+  outline-offset: -2px;
 }
 
-.leon-swatch-tile:hover:not(:disabled),
-.leon-swatch-tile:focus-visible:not(:disabled) {
-  outline: none;
-  border-color: var(--leon-ui-primary, #0ea5e9);
-  transform: translateY(-1px);
-}
-
-.leon-swatch-tile.is-active {
-  border-color: var(--leon-ui-primary, #0ea5e9);
-  box-shadow: 0 0 0 1.5px var(--leon-ui-primary, #0ea5e9);
-}
-
-.leon-surface-swatch {
+.setting-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid;
-  border-radius: 7px;
-  margin: 2px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4em 0.8em;
+  margin: 0.5em 0;
 }
 
-.leon-wall-swatch {
-  position: relative;
-  height: 46px;
-  background-size: cover;
-  background-position: center;
-  display: flex;
-  align-items: flex-end;
-  padding: 4px 6px;
+.setting-row:last-child {
+  margin-bottom: 0;
 }
 
-.leon-wall-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: #ffffff;
-  background: rgba(9, 9, 11, 0.64);
-  padding: 1px 5px;
-  border-radius: 4px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.setting-row select, .size-choices {
+  width: min(100%, 16em);
+  padding: 0.28em;
+  background: var(--leon-ui-surface);
+  border: 1px solid var(--leon-ui-border);
+  border-radius: 10px;
+  font-size: var(--lp-setting-size, 13px);
+}
+
+.setting-row select {
+  height: 2.65em;
+  padding-inline: 0.65em;
+  color: inherit;
+}
+
+.size-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+html[lang="zh-CN"] .preset-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.1em), 1fr));
+}
+
+html[lang="en-US"] .size-choices {
+  min-width: min(100%, 13em);
+}
+
+.tune-grid, .choice-grid {
+  display: grid;
+  gap: 0.65em;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16em), 1fr));
+}
+
+.color-fields > div {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+@media (max-height: 540px) {
+  .leon-visual-studio {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .leon-visual-scroll {
+    overflow: visible;
+  }
+
+  .leon-pinned-dock {
+    margin-bottom: 8px;
+  }
+
+  :global(.n-modal:has(.leon-visual-studio) .n-color-picker-pallete) {
+    height: min(18vh, 80px);
+  }
+}
+
+.choice-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr));
+}
+
+.leon-visual-scroll .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+}
+
+@container (max-width: 550px) {
+  .leon-section-nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .size-choices button {
+    padding-inline: 0.1em;
+  }
+
+  .setting-row select, .size-choices {
+    width: min(100%, 12.5em);
+    flex: 1;
+    min-width: 8em;
+  }
+
+  .setting-row {
+    margin-block: 0.35em;
+    gap: 0.35em;
+  }
+
+  .leon-visual-tile {
+    padding: 0.55em 0.35em;
+    justify-content: center;
+    gap: 0.25em;
+    flex-wrap: wrap;
+  }
+  .leon-visual-scroll :deep(.n-card__content) {
+    padding: 10px;
+  }
+
+  html[lang="en-US"] [data-section="common"] .leon-visual-tile {
+    padding: 0.35em 0.2em;
+    gap: 0;
+  }
+
+  .leon-hover-demo-wrap + .leon-hover-demo-wrap {
+    display: none;
+  }
+  .leon-hover-demo-wrap {
+    grid-column: 1 / -1;
+  }
+  .leon-sandbox-inner {
+    padding: 5px;
+  }
 }
 </style>

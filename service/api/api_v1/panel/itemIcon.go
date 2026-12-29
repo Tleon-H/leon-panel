@@ -162,7 +162,18 @@ func (a *ItemIcon) AddMultiple(c *gin.Context) {
 		return
 	}
 
-	if err := global.Db.Create(&req).Error; err != nil {
+	// A successful response confirms every row in this batch. Roll back even
+	// when the driver silently skipped a row instead of returning an error.
+	if err := global.Db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Create(&req)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(req)) {
+			return errors.New("incomplete icon batch")
+		}
+		return nil
+	}); err != nil {
 		apiReturn.ErrorDatabase(c, err.Error())
 		return
 	}

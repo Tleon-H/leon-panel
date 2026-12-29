@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
+import { openApp, openApps, useLocalAssets } from './settings-nav.mjs'
 
 const require = createRequire(import.meta.url)
 const puppeteer = require('puppeteer-core')
@@ -62,32 +63,6 @@ async function login(page, account, secret) {
   await page.waitForFunction(() => location.hash === '#/' && document.body.innerText.includes('APP'), { timeout: 20000 })
 }
 
-async function openApps(page) {
-  const opened = await page.evaluate(() => document.body.innerText.includes('系统应用'))
-  if (!opened) {
-    const buttons = await page.$$('.fixed-element button')
-    await buttons[buttons.length - 1].click()
-    await page.waitForFunction(() => document.body.innerText.includes('系统应用'), { timeout: 10000 })
-  }
-}
-
-async function openApp(page, name) {
-  await openApps(page)
-  const visible = await page.evaluate(label => document.body.innerText.includes(label), name)
-  if (!visible) {
-    await page.evaluate(() => {
-      const header = [...document.querySelectorAll('div')].find(node => node.textContent?.trim() === '系统应用')
-      header?.click()
-    })
-    await page.waitForFunction(label => document.body.innerText.includes(label), { timeout: 10000 }, name)
-  }
-  await page.evaluate((label) => {
-    const target = [...document.querySelectorAll('span, div')].find(node => node.textContent?.trim() === label)
-    target?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  }, name)
-  await page.waitForFunction(label => document.body.innerText.includes(label), { timeout: 10000 }, name)
-}
-
 async function uploadFile(page, filePath) {
   const input = await page.waitForSelector('input[type=file]', { timeout: 10000 })
   const pending = page.waitForResponse(response => response.url().includes('/api/file/uploadImg') && response.request().method() === 'POST')
@@ -113,12 +88,12 @@ async function readToken(page) {
 async function searchFiles(page, keyword) {
   const input = await page.waitForSelector('[data-testid="file-name-search"] input')
   await input.click()
-  await page.keyboard.down('Control')
-  await page.keyboard.press('KeyA')
-  await page.keyboard.up('Control')
+  await input.evaluate(node => node.select())
   await page.keyboard.press('Backspace')
   if (keyword)
     await input.type(keyword)
+  if (await input.evaluate(node => node.value) !== keyword)
+    throw new Error('文件名搜索框没有正确清空或替换')
   await new Promise(resolve => setTimeout(resolve, 500))
 }
 
@@ -129,12 +104,13 @@ async function cardText(page, filename) {
 const browser = await puppeteer.launch({
   executablePath: chromePath,
   headless: 'new',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--lang=zh-CN'],
+  args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
   defaultViewport: { width: 1280, height: 800 },
 })
 
 try {
   const page = await browser.newPage()
+  await useLocalAssets(page, baseUrl)
   page.setDefaultTimeout(20000)
   await login(page, username, password)
   note('管理员已登录')
@@ -177,7 +153,9 @@ try {
   await page.keyboard.press('Escape')
   await new Promise(resolve => setTimeout(resolve, 300))
 
-  await openApp(page, '风格设置')
+  await openApp(page, '外观与布局')
+  await page.waitForSelector('[data-testid=appearance-wallpaper]')
+  await page.click('[data-testid=appearance-wallpaper]')
   await page.waitForFunction(() => document.body.innerText.includes('壁纸'))
   await uploadFile(page, image('example-wallpaper.png'))
   note('壁纸入口上传完成')
@@ -261,7 +239,7 @@ try {
     const name = await page.$eval('.file-card', node => node.getAttribute('data-filename'))
     const opened = await page.evaluate((filename) => {
       const card = document.querySelector(`[data-filename="${filename}"]`)
-      const button = card?.querySelector('button.n-button--error-type')
+      const button = card?.querySelector('[data-testid=file-delete-one]')
       button?.click()
       return !!button
     }, name)
@@ -329,7 +307,7 @@ names = archive.namelist()
 if any(name.startswith("/") or ".." in name.split("/") for name in names):
     raise SystemExit("archive path escaped")
 manifest = json.loads(archive.read("manifest.json"))
-assert manifest["version"] == "0.7.3", manifest.get("version")
+assert manifest["version"] == "0.7.4", manifest.get("version")
 assert manifest["database"]["method"] == "sqlite-vacuum-into"
 assert manifest["database"]["integrity"] == "ok"
 assert manifest["database"]["included"] is True

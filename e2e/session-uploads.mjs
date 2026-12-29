@@ -25,6 +25,7 @@ const login = (user, remember = true) => envelope({ token: user.token, userInfo:
 async function changeAccount(page, logout) {
   await page.getByTestId('home-open-settings').click()
   if (logout) {
+    await page.locator('.leon-starter-nav-item').filter({ hasText: '我的信息' }).click()
     await page.getByText('退出登录', { exact: true }).click()
     await page.locator('.n-dialog').getByText('确定', { exact: true }).click()
   }
@@ -44,7 +45,8 @@ async function editor(page, icon) {
     return page.getByText('本地上传', { exact: true })
   }
   await page.getByTestId('home-open-settings').click()
-  await page.locator('.leon-starter-nav-item').filter({ hasText: '风格设置' }).click()
+  await page.locator('.leon-starter-nav-item').filter({ hasText: '外观与布局' }).click()
+  await page.getByTestId('appearance-wallpaper').click()
   await page.locator('[data-section="wallpaper"]').getByText('URL', { exact: true }).click()
   return page.getByTestId('upload-wallpaper-btn')
 }

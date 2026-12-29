@@ -102,6 +102,10 @@ export const MAX_DESKTOP_WIDGETS = 12
 export const MAX_TODO_ITEMS = 30
 export const MAX_COUNTDOWN_ENTRIES = 8
 
+export function canAddDesktopWidget(widgets: readonly DesktopWidgetItem[]) {
+  return widgets.length < MAX_DESKTOP_WIDGETS
+}
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export function formatIsoDateLocal(date: Date): string {
@@ -182,27 +186,28 @@ function clampHeight(value: unknown): number {
   return Math.min(720, Math.max(120, Math.round(num)))
 }
 
+// Limits apply when adding new entries. Existing lists may be longer and
+// include extension fields that must survive editing a different entry.
 function normalizeTodoItems(raw: unknown): DesktopTodoItem[] {
   if (!Array.isArray(raw))
     return []
   const list: DesktopTodoItem[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
-    if (list.length >= MAX_TODO_ITEMS)
-      break
     if (!entry || typeof entry !== 'object')
       continue
     const obj = entry as Record<string, unknown>
-    const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 140) : ''
-    if (!text)
+    const text = typeof obj.text === 'string' ? obj.text : ''
+    if (!text.trim())
       continue
     const id = (typeof obj.id === 'string' && obj.id.trim() !== '')
-      ? obj.id.trim().slice(0, 64)
+      ? obj.id
       : `todo-${list.length + 1}`
     if (seen.has(id))
       continue
     seen.add(id)
     list.push({
+      ...obj,
       id,
       text,
       done: Boolean(obj.done),
@@ -217,24 +222,22 @@ function normalizeCountdownEntries(raw: unknown): DesktopCountdownEntry[] {
   const list: DesktopCountdownEntry[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
-    if (list.length >= MAX_COUNTDOWN_ENTRIES)
-      break
     if (!entry || typeof entry !== 'object')
       continue
     const obj = entry as Record<string, unknown>
-    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 60) : ''
     const targetDate = normalizeIsoDate(obj.targetDate)
-    if (!label && !targetDate)
+    if (typeof obj.label !== 'string' && !targetDate)
       continue
     const id = (typeof obj.id === 'string' && obj.id.trim() !== '')
-      ? obj.id.trim().slice(0, 64)
+      ? obj.id
       : `cd-${list.length + 1}`
     if (seen.has(id))
       continue
     seen.add(id)
     list.push({
+      ...obj,
       id,
-      label: label || 'Renewal',
+      label: typeof obj.label === 'string' ? obj.label : 'Renewal',
       targetDate,
     })
   }
@@ -251,42 +254,45 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     : {}
 
   const effects: StudioEffectsConfig = {
+    ...rawEffects,
     gridOverlay: Boolean(rawEffects.gridOverlay),
     hardShadowHover: typeof rawEffects.hardShadowHover === 'boolean' ? rawEffects.hardShadowHover : defaults.effects.hardShadowHover,
     reduceMotion: Boolean(rawEffects.reduceMotion),
     enhancedClock: Boolean(rawEffects.enhancedClock),
-    clockGreeting: typeof rawEffects.clockGreeting === 'string' ? rawEffects.clockGreeting.slice(0, 80) : '',
+    clockGreeting: typeof rawEffects.clockGreeting === 'string' ? rawEffects.clockGreeting : '',
   }
 
-  const modular = normalizeModularStyleConfig(obj.modular)
+  const modular = {
+    ...((obj.modular && typeof obj.modular === 'object') ? obj.modular : {}),
+    ...normalizeModularStyleConfig(obj.modular),
+  }
 
   const widgets: DesktopWidgetItem[] = []
   if (Array.isArray(obj.widgets)) {
     const seen = new Set<string>()
     for (const entry of obj.widgets) {
-      if (widgets.length >= MAX_DESKTOP_WIDGETS)
-        break
       if (!entry || typeof entry !== 'object')
         continue
       const item = entry as Record<string, unknown>
       if (!isDesktopWidgetType(item.type))
         continue
       const rawId = (typeof item.id === 'string' && item.id.trim() !== '')
-        ? item.id.trim().slice(0, 64)
+        ? item.id
         : `widget-${widgets.length + 1}`
       if (seen.has(rawId))
         continue
       seen.add(rawId)
       const colSpan: 1 | 2 = item.colSpan === 2 ? 2 : 1
       const base: DesktopWidgetItem = {
+        ...item,
         id: rawId,
         type: item.type,
-        title: typeof item.title === 'string' ? item.title.slice(0, 60) : '',
+        title: typeof item.title === 'string' ? item.title : '',
         enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
         colSpan,
       }
       if (item.type === 'memo') {
-        base.content = typeof item.content === 'string' ? item.content.slice(0, 4000) : ''
+        base.content = typeof item.content === 'string' ? item.content : ''
       }
       else if (item.type === 'iframe') {
         base.url = sanitizeWidgetUrl(typeof item.url === 'string' ? item.url : '')
@@ -295,7 +301,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
       else if (item.type === 'clock') {
         base.showSeconds = typeof item.showSeconds === 'boolean' ? item.showSeconds : true
         base.use24Hour = typeof item.use24Hour === 'boolean' ? item.use24Hour : true
-        base.subtitle = typeof item.subtitle === 'string' ? item.subtitle.slice(0, 80) : ''
+        base.subtitle = typeof item.subtitle === 'string' ? item.subtitle : ''
       }
       else if (item.type === 'todo') {
         base.todoItems = normalizeTodoItems(item.todoItems)
@@ -307,7 +313,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     }
   }
 
-  return { effects, modular, widgets }
+  return { ...obj, effects, modular, widgets }
 }
 
 export function createDesktopWidget(type: DesktopWidgetType, idSeed = Date.now(), now = new Date()): DesktopWidgetItem {

@@ -1,23 +1,35 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
 import { NButton, NConfigProvider } from 'naive-ui'
 import { NaiveProvider } from '@/components/common'
 import { useLanguage } from '@/hooks/useLanguage'
 import { useTheme } from '@/hooks/useTheme'
 import { useAppStore, useAuthStore, useStudioStore } from '@/store'
+import { syncTextSize } from '@/store/modules/app/textSize'
 import { syncThemeAcrossTabs } from '@/store/modules/app/helper'
 
 const { theme, themeOverrides } = useTheme()
 const { language } = useLanguage()
 const studioStore = useStudioStore()
 const auth = useAuthStore()
-const stopThemeSync = syncThemeAcrossTabs(useAppStore())
+const app = useAppStore()
+const stopThemeSync = syncThemeAcrossTabs(app)
+const stopSizeSync = syncTextSize((size) => {
+  app.textSize = size
+})
+watch(() => app.textSize, (size) => {
+  if (size === 'standard')
+    delete document.documentElement.dataset.leonTextSize
+  else
+    document.documentElement.dataset.leonTextSize = size
+}, { immediate: true })
 
 function refreshSession() {
   window.location.reload()
 }
 
 onUnmounted(stopThemeSync)
+onUnmounted(stopSizeSync)
 
 onMounted(() => {
   studioStore.applyRuntimeModularStyle()

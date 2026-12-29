@@ -1,16 +1,15 @@
 import { defineStore } from 'pinia'
-import { defaultState, defaultStatePanelConfig, getLocalState, removeLocalState, setLocalState } from './helper'
+import { defaultStatePanelConfig, getLocalState, removeLocalState, setLocalState } from './helper'
 import { router } from '@/router'
 import { post } from '@/utils/request'
 import { useAuthStore } from '@/store/modules/auth'
-import { normalizeMaxWidth } from '@/utils/panel/maxWidth'
+import { getHomeSession } from '@/utils/auth/homeSession'
 import {
   applyAppearancePreset as buildPresetPanelConfig,
   createPanelCloudController,
-  mergeStoredPanelAppearance,
   normalizePanelAppearance,
 } from '@/utils/panel/appearance'
-import type { PanelSaveResult } from '@/utils/panel/appearance'
+import type { PanelSaveResult, PanelSaveState, PanelStyleUndo } from '@/utils/panel/appearance'
 
 function currentAuthOwnerId(): number | null {
   const authStore = useAuthStore()
@@ -20,43 +19,45 @@ function currentAuthOwnerId(): number | null {
   return (typeof id === 'number' && Number.isInteger(id) && id > 0) ? id : null
 }
 
-let activeStoreInstance: ReturnType<typeof usePanelState> | null = null
+// Keep the queue and its confirmed snapshots with the owning Pinia state.
+function createController(state: Panel.State) {
+  return createPanelCloudController<Panel.panelConfig>({
+    getState: () => state,
+    getToken: () => useAuthStore().token || '',
+    getUserId: currentAuthOwnerId,
+    createDefaultConfig: defaultStatePanelConfig,
+    getSessionGuard: () => getHomeSession()?.current,
+    fetchCloudConfig: sessionCurrent => post<Panel.userConfig>({
+      url: '/panel/userConfig/get',
+      sessionCurrent,
+    }),
+    pushCloudConfig: async (panel, sessionCurrent, change) => {
+      const result = await post<Panel.userConfig>({
+        url: '/panel/userConfig/set',
+        data: { panel, ...change },
+        sessionCurrent,
+      })
+      const actual = result?.data?.panel
+      if (result?.code === 0 && (!actual || typeof actual !== 'object' || Array.isArray(actual)))
+        return { code: -1 }
+      return result
+    },
+    onRecordState: confirmed => setLocalState({ ...state, panelConfig: confirmed }),
+  })
+}
 
-const cloudController = createPanelCloudController<Panel.panelConfig>({
-  getState: () => {
-    if (!activeStoreInstance)
-      activeStoreInstance = usePanelState()
-    return activeStoreInstance.$state
-  },
-  getToken: () => {
-    const authStore = useAuthStore()
-    return authStore.token || ''
-  },
-  getUserId: () => currentAuthOwnerId(),
-  createDefaultConfig: () => defaultStatePanelConfig(),
-  normalizeConfig: (raw, defaults) => {
-    const panel = mergeStoredPanelAppearance<Panel.panelConfig>(defaults, raw)
-    panel.maxWidth = normalizeMaxWidth(panel.maxWidth)
-    return panel
-  },
-  fetchCloudConfig: sessionCurrent => post<Panel.userConfig>({
-    url: '/panel/userConfig/get',
-    sessionCurrent,
-  }),
-  pushCloudConfig: (panel, sessionCurrent) => post({
-    url: '/panel/userConfig/set',
-    data: { panel },
-    sessionCurrent,
-  }),
-  onRecordState: () => {
-    if (!activeStoreInstance)
-      activeStoreInstance = usePanelState()
-    activeStoreInstance.recordState()
-  },
-})
+const controllers = new WeakMap<Panel.State, ReturnType<typeof createController>>()
+function controllerFor(state: Panel.State) {
+  let controller = controllers.get(state)
+  if (!controller) {
+    controller = createController(state)
+    controllers.set(state, controller)
+  }
+  return controller
+}
 
 export const usePanelState = defineStore('panel', {
-  state: (): Panel.State => getLocalState() || defaultState(),
+  state: () => ({ ...getLocalState(), panelSaveState: 'idle' as PanelSaveState }),
 
   getters: {
     isPreviewingAppearance(state): boolean {
@@ -64,8 +65,7 @@ export const usePanelState = defineStore('panel', {
     },
 
     isCloudConfigReady(state): boolean {
-      const authStore = useAuthStore()
-      return Boolean(authStore.token) && state.cloudConfigState === 'ready'
+      return state.cloudConfigState === 'ready' && state.ownerUserId != null && state.ownerUserId === currentAuthOwnerId()
     },
 
     activePanelConfig(state): Panel.panelConfig {
@@ -85,64 +85,68 @@ export const usePanelState = defineStore('panel', {
     },
 
     canMutatePanelConfig(): boolean {
-      activeStoreInstance = this
-      return cloudController.canEdit()
+      return controllerFor(this.$state).canEdit()
     },
 
     markPanelConfigSynced(config?: Panel.panelConfig) {
-      activeStoreInstance = this
-      cloudController.markSynced(config)
+      controllerFor(this.$state).markSynced(config)
     },
 
     startAppearancePreview(presetId: Panel.AppearancePresetId, scopes?: Partial<Panel.AppearancePresetScopes>): boolean {
-      activeStoreInstance = this
-      return cloudController.startPreview(presetId, scopes)
+      return controllerFor(this.$state).startPreview(presetId, scopes)
     },
 
     updateAppearancePreviewScopes(scopes: Partial<Panel.AppearancePresetScopes>): boolean {
-      activeStoreInstance = this
-      return cloudController.updatePreviewScopes(scopes)
+      return controllerFor(this.$state).updatePreviewScopes(scopes)
     },
 
     cancelAppearancePreview() {
-      activeStoreInstance = this
-      cloudController.cancelPreview()
+      controllerFor(this.$state).cancelPreview()
     },
 
     applyAppearancePreset(presetId: Panel.AppearancePresetId, scopes?: Partial<Panel.AppearancePresetScopes>): boolean {
-      activeStoreInstance = this
-      return cloudController.applyPreset(presetId, scopes)
+      return controllerFor(this.$state).applyPreset(presetId, scopes)
+    },
+
+    notePanelFields(keys: string[]) {
+      controllerFor(this.$state).notePanelFields(keys)
     },
 
     setWallpaperSource(backgroundImageSrc: string): boolean {
-      activeStoreInstance = this
-      return cloudController.setWallpaper(backgroundImageSrc)
+      return controllerFor(this.$state).setWallpaper(backgroundImageSrc)
     },
 
     setCardSurface(surface: Panel.CardSurfacePresetId): boolean {
-      activeStoreInstance = this
-      return cloudController.setCardSurface(surface)
+      return controllerFor(this.$state).setCardSurface(surface)
+    },
+
+    async saveAppearancePreview(presetId: Panel.AppearancePresetId, scopes?: Partial<Panel.AppearancePresetScopes>): Promise<PanelSaveResult> {
+      return controllerFor(this.$state).savePreview(presetId, scopes)
     },
 
     async savePanelConfigToCloud(): Promise<PanelSaveResult> {
-      activeStoreInstance = this
-      return cloudController.saveToCloud()
+      return controllerFor(this.$state).saveToCloud()
     },
 
     // 获取云端（搭建的服务器）的面板配置
     updatePanelConfigByCloud() {
-      activeStoreInstance = this
-      return cloudController.loadFromCloud()
+      return controllerFor(this.$state).loadFromCloud()
     },
 
     resetPanelConfig() {
-      activeStoreInstance = this
-      cloudController.resetRuntimeState()
+      controllerFor(this.$state).resetRuntimeState()
     },
 
     restoreDefaultPanelConfig(): boolean {
-      activeStoreInstance = this
-      return cloudController.resetToDefaults()
+      return controllerFor(this.$state).resetToDefaults()
+    },
+
+    captureStyleUndo(before: Panel.panelConfig, explicit: string[]): PanelStyleUndo {
+      return controllerFor(this.$state).captureStyleUndo(before, explicit)
+    },
+
+    restorePanelStyles(snapshot: Panel.panelConfig, undo?: PanelStyleUndo): boolean {
+      return controllerFor(this.$state).restoreStyles(snapshot, undo)
     },
 
     async reloadRoute(id?: number) {
@@ -155,8 +159,7 @@ export const usePanelState = defineStore('panel', {
     },
 
     removeState() {
-      activeStoreInstance = this
-      cloudController.clearForAccountSwitch()
+      controllerFor(this.$state).clearForAccountSwitch()
       removeLocalState()
     },
   },

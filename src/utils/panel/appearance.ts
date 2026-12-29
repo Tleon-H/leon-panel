@@ -1987,20 +1987,63 @@ export interface PanelCloudResponse<TConfig extends AppearancePanelConfig = Appe
   code: number
   msg?: string
   data?: {
+    userId?: number
     panel?: Partial<TConfig> | null
   } | null
 }
 
 export interface PanelSaveResult {
   ok: boolean
+  stylesOnly?: boolean
   stale?: boolean
   blocked?: boolean
   msg?: string
 }
 
+export type PanelSaveState = 'idle' | 'saving' | 'failed'
+
+// Keep this list in sync with the reset confirmation. Display toggles,
+// layout and unrelated settings must never be replaced by style defaults.
+const RESET_STYLE_KEYS: readonly (keyof LeonThemePackAppearance)[] = [
+  'backgroundImageSrc', 'backgroundBlur', 'backgroundMaskNumber', 'wallpaperTone',
+  'cardSurface', 'cardBackgroundColor', 'cardBorderColor', 'cardBlur', 'cardBorderRadius', 'cardAccentColor',
+  'iconStyle', 'iconBadgeStyle', 'iconMonochrome', 'iconTextColor',
+]
+
+// Ordinary edits can include preset visibility switches and imported layout.
+// Reset remains restricted to RESET_STYLE_KEYS.
+const STYLE_EDIT_KEYS: readonly (keyof LeonThemePackAppearance)[] = [
+  ...RESET_STYLE_KEYS, 'iconTextInfoHideDescription', 'iconTextIconHideTitle', 'layoutMode',
+]
+
+export interface PanelStyleUndo {
+  fields: (keyof LeonThemePackAppearance)[]
+  stored: Partial<AppearancePanelConfig>
+}
+
+export function presetFields(id: AppearancePresetId, scopes: AppearancePresetScopes) {
+  const preset = APPEARANCE_PRESETS[id]
+  return (['wallpaper', 'cardStyle', 'iconStyle'] as const)
+    .flatMap(section => scopes[section] ? Object.keys(preset[section]) : [])
+}
+
+export function copyStyleFields<T extends AppearancePanelConfig>(
+  base: T, styles: T, fields: readonly (keyof LeonThemePackAppearance)[] = RESET_STYLE_KEYS,
+): T {
+  const next = { ...base }
+  for (const key of fields as readonly (keyof T)[]) {
+    if (styles[key] === undefined)
+      delete next[key]
+    else
+      next[key] = styles[key]
+  }
+  return next
+}
+
 export interface PanelCloudTargetState<TConfig extends AppearancePanelConfig = AppearancePanelConfig> {
   panelConfig: TConfig
   lastSyncedPanelJson?: string
+  panelSaveState?: PanelSaveState
   cloudConfigState?: CloudConfigLoadState
   cloudConfigError?: string
   ownerUserId?: number | null
@@ -2012,17 +2055,20 @@ export interface PanelCloudSyncDeps<TConfig extends AppearancePanelConfig = Appe
   getState?: () => PanelCloudTargetState<TConfig>
   getToken: () => string
   getUserId: () => number | null
+  getSessionGuard?: () => (() => boolean) | undefined
   createDefaultConfig: () => TConfig
-  normalizeConfig?: (raw: Partial<TConfig> | null | undefined, defaults: TConfig) => TConfig
   fetchCloudConfig: (sessionCurrent: () => boolean) => Promise<PanelCloudResponse<TConfig>>
-  pushCloudConfig: (panel: TConfig, sessionCurrent: () => boolean) => Promise<{ code: number; msg?: string }>
-  onRecordState?: () => void
+  pushCloudConfig: (panel: TConfig, sessionCurrent: () => boolean, change: {
+    panelBase: Partial<TConfig> | null
+    panelFields: string[]
+    stylesOnly: boolean
+    styleUndo?: boolean
+  }) => Promise<PanelCloudResponse<TConfig>>
+  onRecordState?: (confirmed: TConfig) => void
 }
 
 export function isCloudConfigNotFound(res?: { code?: unknown; msg?: unknown } | null): boolean {
-  if (!res)
-    return false
-  return res.code === -1 || res.code === 1202
+  return res?.code === 1202
 }
 
 export function createPanelCloudController<TConfig extends AppearancePanelConfig = AppearancePanelConfig>(
@@ -2039,6 +2085,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
       internalState = {
         panelConfig: initial,
         lastSyncedPanelJson: serializePanelConfig(initial),
+        panelSaveState: 'idle',
         cloudConfigState: 'idle',
         cloudConfigError: '',
         ownerUserId: deps.getUserId(),
@@ -2051,37 +2098,58 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
 
   let cloudSyncGeneration = 0
   let cloudSaveGeneration = 0
+  let previewGeneration = 0
   let cloudSaveQueue: Promise<void> = Promise.resolve()
 
-  function buildNormalized(raw: Partial<TConfig> | null | undefined): TConfig {
-    const defaults = deps.createDefaultConfig()
-    if (deps.normalizeConfig)
-      return deps.normalizeConfig(raw, defaults)
-    return mergeStoredPanelAppearance<TConfig>(defaults, raw)
-  }
+  let readyToken = ''
+  let sessionCurrent: (() => boolean) | undefined
+  let missingDefaults: Partial<TConfig> = {}
+  // Compare cloud values with the exact record read, never its rendering defaults.
+  let rawBase: Partial<TConfig> | null = null
+  const pendingFields = new Set<string>()
+  // A retry may be combined with a later autosave. Keep raw nulls and
+  // deletions until the specific field is committed or explicitly edited.
+  const undoValues = new Map<string, { displayed: unknown; stored: unknown }>()
 
-  function snapshotPayload(config: TConfig): TConfig {
-    return normalizePanelAppearance<TConfig>({ ...config })
+  function notePanelFields(keys: string[]) {
+    if (!canEdit())
+      return
+    for (const key of keys) {
+      undoValues.delete(key)
+      pendingFields.add(key)
+    }
   }
+  let confirmed: TConfig | undefined
+  let styleDraft: { json: string; undo?: PanelStyleUndo } | undefined
 
   function canEdit(): boolean {
-    const token = deps.getToken().trim()
-    return token !== '' && target().cloudConfigState === 'ready'
+    const state = target()
+    return Boolean(readyToken.trim()) && deps.getToken() === readyToken && state.cloudConfigState === 'ready'
+      && state.ownerUserId != null && state.ownerUserId === deps.getUserId() && (sessionCurrent?.() ?? true)
   }
 
   function markSynced(config?: TConfig) {
     const s = target()
-    s.lastSyncedPanelJson = serializePanelConfig(config ?? s.panelConfig)
+    confirmed = JSON.parse(JSON.stringify(config ?? s.panelConfig)) as TConfig
+    styleDraft = undefined
+    s.lastSyncedPanelJson = serializePanelConfig(confirmed)
+    return confirmed
   }
 
   async function loadFromCloud(): Promise<{ ok: boolean; stale?: boolean; msg?: string }> {
     const s = target()
     const expectedToken = deps.getToken()
     const generation = ++cloudSyncGeneration
+    const expectedUser = deps.getUserId()
+    sessionCurrent = deps.getSessionGuard?.()
+    cloudSaveGeneration++
+    readyToken = ''
+    s.panelSaveState = 'idle'
     s.cloudConfigState = 'loading'
     s.cloudConfigError = ''
 
     const isCurrent = () => generation === cloudSyncGeneration && deps.getToken() === expectedToken
+      && (expectedUser === null || deps.getUserId() === expectedUser) && (sessionCurrent?.() ?? true)
 
     try {
       const res = await deps.fetchCloudConfig(isCurrent)
@@ -2089,26 +2157,32 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
         return { ok: false, stale: true }
 
       const currentTarget = target()
-      if (res && res.code === 0) {
-        const next = buildNormalized(res.data?.panel)
-        currentTarget.panelConfig = next
-        markSynced(next)
-        currentTarget.cloudConfigState = 'ready'
-        currentTarget.cloudConfigError = ''
-        currentTarget.ownerUserId = deps.getUserId()
-        deps.onRecordState?.()
-        return { ok: true }
-      }
-
-      if (isCloudConfigNotFound(res)) {
-        const next = deps.createDefaultConfig()
+      const raw = res?.data?.panel
+      const missing = isCloudConfigNotFound(res)
+      const ownerMatches = expectedUser === null || res?.data?.userId === undefined || expectedUser === res.data.userId
+      if (missing || (res?.code === 0 && ownerMatches && raw && typeof raw === 'object' && !Array.isArray(raw))) {
+        const defaults = deps.createDefaultConfig()
+        const next = missing ? defaults : mergeStoredPanelAppearance<TConfig>(defaults, raw)
+        // Defaults used for rendering a sparse legacy record must not become
+        // additional unrelated fields on a style reset.
+        missingDefaults = {}
+        if (!missing && raw) {
+          for (const key of Object.keys(defaults) as (keyof TConfig)[]) {
+            if (!Object.prototype.hasOwnProperty.call(raw, key) && !RESET_STYLE_KEYS.includes(key as keyof LeonThemePackAppearance))
+              missingDefaults[key] = next[key]
+          }
+        }
+        rawBase = raw ? JSON.parse(JSON.stringify(raw)) : null
+        pendingFields.clear()
+        undoValues.clear()
         currentTarget.panelConfig = next
         currentTarget.previewPresetId = null
-        markSynced(next)
+        const loaded = markSynced(next)
+        currentTarget.ownerUserId = deps.getUserId()
+        readyToken = expectedToken
         currentTarget.cloudConfigState = 'ready'
         currentTarget.cloudConfigError = ''
-        currentTarget.ownerUserId = deps.getUserId()
-        deps.onRecordState?.()
+        deps.onRecordState?.(loaded)
         return { ok: true }
       }
 
@@ -2129,65 +2203,162 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     }
   }
 
-  async function saveToCloud(): Promise<PanelSaveResult> {
+  function saveToCloud() {
+    return saveSnapshot()
+  }
+
+  function savePreview(preset: AppearancePresetId, scopes?: Partial<AppearancePresetScopes>) {
+    return saveSnapshot(preset, scopes)
+  }
+
+  async function saveSnapshot(preset?: AppearancePresetId, scopes?: Partial<AppearancePresetScopes>): Promise<PanelSaveResult> {
     const s = target()
-    const expectedToken = deps.getToken()
-    if (!expectedToken.trim() || s.cloudConfigState !== 'ready')
+    if (!canEdit() || (s.previewPresetId ?? undefined) !== preset)
       return { ok: false, blocked: true }
 
+    const syncAtSubmit = cloudSyncGeneration
     const generation = ++cloudSaveGeneration
-    // Prevent an older in-flight GET from overwriting a valid ready state write.
-    cloudSyncGeneration++
+    const previewAtSubmit = previewGeneration
+    const draftJson = serializePanelConfig(s.panelConfig)
+    // A reset (or its undo/retry) must not submit an unrelated failed
+    // layout edit. Keep that draft in memory for a separate explicit save.
+    const stylesOnly = !preset && draftJson === styleDraft?.json
+    const undo = stylesOnly ? styleDraft?.undo : undefined
+    const explicit = preset ? presetFields(preset, normalizeScopes(scopes ?? s.previewScopes)) : [...pendingFields]
+    let next = s.panelConfig
+    if (preset)
+      next = applyAppearancePreset(next, preset, scopes ?? s.previewScopes)
+    else if (stylesOnly && confirmed)
+      next = copyStyleFields(confirmed, next, undo?.fields)
+    else
+      styleDraft = undefined
+    const snapshot = JSON.parse(JSON.stringify(normalizePanelAppearance(next))) as TConfig
+    const payload = undo ? { ...undo.stored } as TConfig : { ...snapshot }
+    for (const key of Object.keys(missingDefaults) as (keyof TConfig)[]) {
+      if (!undo && payload[key] === missingDefaults[key] && !explicit.includes(String(key)))
+        delete payload[key]
+    }
 
-    const snapshot = snapshotPayload(s.panelConfig)
-    const snapshotJson = serializePanelConfig(snapshot)
-    s.ownerUserId = deps.getUserId()
-    deps.onRecordState?.()
-
-    let result: PanelSaveResult = { ok: false, stale: true }
-    const isCurrent = () => generation === cloudSaveGeneration && deps.getToken() === expectedToken
-
-    const run = cloudSaveQueue.then(async () => {
-      if (!isCurrent() || target().cloudConfigState !== 'ready') {
-        result = { ok: false, stale: true }
-        return
+    if (!stylesOnly) {
+      for (const [field, prior] of undoValues) {
+        const key = field as keyof TConfig
+        if ((preset && explicit.includes(field)) || snapshot[key] !== prior.displayed)
+          continue
+        if (prior.stored === undefined)
+          delete payload[key]
+        else
+          payload[key] = prior.stored as TConfig[keyof TConfig]
       }
+    }
+
+    const previousState = s.panelSaveState
+    s.panelSaveState = 'saving'
+    const sameSession = () => syncAtSubmit === cloudSyncGeneration && canEdit()
+    const isCurrent = () => generation === cloudSaveGeneration && sameSession()
+    const stale: PanelSaveResult = { ok: false, stale: true }
+    const run = cloudSaveQueue.then(async (): Promise<PanelSaveResult> => {
+      if (!isCurrent())
+        return stale
+      // Even a quick preview/cancel cycle must invalidate a queued autosave.
+      if (previewGeneration !== previewAtSubmit || (s.previewPresetId ?? undefined) !== preset) {
+        s.panelSaveState = previousState === 'failed' ? 'failed' : 'idle'
+        return stale
+      }
+
+      // Work out the delta when the job runs. An earlier request may have
+      // committed while this one was queued, including a change now undone.
+      const fields = new Set<string>(stylesOnly ? undo?.fields ?? RESET_STYLE_KEYS : [...pendingFields, ...explicit])
+      if (!stylesOnly) {
+        for (const field of new Set([...Object.keys(confirmed ?? {}), ...Object.keys(snapshot)])) {
+          const key = field as keyof TConfig
+          if (JSON.stringify(confirmed?.[key]) !== JSON.stringify(snapshot[key]))
+            fields.add(field)
+        }
+      }
+      const panelFields = [...fields]
+      let panelBase = rawBase
+      if (undo && rawBase) {
+        // Scope the comparison snapshot just as narrowly as the write.
+        panelBase = {}
+        for (const key of undo.fields as (keyof TConfig)[]) {
+          if (rawBase[key] !== undefined)
+            panelBase[key] = rawBase[key]
+        }
+      }
+      let response
       try {
-        const res = await deps.pushCloudConfig(snapshot, isCurrent)
-        if (!isCurrent()) {
-          result = { ok: false, stale: true }
-          return
-        }
-        if (res && res.code === 0) {
-          target().lastSyncedPanelJson = snapshotJson
-          result = { ok: true }
-        }
-        else {
-          result = { ok: false, msg: res?.msg }
-        }
+        response = await deps.pushCloudConfig(payload, isCurrent, {
+          panelBase, panelFields, stylesOnly: stylesOnly && !undo, styleUndo: !!undo,
+        })
       }
       catch (err: unknown) {
-        if (!isCurrent()) {
-          result = { ok: false, stale: true }
-        }
-        else {
-          const msg = (err && typeof err === 'object' && 'msg' in err && typeof (err as { msg?: unknown }).msg === 'string')
-            ? ((err as { msg: string }).msg)
-            : undefined
-          result = { ok: false, msg }
+        const msg = (err && typeof err === 'object' && 'msg' in err && typeof err.msg === 'string') ? err.msg : undefined
+        response = { code: -1, msg }
+      }
+
+      if (!sameSession())
+        return stale
+      const sameDraft = serializePanelConfig(s.panelConfig) === draftJson && (s.previewPresetId ?? undefined) === preset
+      const actual = response?.data?.panel
+      const mismatch = actual && panelFields.some((field) => {
+        const key = field as keyof TConfig
+        return JSON.stringify(actual[key]) !== JSON.stringify(payload[key])
+      })
+      if (response?.code !== 0 || mismatch) {
+        if (!preset)
+          panelFields.forEach(key => pendingFields.add(key))
+        if (!isCurrent())
+          return stale
+        s.panelSaveState = preset ? (previousState === 'failed' ? 'failed' : 'idle') : 'failed'
+        return sameDraft ? { ok: false, msg: response?.msg } : stale
+      }
+      const base = { ...rawBase } as Partial<TConfig>
+      for (const field of panelFields) {
+        const key = field as keyof TConfig
+        pendingFields.delete(field)
+        undoValues.delete(field)
+        if (payload[key] === undefined)
+          delete base[key]
+        else
+          base[key] = payload[key]
+      }
+      // First creation also persists defaults. A queued edit to a different
+      // field must compare against those defaults, not against a missing row.
+      if (!rawBase && actual) {
+        for (const key of Object.keys(actual) as (keyof TConfig)[]) {
+          if (JSON.stringify(actual[key]) === JSON.stringify(snapshot[key]))
+            base[key] = actual[key]
         }
       }
+      // Only a clean reset can adopt unrelated live settings. Ordinary saves
+      // retain their original projection so Undo cannot restore unseen changes.
+      const clean = stylesOnly && !undo && sameDraft && isCurrent() && serializePanelConfig(snapshot) === draftJson
+      const fresh = (actual && clean) ? mergeStoredPanelAppearance(deps.createDefaultConfig(), actual) : undefined
+      rawBase = clean ? actual ?? base : base
+      confirmed = snapshot
+      if (!isCurrent())
+        return stale
+      const saved = markSynced(fresh ?? snapshot)
+      s.panelSaveState = 'idle'
+      if (!sameDraft)
+        return stale
+      if (preset || (fresh && serializePanelConfig(fresh) !== draftJson))
+        s.panelConfig = fresh ?? snapshot
+      if (preset)
+        s.previewPresetId = null
+      deps.onRecordState?.(saved)
+      return stylesOnly ? { ok: true, stylesOnly } : { ok: true }
     })
 
-    cloudSaveQueue = run.catch(() => undefined)
-    await run
-    return result
+    cloudSaveQueue = run.then(() => undefined, () => undefined)
+    return run
   }
 
   function startPreview(presetId: AppearancePresetId, scopes?: Partial<AppearancePresetScopes>): boolean {
     if (!canEdit())
       return false
     const s = target()
+    previewGeneration++
     s.previewPresetId = presetId
     s.previewScopes = normalizeScopes(scopes ?? s.previewScopes)
     return true
@@ -2213,11 +2384,10 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
       return false
     const s = target()
     const effectiveScopes = normalizeScopes(scopes ?? s.previewScopes)
+    notePanelFields(presetFields(presetId, effectiveScopes))
     const next = applyAppearancePreset(s.panelConfig, presetId, effectiveScopes)
     s.panelConfig = next
     s.previewPresetId = null
-    s.ownerUserId = deps.getUserId()
-    deps.onRecordState?.()
     return true
   }
 
@@ -2225,9 +2395,8 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     if (!canEdit())
       return false
     const s = target()
+    notePanelFields(['backgroundImageSrc', 'wallpaperTone'])
     s.panelConfig = applyWallpaperSource(s.panelConfig, src)
-    s.ownerUserId = deps.getUserId()
-    deps.onRecordState?.()
     return true
   }
 
@@ -2235,47 +2404,64 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     if (!canEdit())
       return false
     const s = target()
+    notePanelFields(Object.keys(APPEARANCE_PRESETS['midnight-prism'].cardStyle))
     s.panelConfig = applyCardSurfaceDefaults(s.panelConfig, surface)
-    s.ownerUserId = deps.getUserId()
-    deps.onRecordState?.()
     return true
   }
 
-  function resetToDefaults(): boolean {
-    if (!canEdit())
-      return false
+  function captureStyleUndo(before: TConfig, explicit: string[] = []): PanelStyleUndo {
+    const after = target().panelConfig
+    const fields: PanelStyleUndo['fields'] = []
+    const stored: Record<string, unknown> = {}
+    for (const key of STYLE_EDIT_KEYS) {
+      // Preserve absence and legacy values behind the rendering defaults.
+      // A pre-existing local draft takes precedence over the cloud baseline.
+      const original = (rawBase && confirmed?.[key] === before[key]) ? rawBase[key] : before[key]
+      if (before[key] === after[key] && (!explicit.includes(key) || original === after[key]))
+        continue
+      fields.push(key)
+      if (original !== undefined)
+        stored[key] = original
+    }
+    return { fields, stored }
+  }
+
+  function restoreStyles(styles: TConfig, undo?: PanelStyleUndo): boolean {
     const s = target()
-    s.panelConfig = deps.createDefaultConfig()
-    s.previewPresetId = null
-    s.ownerUserId = deps.getUserId()
-    deps.onRecordState?.()
+    if (!canEdit() || !confirmed || s.previewPresetId || s.panelSaveState === 'saving')
+      return false
+    const next = copyStyleFields(s.panelConfig, styles, undo?.fields)
+    if (undo) {
+      for (const field of undo.fields)
+        undoValues.set(field, { displayed: next[field], stored: undo.stored[field] })
+    }
+    styleDraft = { json: serializePanelConfig(next), undo }
+    s.panelConfig = next
     return true
+  }
+
+  function resetToDefaults() {
+    return restoreStyles(deps.createDefaultConfig())
   }
 
   function resetRuntimeState() {
     cloudSyncGeneration++
     cloudSaveGeneration++
+    readyToken = ''
+    sessionCurrent = undefined
+    missingDefaults = {}
+    rawBase = null
+    pendingFields.clear()
+    undoValues.clear()
     const s = target()
-    const next = deps.createDefaultConfig()
-    s.panelConfig = next
-    s.previewPresetId = null
     s.cloudConfigState = 'idle'
+    s.panelSaveState = 'idle'
     s.cloudConfigError = ''
-    markSynced(next)
-  }
-
-  function clearForAccountSwitch() {
-    cloudSyncGeneration++
-    cloudSaveGeneration++
-    const s = target()
-    const next = deps.createDefaultConfig()
-    s.panelConfig = next
     s.ownerUserId = null
     s.previewPresetId = null
     s.previewScopes = { ...DEFAULT_APPEARANCE_SCOPES }
-    s.cloudConfigState = 'idle'
-    s.cloudConfigError = ''
-    markSynced(next)
+    s.panelConfig = deps.createDefaultConfig()
+    markSynced()
   }
 
   return {
@@ -2284,6 +2470,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
       return {
         panelConfig: s.panelConfig,
         lastSyncedPanelJson: s.lastSyncedPanelJson ?? '',
+        panelSaveState: s.panelSaveState ?? 'idle',
         cloudConfigState: s.cloudConfigState ?? 'idle',
         cloudConfigError: s.cloudConfigError ?? '',
         ownerUserId: s.ownerUserId ?? null,
@@ -2291,6 +2478,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
         previewScopes: s.previewScopes ?? { ...DEFAULT_APPEARANCE_SCOPES },
       }
     },
+    notePanelFields,
     setPanelConfig(next: TConfig) {
       target().panelConfig = next
     },
@@ -2298,15 +2486,18 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     markSynced,
     loadFromCloud,
     saveToCloud,
+    savePreview,
     startPreview,
     updatePreviewScopes,
     cancelPreview,
     applyPreset,
     setWallpaper,
     setCardSurface,
+    captureStyleUndo,
+    restoreStyles,
     resetToDefaults,
     resetRuntimeState,
-    clearForAccountSwitch,
+    clearForAccountSwitch: resetRuntimeState,
   }
 }
 
@@ -2449,13 +2640,14 @@ export function parseThemePackJson(rawJson: string): { ok: true; pack: LeonTheme
 export function applyThemePackJson<T extends AppearancePanelConfig>(
   current: T,
   rawJson: string,
-): { ok: true; config: T; name: string } | { ok: false; error: 'json' | 'schema' } {
+): { ok: true; config: T; name: string; fields: string[] } | { ok: false; error: 'json' | 'schema' } {
   const result = parseThemePackJson(rawJson)
   if (!result.ok)
     return result
   return {
     ok: true,
     name: result.pack.name,
+    fields: Object.keys(result.pack.appearance),
     config: mergePanelAppearanceWithDefaults<T>(current, result.pack.appearance as Partial<T>),
   }
 }

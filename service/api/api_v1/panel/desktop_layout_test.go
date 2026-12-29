@@ -108,6 +108,10 @@ func TestSaveDesktopLayoutAtomicRollbackAndCleanRetry(t *testing.T) {
 	infoStyle := models.GroupIconStyleInfo
 	iconStyle := models.GroupIconStyleIcon
 
+	base, readErr := models.ReadStudioModule(db, 7, studioConfigModuleName)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
 	// Combined edit: reorder groups (Media first, renamed HomeLab second, new group AI third),
 	// delete g3 (Temporary), rescue "Rescued" into Media, move Proxmox into Media,
 	// delete Docker, create a new item "OpenWebUI" in new group, and swap widget order.
@@ -144,6 +148,7 @@ func TestSaveDesktopLayoutAtomicRollbackAndCleanRetry(t *testing.T) {
 		},
 		DeletedGroupIDs: []uint{g3.ID},
 		DeletedItemIDs:  []uint{docker.ID},
+		StudioBase:      base,
 		StudioConfig: map[string]interface{}{
 			"widgets": []interface{}{
 				map[string]interface{}{"id": "w-todo", "type": "todo", "title": "TODO", "enabled": true, "colSpan": 2},

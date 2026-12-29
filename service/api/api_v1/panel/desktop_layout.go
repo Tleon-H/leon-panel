@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const studioConfigModuleName = "module-leonStudioConfig"
+const studioConfigModuleName = models.StudioConfigName
 
 type DesktopLayoutItemInput struct {
 	ID          uint                      `json:"id"`
@@ -41,10 +41,13 @@ type DesktopLayoutGroupInput struct {
 }
 
 type DesktopLayoutSaveRequest struct {
-	Groups          []DesktopLayoutGroupInput `json:"groups"`
-	DeletedGroupIDs []uint                    `json:"deletedGroupIds"`
-	DeletedItemIDs  []uint                    `json:"deletedItemIds"`
-	StudioConfig    map[string]interface{}    `json:"studioConfig"`
+	Groups           []DesktopLayoutGroupInput `json:"groups"`
+	DeletedGroupIDs  []uint                    `json:"deletedGroupIds"`
+	DeletedItemIDs   []uint                    `json:"deletedItemIds"`
+	DeletedWidgetIDs []string                  `json:"deletedWidgetIds"`
+	StudioConfig     map[string]interface{}    `json:"studioConfig"`
+	StudioBase       map[string]any            `json:"studioBase"`
+	StudioTargets    []models.StudioTarget     `json:"studioTargets"`
 }
 
 type desktopLayoutValidationError struct {
@@ -298,7 +301,13 @@ func saveDesktopLayoutInTx(
 				Name:   studioConfigModuleName,
 				Value:  req.StudioConfig,
 			}
-			if err := mCfg.Save(tx); err != nil {
+			if err := models.SaveStudioInTx(tx, &mCfg, req.StudioBase, req.DeletedWidgetIDs, req.StudioTargets...); err != nil {
+				if errors.Is(err, models.ErrStudioConflict) {
+					return &desktopLayoutValidationError{code: models.StudioConflictCode, msg: err.Error()}
+				}
+				if errors.Is(err, models.ErrStudioConfig) {
+					return &desktopLayoutValidationError{code: 1400, msg: err.Error()}
+				}
 				return err
 			}
 		}

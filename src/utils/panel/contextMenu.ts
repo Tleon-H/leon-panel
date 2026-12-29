@@ -57,6 +57,20 @@ export function openableContextHref(raw: unknown, baseOrigin: string = controlle
   return null
 }
 
+// Render and search the same validated host we would open. Never fall back to
+// the raw address (which can include credentials, private paths and tokens).
+export function contextHostname(raw: unknown, origin?: string): string {
+  const href = openableContextHref(raw)
+  if (!href)
+    return ''
+  try {
+    return new URL(href, origin).hostname
+  }
+  catch {
+    return ''
+  }
+}
+
 export function contextMenuEntries(item: ContextAddressSource, loggedIn: boolean): ContextMenuEntry[] {
   const entries: ContextMenuEntry[] = []
   if (isFilledContextAddress(item.url))
