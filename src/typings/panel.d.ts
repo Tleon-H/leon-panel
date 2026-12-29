@@ -18,6 +18,7 @@ declare namespace Panel {
     interface ItemIconGroup extends Common.InfoBase {
         icon?: string
         title?: string
+        description?: string
         sort?:number
         /** 未设置时跟随全局图标样式。0 是详情大卡片，1 是小图标。 */
         iconStyle?: number | null

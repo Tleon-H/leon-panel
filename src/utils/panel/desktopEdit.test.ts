@@ -128,6 +128,24 @@ test('desktop layout snapshot and diff detect group reorders, renames, style cha
   assert.equal(snapshot.groups[1].iconStyle, 1)
 })
 
+test('order-only saves retain group descriptions by ID and never submit deletions', () => {
+  const groups = [
+    { id: 1, title: 'A', description: '  原分组说明  ', items: [{ id: 10 }, { id: 11 }] },
+    { id: 2, title: 'B', description: 'B summary', items: [] },
+    { id: 3, title: 'C', items: [] },
+  ]
+  const config = defaultStudioConfig()
+  const snapshot = createDesktopLayoutSnapshot(groups, config.widgets)
+  const reordered = moveArrayItem(groups, 0, 1)
+  reordered[1].items.reverse()
+  const result = buildDesktopLayoutSavePayload(snapshot, reordered, config)
+  assert.deepEqual(result.groups.map(g => [g.id, g.description]), [[2, 'B summary'], [1, '  原分组说明  '], [3, '']])
+  assert.deepEqual(result.groups[1].items.map(item => item.id), [11, 10])
+  assert.deepEqual(result.deletedGroupIds, [])
+  assert.deepEqual(result.deletedItemIds, [])
+  assert.equal(result.studioConfig, null)
+})
+
 test('moveArrayItem moves elements safely and ignores out-of-range deltas', () => {
   assert.deepEqual(moveArrayItem(['a', 'b', 'c'], 0, 1), ['b', 'a', 'c'])
   assert.deepEqual(moveArrayItem(['a', 'b', 'c'], 2, -1), ['a', 'c', 'b'])

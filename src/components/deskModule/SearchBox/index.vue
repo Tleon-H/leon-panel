@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NCheckbox } from 'naive-ui'
 import { decideSearchConfirm, decideSearchKey } from '@/utils/search/filterIcons'
 import { addCustomEngine, buildSearchUrl, currentSearchEngine, moveEngine, normalizeSearchConfig, removeCustomEngine, resolveBuiltinEngineIconKey, resolveEngineLetter, selectEngine, toPersistedSearchConfig, updateCustomEngine, type SearchConfig, type SearchConfigError, type SearchEngineRecord } from '@/utils/search/engines'
@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   background?: string
   textColor?: string
   localSearchEnabled?: boolean
+  disabled?: boolean
   matchCount?: number
 }>(), {
   background: '#2a2a2a6b',
@@ -39,6 +40,8 @@ const moduleConfig = useModuleConfig()
 const authStore = useAuthStore()
 const searchInput = ref<HTMLInputElement | null>(null)
 function focusSearch(event: KeyboardEvent) {
+  if (props.disabled)
+    return
   const target = event.target
   if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey)
     return
@@ -52,6 +55,10 @@ function focusSearch(event: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', focusSearch))
 onUnmounted(() => window.removeEventListener('keydown', focusSearch))
 const searchTerm = ref('')
+watch(() => props.disabled, (disabled) => {
+  if (disabled)
+    searchTerm.value = ''
+})
 const isFocused = ref(false)
 const searchSelectListShow = ref(false)
 const config = ref<SearchConfig>(normalizeSearchConfig(null))
@@ -246,7 +253,7 @@ onMounted(() => {
         />
       </button>
 
-      <input ref="searchInput" v-model="searchTerm" :placeholder="$t('deskModule.searchBox.inputPlaceholder')" :aria-keyshortcuts="localSearchEnabled ? 'ArrowUp ArrowDown Enter Escape' : 'Enter Escape'" @focus="onFocus" @blur="onBlur" @input="handleItemSearch" @keydown="handleKeydown">
+      <input ref="searchInput" v-model="searchTerm" :disabled="disabled" :placeholder="$t('deskModule.searchBox.inputPlaceholder')" :aria-keyshortcuts="localSearchEnabled ? 'ArrowUp ArrowDown Enter Escape' : 'Enter Escape'" @focus="onFocus" @blur="onBlur" @input="handleItemSearch" @keydown="handleKeydown">
 
       <button
         v-if="searchTerm !== ''"
@@ -261,6 +268,7 @@ onMounted(() => {
       <button
         type="button"
         class="search-box-btn-search"
+        :disabled="disabled"
         :aria-label="$t('common.search')"
         @click="handleSearchClick"
       >
@@ -323,7 +331,8 @@ onMounted(() => {
         </NCheckbox>
       </div>
     </div>
-    <p v-if="isFocused && localSearchEnabled" class="leon-search-hint">
+    <!-- Blurring the input on pointerdown must not move a result or its sort button. -->
+    <p v-if="localSearchEnabled && searchTerm.trim()" class="leon-search-hint">
       {{ $t('deskModule.searchBox.keyboardHint') }}
     </p>
   </div>

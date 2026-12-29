@@ -109,8 +109,6 @@ const settingInitialApp = ref<string | undefined>(undefined)
 const desktopEditMode = ref(false)
 const desktopEditSaving = ref(false)
 const desktopEditSnapshot = ref<DesktopLayoutSnapshot<ItemGroup, ItemCard> | null>(null)
-const canLongPress = computed(() => authStore.visitMode === VisitMode.VISIT_MODE_LOGIN
-  && !panelState.isPreviewingAppearance && !desktopEditMode.value)
 
 const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 const reorderDuration = computed(() => (prefersReducedMotion.value || studioStore.config.effects.reduceMotion) ? 0 : 180)
@@ -288,6 +286,12 @@ const searchKeyword = ref('')
 const searchMatches = ref<Panel.ItemInfo[]>([])
 const searchActive = ref(false)
 const activeMatchIndex = ref(-1)
+const quickSortActive = computed(() => !desktopEditMode.value && items.value.some(group => group.sortStatus))
+const sorting = computed(() => desktopEditMode.value || quickSortActive.value)
+const quickSortSaving = ref(false)
+const quickSortOriginal = new WeakMap<ItemGroup, ItemCard[]>()
+const canLongPress = computed(() => authStore.visitMode === VisitMode.VISIT_MODE_LOGIN
+  && !panelState.isPreviewingAppearance && !sorting.value && !searchActive.value)
 
 function openChosenAddress(method: 1 | 2 | 3, href: string, title?: string) {
   if (!session.current())
@@ -538,7 +542,7 @@ function requestHomeList(mode: 'refresh' | 'retry') {
 
 function updateItemIconGroupByNet(itemIconGroupId: number, requestId = listState.generation) {
   getListByGroupId<Common.ListResponse<Panel.ItemInfo[]>>(itemIconGroupId).then((res) => {
-    if (res.code !== 0 || !session.current())
+    if (res.code !== 0 || !session.current() || sorting.value)
       return
     const applied = acceptLoadedIcons({
       groups: items.value,
@@ -595,7 +599,7 @@ function handleRightMenuSelect(key: string | number) {
 
 function handleContextMenu(e: MouseEvent, itemGroupIndex: number, item: Panel.ItemInfo) {
   e.preventDefault()
-  if (items.value[itemGroupIndex]?.sortStatus || (canLongPress.value && 'pointerType' in e && e.pointerType === 'touch'))
+  if (items.value[itemGroupIndex]?.sortStatus || ((canLongPress.value || searchActive.value) && 'pointerType' in e && e.pointerType === 'touch'))
     return
 
   currentRightSelectItem.value = item
@@ -622,7 +626,10 @@ function handleEditSuccess(item: Panel.ItemInfo) {
 //   // console.log(items.value)
 // }
 
-function handleSaveSort(itemGroup: ItemGroup) {
+async function handleSaveSort(itemGroup: ItemGroup) {
+  // Filtered groups contain a subset of the real cards and must never be saved.
+  if (searchActive.value || desktopEditMode.value || quickSortSaving.value || !itemGroup.sortStatus || !items.value.includes(itemGroup))
+    return
   const saveItems: Common.SortItemRequest[] = []
   if (itemGroup.items) {
     for (let i = 0; i < itemGroup.items.length; i++) {
@@ -633,15 +640,24 @@ function handleSaveSort(itemGroup: ItemGroup) {
       })
     }
 
-    saveSort({ itemIconGroupId: itemGroup.id as number, sortItems: saveItems }).then(({ code, msg }) => {
+    quickSortSaving.value = true
+    try {
+      const { code, msg } = await saveSort({ itemIconGroupId: itemGroup.id as number, sortItems: saveItems })
       if (code === 0) {
         ms.success(t('common.saveSuccess'))
+        quickSortOriginal.delete(itemGroup)
         itemGroup.sortStatus = false
       }
       else {
         ms.error(`${t('common.saveFail')}:${msg}`)
       }
-    })
+    }
+    catch {
+      ms.error(t('common.networkError'))
+    }
+    finally {
+      quickSortSaving.value = false
+    }
   }
 }
 
@@ -723,7 +739,7 @@ onBeforeUnmount(() => {
 const activeSearchItem = computed(() => searchMatches.value[activeMatchIndex.value])
 
 function applySearchFilter() {
-  const result = filterIconGroups(items.value, searchKeyword.value, !!activePanelConfig.value.searchBoxSearchIcon)
+  const result = filterIconGroups(items.value, searchKeyword.value, !sorting.value && !!activePanelConfig.value.searchBoxSearchIcon)
   searchActive.value = result.active
   searchMatches.value = result.matches as Panel.ItemInfo[]
   filterItems.value = result.active ? result.groups as ItemGroup[] : items.value
@@ -733,7 +749,7 @@ function applySearchFilter() {
 
 // 前端搜索过滤
 function itemFrontEndSearch(keyword?: string) {
-  searchKeyword.value = keyword ?? ''
+  searchKeyword.value = sorting.value ? '' : keyword ?? ''
   activeMatchIndex.value = 0
   applySearchFilter()
   nextTick(() => homeScrollEdge.refresh())
@@ -751,21 +767,23 @@ function openActiveMatch() {
   handleItemClick(groupIndex < 0 ? 0 : groupIndex, item)
 }
 
-function handleSetHoverStatus(groupIndex: number, hoverStatus: boolean) {
-  if (items.value[groupIndex])
-    items.value[groupIndex].hoverStatus = hoverStatus
-}
-
-function handleSetSortStatus(groupIndex: number, sortStatus: boolean) {
-  if (items.value[groupIndex])
-    items.value[groupIndex].sortStatus = sortStatus
-
-  // 并未保存排序重新更新数据
-  if (!sortStatus) {
-    // 单独更新组
-    if (items.value[groupIndex] && items.value[groupIndex].id)
-      updateItemIconGroupByNet(items.value[groupIndex].id as number)
+function toggleGroupSort(groupId?: number) {
+  const group = items.value.find(entry => entry.id === groupId)
+  if (!group?.id || !group.items || desktopEditMode.value || quickSortSaving.value)
+    return
+  if (group.sortStatus) {
+    group.items = quickSortOriginal.get(group) ?? group.items
+    quickSortOriginal.delete(group)
+    group.sortStatus = false
+    updateItemIconGroupByNet(group.id)
+    return
   }
+  if (quickSortActive.value)
+    return
+  // Resolve by ID before leaving search, then sort the complete group.
+  itemFrontEndSearch()
+  quickSortOriginal.set(group, [...group.items])
+  group.sortStatus = true
 }
 
 function handleEditItem(item: Panel.ItemInfo) {
@@ -863,16 +881,45 @@ const vJiggle = {
 // A long hold can outlive any timeout. Ignore only the release click of this
 // gesture, including when the grid moved under the pointer. Keep keyboard clicks.
 let suppressRelease = false
-function startPointerGesture() {
+let blockedPressAt: number | undefined
+function startPointerGesture(event: PointerEvent) {
   suppressRelease = false
+  blockedPressAt = undefined
+  if ((searchActive.value || quickSortActive.value) && event.button === 0
+    && event.target instanceof Element && event.target.closest('.leon-card-item:not(.leon-edit-card-shell)'))
+    blockedPressAt = event.timeStamp
 }
 
 function suppressGestureClick() {
   suppressRelease = true
 }
 
+// Sortable 1.15 suppresses the next document click until the first dragover.
+// A short touch can stay inside the source slot until release or Escape.
+// Send the source grid a local dragover with no drop target or coordinates.
+const fallbackListeners = new WeakMap<HTMLElement, EventListener>()
+function filterDrag(event: Event, _item: HTMLElement, sortable: { el: HTMLElement; nativeDraggable?: boolean; handleEvent?: EventListener }) {
+  if (event.target instanceof Element && event.target.closest('.not-drag, .leon-card-edit-ctl'))
+    return true
+  if (sortable.nativeDraggable === false && sortable.handleEvent)
+    fallbackListeners.set(sortable.el, sortable.handleEvent.bind(sortable))
+  return false
+}
+
+function handleDragStart({ from }: { from: HTMLElement }) {
+  suppressGestureClick()
+  if (!from.querySelector(':scope > .sortable-fallback'))
+    return
+  const listener = fallbackListeners.get(from)
+  if (listener)
+    from.addEventListener('dragover', listener, { once: true })
+  from.dispatchEvent(Object.assign(new Event('dragover'), { rootEl: from }))
+}
+
 function handleGestureClick(event: MouseEvent) {
-  if (suppressRelease && event.detail > 0) {
+  const blockedHold = blockedPressAt !== undefined && event.timeStamp - blockedPressAt >= 550
+  blockedPressAt = undefined
+  if ((suppressRelease || blockedHold) && event.detail > 0) {
     event.preventDefault()
     event.stopPropagation()
     suppressRelease = false
@@ -895,7 +942,7 @@ function handleCardLongPressStart(groupId?: number) {
 function enterDesktopEditMode() {
   if (authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN || panelState.isPreviewingAppearance)
     return
-  if (desktopEditMode.value)
+  if (sorting.value)
     return
   if (searchKeyword.value) {
     searchKeyword.value = ''
@@ -1310,6 +1357,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           </div>
           <div v-if="activePanelConfig.searchBoxShow" class="flex flex-col mt-[20px] mx-auto w-full sm:w-full lg:w-[70%] max-w-[680px]">
             <SearchBox
+              :disabled="sorting"
               :background="homepageTheme.searchBackground"
               :text-color="homepageTheme.searchTextColor"
               :local-search-enabled="!!activePanelConfig.searchBoxSearchIcon"
@@ -1366,11 +1414,13 @@ function handleDraftItemSave(draft: Panel.Info) {
               v-model="draggableGroups"
               item-key="id"
               handle=".leon-group-drag-handle"
+              :filter="filterDrag"
+              :prevent-on-filter="false"
               :animation="reorderDuration"
               chosen-class="leon-group-drag-chosen"
-              :disabled="!desktopEditMode || searchActive"
+              :disabled="!desktopEditMode || desktopEditSaving || searchActive"
               ghost-class="leon-group-drag-ghost"
-              @start="suppressGestureClick"
+              @start="handleDragStart"
             >
               <div
                 v-for="(itemGroup, itemGroupIndex) in draggableGroups"
@@ -1379,8 +1429,8 @@ function handleDraftItemSave(draft: Panel.Info) {
                 :data-group-id="itemGroup.id"
                 :data-group-title="itemGroup.title"
                 :data-group-style="groupIconStyle(itemGroup)"
-                @mouseenter="handleSetHoverStatus(itemGroupIndex, true)"
-                @mouseleave="handleSetHoverStatus(itemGroupIndex, false)"
+                @mouseenter="itemGroup.hoverStatus = true"
+                @mouseleave="itemGroup.hoverStatus = false"
               >
                 <!-- 分组标题 -->
                 <div class="leon-group-header leon-chrome-text">
@@ -1483,6 +1533,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                         v-if="itemGroup.sortStatus"
                         type="button"
                         class="leon-group-action-btn leon-group-save"
+                        :disabled="quickSortSaving"
                         @click="handleSaveSort(itemGroup)"
                       >
                         <SvgIcon icon="lucide:check" />
@@ -1494,7 +1545,8 @@ function handleDraftItemSave(draft: Panel.Info) {
                         :class="{ 'is-active': itemGroup.sortStatus }"
                         :title="t('common.sort')"
                         :aria-label="t('common.sort')"
-                        @click="handleSetSortStatus(itemGroupIndex, !itemGroup.sortStatus)"
+                        :disabled="quickSortSaving || (quickSortActive && !itemGroup.sortStatus)"
+                        @click="toggleGroupSort(itemGroup.id)"
                       >
                         <SvgIcon icon="lucide:grip-vertical" />
                       </button>
@@ -1516,15 +1568,15 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
-                      filter=".not-drag, .leon-card-edit-ctl"
+                      :filter="filterDrag"
                       :prevent-on-filter="false"
                       :delay="itemGroup.sortStatus ? 0 : 550"
                       :touch-start-threshold="8"
-                      :disabled="!itemGroup.sortStatus && !canLongPress"
+                      :disabled="searchActive || desktopEditSaving || quickSortSaving || (!itemGroup.sortStatus && !canLongPress)"
                       :sort="!!itemGroup.sortStatus"
                       @choose="handleCardLongPressStart(itemGroup.id)"
                       @unchoose="holdingCard = false"
-                      @start="suppressGestureClick"
+                      @start="handleDragStart"
                       @end="handleDesktopItemsDragEnd"
                     >
                       <div
@@ -1607,15 +1659,15 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
-                      filter=".not-drag, .leon-card-edit-ctl"
+                      :filter="filterDrag"
                       :prevent-on-filter="false"
                       :delay="itemGroup.sortStatus ? 0 : 550"
                       :touch-start-threshold="8"
-                      :disabled="!itemGroup.sortStatus && !canLongPress"
+                      :disabled="searchActive || desktopEditSaving || quickSortSaving || (!itemGroup.sortStatus && !canLongPress)"
                       :sort="!!itemGroup.sortStatus"
                       @choose="handleCardLongPressStart(itemGroup.id)"
                       @unchoose="holdingCard = false"
-                      @start="suppressGestureClick"
+                      @start="handleDragStart"
                       @end="handleDesktopItemsDragEnd"
                     >
                       <div
@@ -1683,7 +1735,6 @@ function handleDraftItemSave(draft: Panel.Info) {
                     </VueDraggable>
                   </div>
                 </div>
-
               </div>
             </VueDraggable>
           </div>
@@ -1834,6 +1885,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           :class="{ 'is-active': desktopEditMode }"
           :title="desktopEditMode ? $t('panelHome.editModeSave') : $t('panelHome.editModeEnter')"
           data-testid="home-toggle-edit-mode"
+          :disabled="quickSortActive || desktopEditSaving"
           @click="toggleDesktopEditMode"
         >
           <template #icon>

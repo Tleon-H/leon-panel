@@ -16,6 +16,7 @@ export interface DesktopEditableItem {
 export interface DesktopEditableGroup<TItem extends DesktopEditableItem = DesktopEditableItem> {
   id?: number
   title?: string
+  description?: string
   icon?: string
   iconStyle?: number | null
   sort?: number
@@ -306,6 +307,7 @@ export function buildDesktopLayoutSavePayload<
       id: persistedGroupId,
       tempId: persistedGroupId === 0 ? `tmp-group-${rawGroupId || gIdx}` : undefined,
       title: (group.title || '').trim(),
+      description: group.description ?? '',
       icon: group.icon || 'lucide:folder-kanban',
       iconStyle: group.iconStyle === undefined ? null : group.iconStyle,
       sort: gIdx + 1,
