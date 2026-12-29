@@ -3,6 +3,7 @@ package system
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"leon-panel/global"
@@ -10,6 +11,42 @@ import (
 )
 
 const studioName = "module-leonStudioConfig"
+
+func TestStudioPreservesNumbersBeyondBrowserPrecision(t *testing.T) {
+	db := openModuleConfigDB(t)
+	api := ModuleConfigApi{}
+	const exact = `{"widgets":[{"id":"a","type":"memo","extra":9007199254740993},{"id":"b","type":"memo","extra":9007199254740992}],"other":9007199254740993}`
+	if err := db.Create(&models.ModuleConfig{UserId: 7, Name: studioName, ValueJson: exact}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The browser cannot distinguish these two numbers. Change the font,
+	// reorder the widgets and verify their original extensions by ID.
+	base := strings.ReplaceAll(exact, "9007199254740993", "9007199254740992")
+	const next = `{"modular":{"fontPreset":"rounded-ui"},"widgets":[{"id":"b","type":"memo","extra":9007199254740992},{"id":"a","type":"memo","extra":9007199254740992}],"other":9007199254740992}`
+	body := fmt.Sprintf(`{"name":"%s","studioBase":%s,"value":%s}`, studioName, base, next)
+	if res := performModuleConfig(t, api.Save, body, 7, 0, false); res["code"] != float64(0) {
+		t.Fatal(res)
+	}
+	var saved models.ModuleConfig
+	if err := db.Where("user_id=? AND name=?", 7, studioName).First(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	var value struct {
+		Other   json.Number
+		Widgets []struct {
+			ID    string
+			Extra json.Number
+		}
+	}
+	if err := json.Unmarshal([]byte(saved.ValueJson), &value); err != nil {
+		t.Fatal(err)
+	}
+	if value.Other != "9007199254740993" || len(value.Widgets) != 2 ||
+		value.Widgets[0].ID != "b" || value.Widgets[0].Extra != "9007199254740992" ||
+		value.Widgets[1].ID != "a" || value.Widgets[1].Extra != "9007199254740993" {
+		t.Fatalf("stored numbers changed: %s", saved.ValueJson)
+	}
+}
 
 func TestStudioReadMissingAndInvalidAreDistinct(t *testing.T) {
 	db := openModuleConfigDB(t)

@@ -53,8 +53,20 @@ func readStudioRow(db *gorm.DB, userID uint, name string) (*ModuleConfig, error)
 	return row, nil
 }
 
-// For old rows, resolve duplicate/missing IDs in the same order as the
-// frontend. Do not rewrite anything on read.
+// Resolve missing and duplicate IDs in the same order as the frontend.
+func studioEntryID(entry any, index int, seen map[string]bool) string {
+	obj, _ := entry.(map[string]any)
+	id, _ := obj["id"].(string)
+	if strings.TrimSpace(id) == "" || seen[id] {
+		id = fmt.Sprintf("widget-%d", index+1)
+		for seen[id] {
+			id += "-"
+		}
+	}
+	seen[id] = true
+	return id
+}
+
 func studioWidgetIDs(value map[string]interface{}, legacy bool) (map[string]bool, error) {
 	_, effects := value["effects"].(map[string]interface{})
 	_, modular := value["modular"].(map[string]interface{})
@@ -101,17 +113,9 @@ func studioWidgetIDs(value map[string]interface{}, legacy bool) (map[string]bool
 				}
 			}
 		}
-		id, _ := widget["id"].(string)
-		if strings.TrimSpace(id) == "" || ids[id] {
-			if !legacy {
-				return nil, ErrStudioConfig
-			}
-			id = fmt.Sprintf("widget-%d", index+1)
-			for ids[id] {
-				id += "-"
-			}
+		if id := studioEntryID(widget, index, ids); !legacy && id != widget["id"] {
+			return nil, ErrStudioConfig
 		}
-		ids[id] = true
 	}
 	return ids, nil
 }
@@ -236,6 +240,43 @@ func matchesStudioTargets(want, actual map[string]any, targets []StudioTarget) b
 	return true
 }
 
+// The browser and the merge use float64. Reuse the locked row's exact JSON
+// numbers when their browser representation hasn't changed. Match entries
+// by ID so a reorder cannot swap two extensions that round to the same value.
+func studioNumbers(stored, next any) any {
+	switch old := stored.(type) {
+	case json.Number:
+		if n, err := old.Float64(); err == nil && next == n {
+			return old
+		}
+	case map[string]any:
+		if obj, ok := next.(map[string]any); ok {
+			out := maps.Clone(obj)
+			for key, value := range obj {
+				if before, exists := old[key]; exists {
+					out[key] = studioNumbers(before, value)
+				}
+			}
+			return out
+		}
+	case []any:
+		if list, ok := next.([]any); ok {
+			seen := make(map[string]bool)
+			byID := make(map[string]any)
+			for i, row := range old {
+				byID[studioEntryID(row, i, seen)] = row
+			}
+			clear(seen)
+			out := make([]any, len(list))
+			for i, row := range list {
+				out[i] = studioNumbers(byID[studioEntryID(row, i, seen)], row)
+			}
+			return out
+		}
+	}
+	return next
+}
+
 // Called inside the module or desktop transaction. SQLite rejects promotion
 // of a stale read transaction to a writer. In MySQL, lock the account even
 // when its first module row does not yet exist, then use a current read.
@@ -309,7 +350,17 @@ func SaveStudioInTx(tx *gorm.DB, config *ModuleConfig, base map[string]any, dele
 	if reflect.DeepEqual(previous, config.Value) {
 		return nil
 	}
-	encoded, err := json.Marshal(config.Value)
+	var value any = config.Value
+	if row != nil {
+		var stored map[string]any
+		decoder := json.NewDecoder(strings.NewReader(row.ValueJson))
+		decoder.UseNumber()
+		if err := decoder.Decode(&stored); err != nil {
+			return ErrStudioConfig
+		}
+		value = studioNumbers(stored, config.Value)
+	}
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}

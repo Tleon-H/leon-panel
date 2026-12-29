@@ -123,7 +123,10 @@ try {
         return route.fulfill({ json: { code: -1, msg: 'Rejected' } })
       }
     }
-    return route.continue()
+    // Only the loopback origin reaches this point. Let Playwright finish
+    // requests not intercepted by the fault injection, including cancellations
+    // during reloads while page-level routes are being removed.
+    return route.fallback()
   })
   const a = await context.newPage()
   await a.goto(origin + '/#/login')

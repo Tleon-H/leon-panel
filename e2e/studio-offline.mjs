@@ -291,5 +291,54 @@ export async function exerciseOffline({ page, origin, db, record }) {
   assert.deepEqual(trace, ['write', 'read', 'read', 'write'])
   assert.deepEqual(read(), legacy)
   record('offline add then delete preserves a theme without widgets', true)
+
+  const longLabel = '文'.repeat(60) + '终'
+  const dates = Array.from({ length: 9 }, (_, i) => ({
+    id: 'c' + i, label: i ? 'Entry ' + i : longLabel, targetDate: '2027-01-01', extra: [false, null, i],
+  }))
+  const todos = Array.from({ length: 31 }, (_, i) => ({
+    id: 't' + i, text: i === 1 ? '文'.repeat(141) : 'Task ' + i, done: false, extra: 'keep',
+  }))
+  const archived = { widgets: [
+    { id: 'todo', type: 'todo', title: 'List', todoItems: todos },
+    { id: 'dates', type: 'countdown', title: 'Dates', countdownEntries: dates },
+  ] }
+  const rawRow = () => db.prepare('SELECT value_json FROM module_config WHERE user_id=1 AND name=?').get(name).value_json
+  const raw = JSON.stringify(archived).slice(0, -1) + ',"other":9007199254740993}'
+  db.prepare('UPDATE module_config SET value_json=? WHERE user_id=1 AND name=?').run(raw, name)
+  const check = async (action) => {
+    const [res] = await Promise.all([page.waitForResponse(save), action()])
+    assert.equal((await res.json()).code, 0)
+    assert.deepEqual(res.request().postDataJSON().value.widgets, archived.widgets)
+    assert.deepEqual(read().widgets, archived.widgets)
+    assert.match(rawRow(), /"other":9007199254740993\b/)
+    assert.equal(await retryLegacy.count(), 0)
+  }
+  await page.reload()
+  await add.waitFor()
+  assert.equal(await labels.count(), 31)
+  todos[0].done = true
+  await check(() => id('todo-item-toggle').first().click())
+  const openEntries = async () => {
+    await page.reload()
+    await id('home-open-settings').click()
+    await page.locator('.leon-starter-nav-item').filter({ hasText: '网络与小组件' }).click()
+    const fields = page.getByPlaceholder(/项目名称/)
+    await fields.first().waitFor()
+    assert.equal(await fields.first().inputValue(), longLabel)
+    assert.equal(await fields.count(), dates.length)
+    return fields
+  }
+  const fields = await openEntries()
+  dates[1].label = 'Only this entry'
+  await fields.nth(1).fill(dates[1].label)
+  await check(() => id('studio-widget-save').click())
+  await openEntries()
+  todos.shift()
+  await check(() => page.getByRole('button', { name: '清理已完成' }).click())
+  dates.splice(1, 1)
+  await check(() => page.getByRole('button', { name: '×', exact: true }).nth(1).click())
+  await openEntries()
+  record('oversized legacy lists, text and extensions survive toggling, editing, clearing and deletion', true)
   page.off('request', observe)
 }

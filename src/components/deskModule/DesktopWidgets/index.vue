@@ -464,6 +464,7 @@ onBeforeUnmount(() => {
               v-model="todoDrafts[widget.id]"
               type="text"
               class="leon-todo-add-input"
+              maxlength="140"
               data-testid="todo-add-input"
               :placeholder="$t('apps.leonStudio.todoAddPlaceholder')"
               @keydown.enter.prevent="addTodoItem(widget)"

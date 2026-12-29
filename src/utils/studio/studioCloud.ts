@@ -74,7 +74,7 @@ function changedFields(before: object, next: object) {
     JSON.stringify(value) !== JSON.stringify(baseline[key])))
 }
 
-export function studioPayload(raw: unknown, draft: LeonStudioConfig, resetModular: boolean): Record<string, unknown> {
+export function studioPayload(raw: unknown, draft: LeonStudioConfig, resetModular: boolean, includeWidgets = true): Record<string, unknown> {
   if (raw === null)
     return { ...draft }
   const baseline = readStudioResponse({ code: 0, data: raw })
@@ -90,12 +90,31 @@ export function studioPayload(raw: unknown, draft: LeonStudioConfig, resetModula
     if (Object.keys(changes).length)
       payload[key] = { ...(raw[key] as object), ...changes }
   }
-  if (JSON.stringify(baseline.widgets) !== JSON.stringify(draft.widgets)) {
+  if (includeWidgets && JSON.stringify(baseline.widgets) !== JSON.stringify(draft.widgets)) {
     const original = Array.isArray(raw.widgets) ? raw.widgets : []
     const byId = new Map(baseline.widgets.map((widget, index) => [widget.id, { widget, raw: original[index] }]))
     payload.widgets = draft.widgets.map((widget) => {
       const old = byId.get(widget.id)
-      return old ? { ...old.raw, id: widget.id, ...changedFields(old.widget, widget) } : widget
+      if (!old)
+        return widget
+      const changes = changedFields(old.widget, widget)
+      // Editing one entry must not serialize display defaults into its
+      // siblings. An ambiguous list cannot safely describe a deletion.
+      for (const key of ['todoItems', 'countdownEntries'] as const) {
+        const entries = widget[key]
+        if (!(key in changes) || !entries)
+          continue
+        const rawEntries = old.raw[key] ?? []
+        const previous = old.widget[key] ?? []
+        if (rawEntries.length !== previous.length)
+          throw new Error('Ambiguous widget entries')
+        const rows = new Map(previous.map((entry, i) => [entry.id, { entry, raw: rawEntries[i] }]))
+        changes[key] = entries.map((entry) => {
+          const row = rows.get(entry.id)
+          return row ? { ...row.raw, ...changedFields(row.entry, entry) } : entry
+        })
+      }
+      return { ...old.raw, id: widget.id, ...changes }
     })
   }
   return payload
@@ -251,7 +270,7 @@ function stylePayload(initial: unknown, confirmed: unknown, draft: LeonStudioCon
   const payload: Record<string, unknown> = isObject(confirmed) ? { ...confirmed } : { widgets: [] }
   // Undo must restore even originally absent, deprecated or empty settings.
   // Take only the editable style keys from the initial-to-draft projection.
-  const projection = studioPayload(initial ?? { widgets: [] }, draft, resetModular)
+  const projection = studioPayload(initial ?? { widgets: [] }, draft, resetModular, false)
   function overlay(section: 'effects' | 'modular', keys: string[]) {
     const old = payload[section]
     const next = projection[section]

@@ -186,27 +186,28 @@ function clampHeight(value: unknown): number {
   return Math.min(720, Math.max(120, Math.round(num)))
 }
 
+// Limits apply when adding new entries. Existing lists may be longer and
+// include extension fields that must survive editing a different entry.
 function normalizeTodoItems(raw: unknown): DesktopTodoItem[] {
   if (!Array.isArray(raw))
     return []
   const list: DesktopTodoItem[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
-    if (list.length >= MAX_TODO_ITEMS)
-      break
     if (!entry || typeof entry !== 'object')
       continue
     const obj = entry as Record<string, unknown>
-    const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 140) : ''
-    if (!text)
+    const text = typeof obj.text === 'string' ? obj.text : ''
+    if (!text.trim())
       continue
     const id = (typeof obj.id === 'string' && obj.id.trim() !== '')
-      ? obj.id.trim().slice(0, 64)
+      ? obj.id
       : `todo-${list.length + 1}`
     if (seen.has(id))
       continue
     seen.add(id)
     list.push({
+      ...obj,
       id,
       text,
       done: Boolean(obj.done),
@@ -221,24 +222,22 @@ function normalizeCountdownEntries(raw: unknown): DesktopCountdownEntry[] {
   const list: DesktopCountdownEntry[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
-    if (list.length >= MAX_COUNTDOWN_ENTRIES)
-      break
     if (!entry || typeof entry !== 'object')
       continue
     const obj = entry as Record<string, unknown>
-    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 60) : ''
     const targetDate = normalizeIsoDate(obj.targetDate)
-    if (!label && !targetDate)
+    if (typeof obj.label !== 'string' && !targetDate)
       continue
     const id = (typeof obj.id === 'string' && obj.id.trim() !== '')
-      ? obj.id.trim().slice(0, 64)
+      ? obj.id
       : `cd-${list.length + 1}`
     if (seen.has(id))
       continue
     seen.add(id)
     list.push({
+      ...obj,
       id,
-      label: label || 'Renewal',
+      label: typeof obj.label === 'string' ? obj.label : 'Renewal',
       targetDate,
     })
   }
@@ -260,7 +259,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
     hardShadowHover: typeof rawEffects.hardShadowHover === 'boolean' ? rawEffects.hardShadowHover : defaults.effects.hardShadowHover,
     reduceMotion: Boolean(rawEffects.reduceMotion),
     enhancedClock: Boolean(rawEffects.enhancedClock),
-    clockGreeting: typeof rawEffects.clockGreeting === 'string' ? rawEffects.clockGreeting.slice(0, 80) : '',
+    clockGreeting: typeof rawEffects.clockGreeting === 'string' ? rawEffects.clockGreeting : '',
   }
 
   const modular = {
@@ -302,7 +301,7 @@ export function normalizeStudioConfig(raw: unknown): LeonStudioConfig {
       else if (item.type === 'clock') {
         base.showSeconds = typeof item.showSeconds === 'boolean' ? item.showSeconds : true
         base.use24Hour = typeof item.use24Hour === 'boolean' ? item.use24Hour : true
-        base.subtitle = typeof item.subtitle === 'string' ? item.subtitle.slice(0, 80) : ''
+        base.subtitle = typeof item.subtitle === 'string' ? item.subtitle : ''
       }
       else if (item.type === 'todo') {
         base.todoItems = normalizeTodoItems(item.todoItems)

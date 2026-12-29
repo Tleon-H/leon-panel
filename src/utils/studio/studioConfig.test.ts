@@ -106,6 +106,7 @@ test('todo and countdown widgets normalize cleanly, validate dates, compute day 
           { id: 'd1', label: 'Domain .dev', targetDate: '2026-12-01' },
           { id: 'd2', label: 'Invalid date kept empty', targetDate: '2026-99-99' },
           { id: 'd3', label: '', targetDate: '' },
+          { id: 'd4', label: null, targetDate: 'invalid' },
         ],
       },
     ],
@@ -120,6 +121,7 @@ test('todo and countdown widgets normalize cleanly, validate dates, compute day 
   assert.deepEqual(normalized.widgets[2].countdownEntries, [
     { id: 'd1', label: 'Domain .dev', targetDate: '2026-12-01' },
     { id: 'd2', label: 'Invalid date kept empty', targetDate: '' },
+    { id: 'd3', label: '', targetDate: '' },
   ])
 
   // Visual widget catalog exposes exactly the 5 supported widgets and every icon is bundled locally
@@ -138,6 +140,71 @@ test('loading or resaving a legacy account does not trim its 13th widget, memo o
   const loaded = normalizeStudioConfig({ widgets })
   assert.equal(loaded.widgets.length, 14)
   assert.deepEqual(normalizeStudioConfig(loaded).widgets, widgets)
+})
+
+test('editing one legacy entry preserves long text, surplus rows and unknown fields on other entries', () => {
+  const long = '文'.repeat(60) + '终'
+  const countdownEntries = Array.from({ length: 9 }, (_, i) => ({
+    id: 'c'.repeat(64) + i, label: i ? 'Entry ' + i : long, targetDate: '2027-01-01', extra: [false, null, i],
+  }))
+  const todoItems = Array.from({ length: 31 }, (_, i) => ({
+    id: 't' + i, text: i ? ' 文'.repeat(141) : 'Item', done: false, extra: { i },
+  }))
+  const raw = { widgets: [
+    { id: 'a', type: 'countdown', countdownEntries },
+    { id: 'b', type: 'todo', todoItems },
+    { id: 'c', type: 'clock', subtitle: long.repeat(2) },
+  ] }
+  const loaded = readStudioResponse({ code: 0, data: raw })!
+  const [dates, todos, clock] = loaded.widgets
+  assert.equal(dates.countdownEntries![0].label, long)
+  assert.equal(clock.subtitle, long.repeat(2))
+  assert.deepEqual(dates.countdownEntries, countdownEntries)
+  assert.deepEqual(todos.todoItems, todoItems)
+  dates.countdownEntries![1].label = ''
+  todos.todoItems![0].done = true
+  const expected = structuredClone(raw)
+  expected.widgets[0].countdownEntries![1].label = ''
+  expected.widgets[1].todoItems![0].done = true
+  assert.deepEqual(studioPayload(raw, loaded, false), expected)
+  const refreshed = readStudioResponse({ code: 0, data: expected })!
+  assert.equal(refreshed.widgets[0].countdownEntries![1].label, '')
+  refreshed.widgets[0].countdownEntries!.splice(1, 1)
+  refreshed.widgets[1].todoItems = refreshed.widgets[1].todoItems!.filter(item => !item.done)
+  expected.widgets[0].countdownEntries!.splice(1, 1)
+  expected.widgets[1].todoItems!.shift()
+  assert.deepEqual(studioPayload(raw, refreshed, false), expected)
+})
+
+test('sparse entries retain their raw defaults when a sibling is edited', () => {
+  const raw = { widgets: [
+    { id: 'a', type: 'countdown', countdownEntries: [
+      { id: 'first', label: 'Date', targetDate: 'invalid', custom: null },
+      { id: 'second', label: 'Later' },
+    ] },
+    { id: 'b', type: 'todo', todoItems: [{ id: 'one', text: 'First' }, { id: 'two', text: 'Second' }] },
+  ] }
+  const loaded = readStudioResponse({ code: 0, data: raw })!
+  loaded.widgets[0].countdownEntries![1].label = 'Last'
+  loaded.widgets[1].todoItems![1].done = true
+  const expected = structuredClone(raw)
+  expected.widgets[0].countdownEntries![1].label = 'Last'
+  Object.assign(expected.widgets[1].todoItems![1], { done: true })
+  assert.deepEqual(studioPayload(raw, loaded, false), expected)
+})
+
+test('an ambiguous list cannot silently lose a duplicate when edited, or block an independent clock save', async () => {
+  const raw = { widgets: [{ id: 'a', type: 'todo', todoItems: [{ id: 'one', text: 'First' }, { id: 'one', text: 'Second' }] }] }
+  const config = readStudioResponse({ code: 0, data: raw })!
+  config.widgets[0].todoItems![0].done = true
+  assert.throws(() => studioPayload(raw, config, false), /Ambiguous/)
+  config.effects.clockGreeting = 'Hello'
+  const commit = createStudioSnapshot(raw)
+  const result = await commit(() => true, async () => null, async (_, value) => {
+    assert.deepEqual(value, { ...raw, effects: { clockGreeting: 'Hello' } })
+    return ok
+  }, config, false, 'clock')
+  assert.equal(result.code, 0)
 })
 
 test('only successful no-record responses enable safe defaults, failed reads stay blocked', () => {
