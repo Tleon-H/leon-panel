@@ -634,10 +634,52 @@ async function dragCard(page, from, to) {
   await page.mouse.down()
   await page.mouse.move(source.x + source.width / 2 + 10, source.y + source.height / 2, { steps: 3 })
   await frame(page)
-  await page.mouse.move(target.x + target.width * 0.82, target.y + target.height * 0.6, { steps: 16 })
+  const x = target.x + target.width * 0.82
+  const y = target.y + target.height * 0.6
+  // CDP can dispatch every step across two slots in a few milliseconds.
+  // Finish the gesture after Sortable's 30 ms suppression of adjacent moves.
+  await page.mouse.move(x - 1, y, { steps: 16 })
+  await page.waitForTimeout(95)
+  await page.mouse.move(x, y)
   await frame(page)
   await page.mouse.up()
   await frame(page)
+}
+
+async function editToolbar(width) {
+  const fixture = await setup(width, 800, 'filtered-groups')
+  const { page, state } = fixture
+  const bar = byId(page, 'desktop-edit-bar')
+  const positions = () => page.locator(cards).evaluateAll(nodes => nodes.map(node => {
+    const { x, y, width, height } = node.getBoundingClientRect()
+    return [x, y, width, height]
+  }))
+  const check = async () => {
+    await frame(page)
+    const buttons = bar.getByRole('button')
+    assert.equal(await buttons.count(), 4)
+    for (const button of await buttons.all()) {
+      assert.ok(await button.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+          && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }), width + ' ' + await button.innerText())
+      await button.click({ trial: true })
+    }
+  }
+  const before = await positions()
+  await byId(page, 'home-toggle-edit-mode').click()
+  await check()
+  assert.deepEqual(await positions(), before)
+  await byId(page, 'desktop-edit-group-up').last().click()
+  await bar.locator('.leon-edit-mode-badge').waitFor()
+  await check()
+  await byId(page, 'desktop-edit-cancel').click()
+  await bar.waitFor({ state: 'hidden' })
+  assert.deepEqual(await positions(), before)
+  assert.equal(state.layouts.length, 0)
+  await close(fixture)
+  console.log(width, 'all edit actions reachable before and after changes, no grid shift PASS')
 }
 
 async function filteredGroups(width, height) {
@@ -1040,6 +1082,8 @@ try {
   }
   await filteredGroups(1081, 890)
   await filteredGroups(390, 844)
+  await editToolbar(641)
+  await editToolbar(768)
   await expiration()
   await searchControls()
   for (const scope of ['guest', 'public', 'foreign', 'wrong-group', 'mixed', 'unavailable'])
