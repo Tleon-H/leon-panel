@@ -16,6 +16,7 @@ import {
 
 interface Prop {
   itemInfo?: Panel.ItemInfo
+  sorting?: boolean
   size?: number // 默认70
   forceBackground?: string // 强制背景色
   iconTextColor?: string
@@ -27,6 +28,9 @@ interface Prop {
 const props = withDefaults(defineProps<Prop>(), {
   size: 70,
 })
+
+// Keep each icon's phase when its position in the list changes.
+const jiggleDelay = computed(() => props.sorting ? `-${Math.abs((props.itemInfo?.id ?? 0) * 193) % 480}ms` : undefined)
 
 const panelState = usePanelState()
 const { colorMode } = useThemeMode()
@@ -82,7 +86,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
 </script>
 
 <template>
-  <div class="app-icon w-full" :class="{ 'leon-icon-monochrome': isMonochromeIcons }">
+  <div class="app-icon w-full" :style="{ animationDelay: jiggleDelay }" :class="{ 'leon-icon-monochrome': isMonochromeIcons }">
     <!-- 详情图标 -->
     <div
       v-if="style === PanelPanelConfigStyleEnum.info"
@@ -127,7 +131,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           :style="{ '--leon-text-bg': cardAppearance.textBackground }"
         >
           <div class="app-icon-info-text-box-title text-[14px] leading-snug font-semibold tracking-[-0.01em] w-full">
-            <NEllipsis>
+            <NEllipsis :tooltip="sorting ? { show: false } : true">
               {{ itemInfo?.title }}
             </NEllipsis>
           </div>
@@ -136,7 +140,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
             class="app-icon-info-text-box-description mt-0.5 leading-snug"
             :style="{ color: cardAppearance.secondaryTextColor }"
           >
-            <NEllipsis :line-clamp="2" class="text-[12px]">
+            <NEllipsis :tooltip="sorting ? { show: false } : true" :line-clamp="2" class="text-[12px]">
               {{ itemInfo?.description }}
             </NEllipsis>
           </div>
@@ -158,7 +162,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           },
         ]"
         :style="smallIconTileStyle"
-        :title="itemInfo?.description || itemInfo?.title"
+        :title="sorting ? undefined : itemInfo?.description || itemInfo?.title"
       >
         <ItemIcon
           :item-icon="itemInfo?.icon"
@@ -173,7 +177,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         v-if="!iconTextIconHideTitle"
         class="app-icon-small-title text-center app-icon-text-shadow cursor-pointer mt-[4px]"
         :style="{ color: smallTitleColor }"
-        :title="itemInfo?.title"
+        :title="sorting ? undefined : itemInfo?.title"
       >
         <span
           :class="{ 'leon-text-backdrop': smallTitleBackground }"

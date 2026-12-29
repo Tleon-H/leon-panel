@@ -292,6 +292,18 @@
   padding-left: 2px;
 }
 
+// A second toolbar row would shift every following grid during a long press.
+.sun-main .item-list .leon-group-header {
+  flex-wrap: nowrap;
+}
+
+.leon-group-header .group-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .leon-group-count {
   display: inline-flex;
   align-items: center;
@@ -948,7 +960,7 @@
   box-shadow: none !important;
 }
 
-.leon-fx-reduce-motion *,
+.leon-fx-reduce-motion :where(:not(.sortable-fallback)),
 .leon-fx-reduce-motion *::before,
 .leon-fx-reduce-motion *::after {
   transition-duration: 0.01ms !important;
@@ -1510,15 +1522,13 @@
 }
 
 /* ===== Desktop Layout Edit Mode (Mobile-App-Style Jiggle & Drag Layout) ===== */
-.leon-home-content-edit-pad {
-  padding-top: 76px !important;
-}
-
+// Keep the actions below the scroll area. A top spacer would move the
+// selected icon out from under the pointer as edit mode starts.
 .leon-edit-mode-bar {
-  position: fixed;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
+  grid-row: 2;
+  margin-block: 4px;
+  margin-inline: auto;
   z-index: 65;
   display: flex;
   flex-wrap: wrap;
@@ -1629,19 +1639,6 @@
   cursor: not-allowed;
 }
 
-.leon-group-edit-frame {
-  padding: 14px 16px 18px;
-  border-radius: 18px;
-  border: 1.5px dashed color-mix(in srgb, var(--leon-accent-color, #0ea5e9) 52%, rgba(148, 163, 184, 0.4));
-  background: rgba(15, 23, 42, 0.22);
-  backdrop-filter: blur(8px);
-  transition: border-color 0.16s ease, background-color 0.16s ease;
-}
-
-.leon-tone-light .leon-group-edit-frame {
-  background: rgba(255, 255, 255, 0.52);
-}
-
 .leon-group-drag-handle {
   display: inline-flex;
   align-items: center;
@@ -1685,6 +1682,13 @@
   outline-offset: -3px;
 }
 
+.leon-group-action-btn.leon-group-save {
+  width: auto;
+  gap: 4px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+
 .leon-group-action-btn:disabled {
   opacity: 0.32;
   cursor: not-allowed;
@@ -1696,42 +1700,51 @@
   color: #f87171;
 }
 
-.leon-edit-drop-zone {
-  min-height: 76px;
-  padding: 6px 2px;
-}
-
 .leon-edit-card-shell {
   position: relative;
-  transform-origin: center center;
-  animation: leon-edit-jiggle 0.42s ease-in-out infinite alternate;
 }
 
-.leon-edit-card-shell.is-alt {
-  animation-delay: -0.21s;
-  animation-duration: 0.46s;
+.leon-card-item,
+.leon-group-drag-handle {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+
+// Sortable owns the slot's transform. The inner app alone rocks, leaving
+// badges, pointer targets and keyboard focus still during a swap.
+.leon-edit-card-shell[data-jiggle] > .app-icon {
+  --leon-rock-angle: 0.48deg;
+  animation: leon-edit-jiggle 240ms cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+}
+
+.leon-edit-card-shell.is-small > .app-icon {
+  --leon-rock-angle: 1.05deg;
 }
 
 @keyframes leon-edit-jiggle {
-  0% {
-    transform: rotate(-0.65deg);
+  from {
+    transform: rotate(calc(-1 * var(--leon-rock-angle)));
   }
-  100% {
-    transform: rotate(0.65deg);
+  to {
+    transform: rotate(var(--leon-rock-angle));
   }
 }
 
-.leon-edit-card-shell.is-small {
-  animation-name: leon-edit-jiggle-small;
+.leon-edit-card-shell :is(.leon-themed-card, .leon-themed-small-tile, .item-icon) {
+  transition: none !important;
+  scale: none !important;
+  transform: none !important;
 }
 
-@keyframes leon-edit-jiggle-small {
-  0% {
-    transform: rotate(-1.35deg);
-  }
-  100% {
-    transform: rotate(1.35deg);
-  }
+.leon-edit-card-shell :is(.leon-themed-card, .leon-themed-small-tile) {
+  box-shadow: var(--leon-card-shadow, none) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.leon-edit-card-shell :is(.leon-themed-card, .leon-themed-small-tile)::before,
+.leon-edit-card-shell :is(.leon-themed-card, .leon-themed-small-tile)::after {
+  content: none !important;
 }
 
 .leon-card-del-badge,
@@ -1770,33 +1783,40 @@
   transform: scale(1.14);
 }
 
-.leon-drag-ghost {
-  opacity: 0.32 !important;
-  filter: grayscale(40%);
+// The empty grid slot is the drop target. Leave the pointer copy's inline
+// transform intact, including with reduced motion.
+.leon-drag-ghost,
+.leon-group-drag-ghost {
+  opacity: 0 !important;
+  pointer-events: none;
 }
 
-.leon-drag-chosen {
-  animation: none !important;
-  transform: scale(1.04) !important;
+.leon-drag-chosen,
+.leon-group-drag-chosen {
   z-index: 20;
 }
 
-.leon-group-drag-ghost {
-  opacity: 0.35;
+.leon-card-item:is(.sortable-drag, .leon-drag-ghost, .leon-drag-chosen) > .app-icon,
+.leon-group-drag-chosen .app-icon,
+.leon-fx-reduce-motion .leon-edit-card-shell .app-icon {
+  animation: none !important;
+}
+
+.leon-card-item.sortable-drag .leon-card-edit-ctl {
+  visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .leon-edit-card-shell {
+  .leon-edit-card-shell > .app-icon {
     animation: none !important;
   }
 }
 
 @media (max-width: 640px) {
   .leon-edit-mode-bar {
-    top: 8px;
     width: calc(100vw - 16px);
-    padding: 8px 10px;
-    gap: 8px;
+    padding: 5px 8px;
+    gap: 4px;
     border-radius: 14px;
   }
 
@@ -1825,21 +1845,31 @@
   }
 
   .leon-desktop-edit-active .leon-group-header {
-    flex-wrap: wrap;
-    row-gap: 8px;
+    gap: 4px;
   }
 
+  .leon-desktop-edit-active .leon-group-index,
+  .leon-desktop-edit-active .leon-group-count,
   .leon-desktop-edit-active .leon-group-rule {
     display: none;
   }
 
-  .leon-desktop-edit-active .group-buttons {
-    width: 100%;
-    justify-content: flex-end;
+  .sun-main.leon-desktop-edit-active .leon-group-header .group-buttons {
+    flex: none;
+    margin-left: auto;
+    gap: 2px;
+    // Leave room for the title even with wide margins or longer translations.
+    max-width: calc(100% - 100px);
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
-  .leon-home-content-edit-pad {
-    padding-top: 104px !important;
+  .leon-desktop-edit-active .group-buttons > button {
+    flex: none;
+  }
+
+  .leon-desktop-edit-active .group-buttons > button:focus-visible {
+    outline-offset: -3px;
   }
 }
 

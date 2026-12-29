@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMediaQuery } from '@vueuse/core'
 import { VueDraggable } from 'vue-draggable-plus'
 import { NBackTop, NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -85,6 +86,7 @@ const network = provideNetworkMode(session.current)
 onBeforeUnmount(watchHomeSession(session))
 
 const scrollContainerRef = ref<HTMLElement | undefined>(undefined)
+let jiggleObserver: IntersectionObserver | undefined
 
 const editItemInfoShow = ref<boolean>(false)
 const editItemInfoData = ref<Panel.ItemInfo | null>(null)
@@ -107,7 +109,11 @@ const settingInitialApp = ref<string | undefined>(undefined)
 const desktopEditMode = ref(false)
 const desktopEditSaving = ref(false)
 const desktopEditSnapshot = ref<DesktopLayoutSnapshot<ItemGroup, ItemCard> | null>(null)
-const longPressTriggered = ref(false)
+const canLongPress = computed(() => authStore.visitMode === VisitMode.VISIT_MODE_LOGIN
+  && !panelState.isPreviewingAppearance && !desktopEditMode.value)
+
+const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+const reorderDuration = computed(() => (prefersReducedMotion.value || studioStore.config.effects.reduceMotion) ? 0 : 180)
 const groupModalShow = ref(false)
 const homeScrollEdge = useScrollEdgeFade(scrollContainerRef, { threshold: 6, disabled: desktopEditMode })
 
@@ -303,10 +309,6 @@ function openChosenAddress(method: 1 | 2 | 3, href: string, title?: string) {
 }
 
 function handleItemClick(itemGroupIndex: number, item: Panel.ItemInfo) {
-  if (longPressTriggered.value) {
-    longPressTriggered.value = false
-    return
-  }
   if (desktopEditMode.value || (items.value[itemGroupIndex] && items.value[itemGroupIndex].sortStatus)) {
     handleEditItem(item)
     return
@@ -592,10 +594,10 @@ function handleRightMenuSelect(key: string | number) {
 }
 
 function handleContextMenu(e: MouseEvent, itemGroupIndex: number, item: Panel.ItemInfo) {
-  if (items.value[itemGroupIndex] && items.value[itemGroupIndex].sortStatus)
+  e.preventDefault()
+  if (items.value[itemGroupIndex]?.sortStatus || (canLongPress.value && 'pointerType' in e && e.pointerType === 'touch'))
     return
 
-  e.preventDefault()
   currentRightSelectItem.value = item
   dropdownShow.value = false
   nextTick().then(() => {
@@ -711,7 +713,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  cancelCardLongPress()
+  jiggleObserver?.disconnect()
   window.removeEventListener('keydown', handlePreviewKeydown)
   panelState.cancelAppearancePreview()
   listState = disposeHomeList(listState)
@@ -780,11 +782,10 @@ function handleAddItem(itemIconGroupId?: number) {
 }
 
 // ==================== 全局桌面编辑模式（纯草稿态 + 单事务原子提交） ====================
-let longPressTimer: ReturnType<typeof setTimeout> | null = null
-let longPressOriginX = 0
-let longPressOriginY = 0
 let nextDraftTempId = -1
 
+const dragSession = ref(0)
+const holdingCard = ref(false)
 const groupModalSaving = ref(false)
 const groupModalModel = ref<Panel.ItemIconGroup>({
   title: '',
@@ -829,39 +830,66 @@ const draggableGroups = computed<ItemGroup[]>({
   },
 })
 
-function cancelCardLongPress() {
-  if (longPressTimer) {
-    clearTimeout(longPressTimer)
-    longPressTimer = null
+// Sortable captures the source group at pointerdown, before a long press
+// enters edit mode. Check permissions at the time of the actual transfer.
+const cardDragGroup = {
+  name: 'leon-desktop-items',
+  pull: (to: unknown, from: unknown) => to === from || (desktopEditMode.value && !searchActive.value),
+  put: ['leon-desktop-items'],
+}
+
+// Only animate visible cards. Observe the stationary slot, never the rotating child.
+function observeJiggle(el: HTMLElement, { value, oldValue }: { value: boolean; oldValue: boolean | null }) {
+  if (!!value === !!oldValue)
+    return
+  if (!value) {
+    jiggleObserver?.unobserve(el)
+    el.removeAttribute('data-jiggle')
+    return
+  }
+  jiggleObserver ??= new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries)
+      target.toggleAttribute('data-jiggle', isIntersecting && target.classList.contains('leon-edit-card-shell'))
+  }, { root: scrollContainerRef.value })
+  jiggleObserver.observe(el)
+}
+
+const vJiggle = {
+  mounted: observeJiggle,
+  updated: observeJiggle,
+  beforeUnmount: (el: HTMLElement) => jiggleObserver?.unobserve(el),
+}
+
+// A long hold can outlive any timeout. Ignore only the release click of this
+// gesture, including when the grid moved under the pointer. Keep keyboard clicks.
+let suppressRelease = false
+function startPointerGesture() {
+  suppressRelease = false
+}
+
+function suppressGestureClick() {
+  suppressRelease = true
+}
+
+function handleGestureClick(event: MouseEvent) {
+  if (suppressRelease && event.detail > 0) {
+    event.preventDefault()
+    event.stopPropagation()
+    suppressRelease = false
   }
 }
 
-function handleCardLongPressStart(event: PointerEvent) {
-  if (
-    desktopEditMode.value
-    || panelState.isPreviewingAppearance
-    || authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN
-    || event.button > 0
-  )
+// Let Sortable own the delay and motion threshold, so lifting the finger
+// between choosing an icon and dragging it is optional.
+function handleCardLongPressStart(groupId?: number) {
+  // Sortable can retain its initial listener after Cancel replaces the draft.
+  const group = items.value.find(item => item.id === groupId)
+  if (!group || group.sortStatus || !canLongPress.value)
     return
-  cancelCardLongPress()
-  longPressOriginX = event.clientX
-  longPressOriginY = event.clientY
-  longPressTimer = setTimeout(() => {
-    longPressTimer = null
-    longPressTriggered.value = true
-    enterDesktopEditMode()
-    setTimeout(() => {
-      longPressTriggered.value = false
-    }, 350)
-  }, 550)
-}
-
-function handleCardLongPressMove(event: PointerEvent) {
-  if (!longPressTimer)
-    return
-  if (Math.hypot(event.clientX - longPressOriginX, event.clientY - longPressOriginY) > 8)
-    cancelCardLongPress()
+  suppressGestureClick()
+  enterDesktopEditMode()
+  // Do not shrink the drop area under an already pressed bottom-row card.
+  holdingCard.value = desktopEditMode.value
 }
 
 function enterDesktopEditMode() {
@@ -882,6 +910,11 @@ function enterDesktopEditMode() {
 function cancelDesktopEditMode() {
   if (!desktopEditMode.value || desktopEditSaving.value)
     return
+  holdingCard.value = false
+  // Escape can arrive before touchend. Destroy the active Sortable instance
+  // and its pointer copy before restoring the snapshot in that case.
+  if (scrollContainerRef.value?.querySelector('.leon-card-region .sortable-fallback'))
+    dragSession.value++
   const snap = desktopEditSnapshot.value
   groupModalShow.value = false
   editItemInfoShow.value = false
@@ -949,7 +982,7 @@ function toggleDesktopEditMode() {
     enterDesktopEditMode()
 }
 
-function handleDesktopItemsDragChange() {
+function handleDesktopItemsDragEnd() {
   syncGroupOwnership(items.value)
 }
 
@@ -1126,6 +1159,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         'leon-fx-reduce-motion': studioStore.config.effects.reduceMotion,
         'leon-preview-active': panelState.isPreviewingAppearance,
         'leon-desktop-edit-active': desktopEditMode,
+        'leon-card-hold': holdingCard,
       },
     ]"
     :style="homepageTheme.cssVars"
@@ -1135,6 +1169,8 @@ function handleDraftItemSave(draft: Panel.Info) {
     :data-layout-mode="activePanelConfig.layoutMode || 'standard'"
     :data-preview-preset="panelState.previewPresetId || ''"
     :data-desktop-edit="desktopEditMode ? 'true' : 'false'"
+    @pointerdown.capture="startPointerGesture"
+    @click.capture="handleGestureClick"
   >
     <!-- /?safe=1 防锁死安全模式提示条 -->
     <div v-if="studioStore.safeMode" class="leon-safe-banner" role="status" data-testid="home-safe-mode-banner">
@@ -1156,7 +1192,7 @@ function handleDraftItemSave(draft: Panel.Info) {
 
     <!-- 全局桌面编辑模式悬浮控制条 -->
     <div
-      v-if="desktopEditMode"
+      v-if="desktopEditMode && !holdingCard"
       class="leon-edit-mode-bar"
       role="region"
       aria-live="polite"
@@ -1240,7 +1276,6 @@ function handleDraftItemSave(draft: Panel.Info) {
         class="p-2.5 mx-auto leon-home-content"
         :class="{
           'leon-home-content-dock-pad pb-[140px]': panelState.isPreviewingAppearance || activePanelConfig.layoutMode === 'dock',
-          'leon-home-content-edit-pad': desktopEditMode,
         }"
         :style="{
           marginTop: `${activePanelConfig.marginTop}%`,
@@ -1327,12 +1362,15 @@ function handleDraftItemSave(draft: Panel.Info) {
 
             <!-- 组纵向排列（桌面编辑模式下支持拖拽重排分组顺序） -->
             <VueDraggable
+              :key="dragSession"
               v-model="draggableGroups"
               item-key="id"
               handle=".leon-group-drag-handle"
-              :animation="260"
+              :animation="reorderDuration"
+              chosen-class="leon-group-drag-chosen"
               :disabled="!desktopEditMode || searchActive"
               ghost-class="leon-group-drag-ghost"
+              @start="suppressGestureClick"
             >
               <div
                 v-for="(itemGroup, itemGroupIndex) in draggableGroups"
@@ -1341,11 +1379,6 @@ function handleDraftItemSave(draft: Panel.Info) {
                 :data-group-id="itemGroup.id"
                 :data-group-title="itemGroup.title"
                 :data-group-style="groupIconStyle(itemGroup)"
-                :class="[
-                  desktopEditMode
-                    ? 'leon-group-edit-frame'
-                    : (itemGroup.sortStatus ? 'shadow-2xl border shadow-[0_0_30px_10px_rgba(0,0,0,0.3)]  p-[10px] rounded-2xl' : ''),
-                ]"
                 @mouseenter="handleSetHoverStatus(itemGroupIndex, true)"
                 @mouseleave="handleSetHoverStatus(itemGroupIndex, false)"
               >
@@ -1363,7 +1396,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                   <span v-if="homepageTheme.card.isFlatGeometric" class="leon-group-index" aria-hidden="true">
                     {{ String(itemGroupIndex + 1).padStart(2, '0') }}
                   </span>
-                  <span class="group-title text-[15px] font-semibold tracking-tight text-shadow">
+                  <span class="group-title text-[15px] font-semibold tracking-tight text-shadow" :title="itemGroup.title">
                     {{ itemGroup.title }}
                   </span>
                   <span class="leon-group-count lp-glass-clear" aria-hidden="true">
@@ -1447,6 +1480,15 @@ function handleDraftItemSave(draft: Panel.Info) {
                         <SvgIcon icon="lucide:plus" />
                       </button>
                       <button
+                        v-if="itemGroup.sortStatus"
+                        type="button"
+                        class="leon-group-action-btn leon-group-save"
+                        @click="handleSaveSort(itemGroup)"
+                      >
+                        <SvgIcon icon="lucide:check" />
+                        <span>{{ $t('common.saveSort') }}</span>
+                      </button>
+                      <button
                         type="button"
                         class="leon-group-action-btn"
                         :class="{ 'is-active': itemGroup.sortStatus }"
@@ -1466,38 +1508,43 @@ function handleDraftItemSave(draft: Panel.Info) {
                     <VueDraggable
                       v-model="itemGroup.items"
                       item-key="id"
-                      :animation="260"
+                      :animation="reorderDuration"
+                      easing="cubic-bezier(0.2, 0, 0.2, 1)"
+                      :fallback-tolerance="8"
+                      :scroll-sensitivity="holdingCard ? 0 : 30"
                       class="icon-info-box"
-                      :class="{ 'leon-edit-drop-zone': desktopEditMode }"
-                      :group="desktopEditMode ? 'leon-desktop-items' : undefined"
+                      :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       filter=".not-drag, .leon-card-edit-ctl"
                       :prevent-on-filter="false"
-                      :disabled="!itemGroup.sortStatus"
-                      @change="handleDesktopItemsDragChange"
+                      :delay="itemGroup.sortStatus ? 0 : 550"
+                      :touch-start-threshold="8"
+                      :disabled="!itemGroup.sortStatus && !canLongPress"
+                      :sort="!!itemGroup.sortStatus"
+                      @choose="handleCardLongPressStart(itemGroup.id)"
+                      @unchoose="holdingCard = false"
+                      @start="suppressGestureClick"
+                      @end="handleDesktopItemsDragEnd"
                     >
                       <div
                         v-for="(item, index) in itemGroup.items"
                         :key="item.id || index"
+                        v-jiggle="!!itemGroup.sortStatus && !!reorderDuration"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
-                        :title="item.description"
+                        :title="itemGroup.sortStatus ? undefined : item.description"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
-                          desktopEditMode ? 'leon-edit-card-shell' : '',
-                          desktopEditMode && index % 2 === 1 ? 'is-alt' : '',
+                          itemGroup.sortStatus ? 'leon-edit-card-shell' : '',
                         ]"
                         @contextmenu="(e) => handleContextMenu(e, itemGroupIndex, item)"
-                        @keydown.enter.prevent="handleItemClick(itemGroupIndex, item)"
-                        @pointerdown="handleCardLongPressStart"
-                        @pointerup="cancelCardLongPress"
-                        @pointercancel="cancelCardLongPress"
-                        @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
-                        @pointermove="(e) => { handleCardLongPressMove(e); if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
-                        @pointerleave="(e) => { cancelCardLongPress(); resetCardPointerFx(e) }"
+                        @keydown.enter.self.prevent="handleItemClick(itemGroupIndex, item)"
+                        @pointerenter="(e) => { if (!itemGroup.sortStatus) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
+                        @pointermove="(e) => { if (!itemGroup.sortStatus) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
+                        @pointerleave="resetCardPointerFx"
                       >
                         <button
                           v-if="desktopEditMode"
@@ -1522,6 +1569,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                         <AppIcon
                           :class="itemGroup.sortStatus ? 'cursor-move' : 'cursor-pointer'"
                           :item-info="item"
+                          :sorting="itemGroup.sortStatus"
                           :icon-text-color="activePanelConfig.iconTextColor"
                           :icon-text-info-hide-description="activePanelConfig.iconTextInfoHideDescription || false"
                           :icon-text-icon-hide-title="activePanelConfig.iconTextIconHideTitle || false"
@@ -1551,38 +1599,43 @@ function handleDraftItemSave(draft: Panel.Info) {
                     <VueDraggable
                       v-model="itemGroup.items"
                       item-key="id"
-                      :animation="260"
+                      :animation="reorderDuration"
+                      easing="cubic-bezier(0.2, 0, 0.2, 1)"
+                      :fallback-tolerance="8"
+                      :scroll-sensitivity="holdingCard ? 0 : 30"
                       class="icon-small-box"
-                      :class="{ 'leon-edit-drop-zone': desktopEditMode }"
-                      :group="desktopEditMode ? 'leon-desktop-items' : undefined"
+                      :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       filter=".not-drag, .leon-card-edit-ctl"
                       :prevent-on-filter="false"
-                      :disabled="!itemGroup.sortStatus"
-                      @change="handleDesktopItemsDragChange"
+                      :delay="itemGroup.sortStatus ? 0 : 550"
+                      :touch-start-threshold="8"
+                      :disabled="!itemGroup.sortStatus && !canLongPress"
+                      :sort="!!itemGroup.sortStatus"
+                      @choose="handleCardLongPressStart(itemGroup.id)"
+                      @unchoose="holdingCard = false"
+                      @start="suppressGestureClick"
+                      @end="handleDesktopItemsDragEnd"
                     >
                       <div
                         v-for="(item, index) in itemGroup.items"
                         :key="item.id || index"
+                        v-jiggle="!!itemGroup.sortStatus && !!reorderDuration"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
-                        :title="item.description"
+                        :title="itemGroup.sortStatus ? undefined : item.description"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
-                          desktopEditMode ? 'leon-edit-card-shell is-small' : '',
-                          desktopEditMode && index % 2 === 1 ? 'is-alt' : '',
+                          itemGroup.sortStatus ? 'leon-edit-card-shell is-small' : '',
                         ]"
                         @contextmenu="(e) => handleContextMenu(e, itemGroupIndex, item)"
-                        @keydown.enter.prevent="handleItemClick(itemGroupIndex, item)"
-                        @pointerdown="handleCardLongPressStart"
-                        @pointerup="cancelCardLongPress"
-                        @pointercancel="cancelCardLongPress"
-                        @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
-                        @pointermove="(e) => { handleCardLongPressMove(e); if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
-                        @pointerleave="(e) => { cancelCardLongPress(); resetCardPointerFx(e) }"
+                        @keydown.enter.self.prevent="handleItemClick(itemGroupIndex, item)"
+                        @pointerenter="(e) => { if (!itemGroup.sortStatus) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
+                        @pointermove="(e) => { if (!itemGroup.sortStatus) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
+                        @pointerleave="resetCardPointerFx"
                       >
                         <button
                           v-if="desktopEditMode"
@@ -1607,6 +1660,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                         <AppIcon
                           :class="itemGroup.sortStatus ? 'cursor-move' : 'cursor-pointer'"
                           :item-info="item"
+                          :sorting="itemGroup.sortStatus"
                           :icon-text-color="activePanelConfig.iconTextColor"
                           :icon-text-info-hide-description="!activePanelConfig.iconTextInfoHideDescription"
                           :icon-text-icon-hide-title="activePanelConfig.iconTextIconHideTitle || false"
@@ -1630,19 +1684,6 @@ function handleDraftItemSave(draft: Panel.Info) {
                   </div>
                 </div>
 
-                <!-- 单分组快速排序保存栏（非全局编辑模式时显示） -->
-                <div v-if="itemGroup.sortStatus && !desktopEditMode" class="flex mt-[10px]">
-                  <div>
-                    <NButton :color="homepageTheme.controlBackground" :text-color="homepageTheme.controlTextColor" class="leon-control-btn" @click="handleSaveSort(itemGroup)">
-                      <template #icon>
-                        <SvgIcon class="font-xl" icon="lucide:check" />
-                      </template>
-                      <div>
-                        {{ $t('common.saveSort') }}
-                      </div>
-                    </NButton>
-                  </div>
-                </div>
               </div>
             </VueDraggable>
           </div>
@@ -1777,7 +1818,7 @@ function handleDraftItemSave(draft: Panel.Info) {
     <!-- 悬浮按钮 -->
     <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
       <span class="lp-glass-rim" aria-hidden="true" />
-      <NButtonGroup vertical>
+      <NButtonGroup :vertical="!desktopEditMode || holdingCard">
         <NetworkButton
           v-if="activePanelConfig.netModeChangeButtonShow"
           :color="homepageTheme.controlBackground"
@@ -1950,6 +1991,36 @@ html {
   position: relative;
   overflow: hidden;
   user-select: none;
+}
+
+/* Reserve space only during sorting for this version's fixed scrollport. */
+.sun-main.leon-desktop-edit-active:not(.leon-card-hold) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+
+.leon-desktop-edit-active:not(.leon-card-hold) .lp-home-scroll {
+  position: relative;
+  min-height: 0;
+  grid-row: 1;
+}
+
+.leon-desktop-edit-active:not(.leon-card-hold) .leon-dock-bar {
+  position: relative;
+  grid-row: 3;
+  justify-self: center;
+  left: auto;
+  bottom: auto;
+  transform: none;
+}
+
+.leon-desktop-edit-active:not(.leon-card-hold) .fixed-element {
+  position: relative;
+  grid-row: 4;
+  justify-self: center;
+  right: auto;
+  bottom: auto;
 }
 
 .cover {

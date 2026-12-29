@@ -953,7 +953,7 @@ test('bauhaus badge sizing, small icon title ellipsis, mobile dock padding, and 
   const appIcon = source('src/views/home/components/AppIcon/index.vue')
   assert.match(appIcon, /resolveCardIconInk\(/)
   assert.match(appIcon, /:foreground-background="smallIconInk\.background"/)
-  assert.match(appIcon, /:title="itemInfo\?\.title"/)
+  assert.match(appIcon, /:title="sorting \? undefined : itemInfo\?\.title"/)
 
   const appStarter = source('src/views/home/components/AppStarter/index.vue')
   const iconMatches = [...appStarter.matchAll(/icon:\s*'([^']+)'/g)]
