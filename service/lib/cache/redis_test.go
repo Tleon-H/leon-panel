@@ -17,6 +17,7 @@ import (
 
 type testRESPServer struct {
 	mu           sync.Mutex
+	now          time.Time // Controlled under mu so scheduling cannot expire a live lease.
 	hashes       map[string]map[string]string
 	strings      map[string]string
 	stringExpiry map[string]time.Time
@@ -33,6 +34,7 @@ func startTestRESPServer(t *testing.T) (*testRESPServer, string) {
 		t.Fatal(err)
 	}
 	srv := &testRESPServer{
+		now:          time.Now(),
 		hashes:       make(map[string]map[string]string),
 		strings:      make(map[string]string),
 		stringExpiry: make(map[string]time.Time),
@@ -144,9 +146,9 @@ func (s *testRESPServer) handleConn(conn net.Conn) {
 				if parseErr == nil && n > 0 {
 					switch opt {
 					case "EX":
-						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Second)
+						s.stringExpiry[args[1]] = s.now.Add(time.Duration(n) * time.Second)
 					case "PX":
-						s.stringExpiry[args[1]] = time.Now().Add(time.Duration(n) * time.Millisecond)
+						s.stringExpiry[args[1]] = s.now.Add(time.Duration(n) * time.Millisecond)
 					}
 				}
 			}
@@ -157,7 +159,7 @@ func (s *testRESPServer) handleConn(conn net.Conn) {
 				s.mu.Unlock()
 				continue
 			}
-			if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !time.Now().Before(exp) {
+			if exp, hasExp := s.stringExpiry[args[1]]; hasExp && !s.now.Before(exp) {
 				delete(s.strings, args[1])
 				delete(s.stringExpiry, args[1])
 			}
@@ -257,10 +259,16 @@ func TestRedisCacheGetErrAndIsolatedNativeTTLBootLease(t *testing.T) {
 	}
 	srv.mu.Lock()
 	delete(srv.failGetKey, leaseKey)
+	srv.now = srv.now.Add(119 * time.Millisecond)
 	srv.mu.Unlock()
 
 	// Native Redis TTL expiry and explicit retirement are distinct states.
-	time.Sleep(180 * time.Millisecond)
+	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseActive {
+		t.Fatalf("expected active heartbeat before TTL, got state=%v err=%v", state, err)
+	}
+	srv.mu.Lock()
+	srv.now = srv.now.Add(time.Millisecond)
+	srv.mu.Unlock()
 	if state, err := c.GetBootLease(bootID); err != nil || state != BootLeaseIdle {
 		t.Fatalf("expected the heartbeat TTL to leave a registered idle identity, got state=%v err=%v", state, err)
 	}
