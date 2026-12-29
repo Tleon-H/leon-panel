@@ -68,6 +68,7 @@ test('temporary login and explicit tab logout take precedence over the shared se
 
 function setup(overrides = {}) {
   const statuses = []
+  const displayed = []
   const calls = []
   let lookups = 0
   const selector = createNetworkSelector({
@@ -83,9 +84,12 @@ function setup(overrides = {}) {
       return response
     },
     ...overrides,
-    publish: value => statuses.push(value),
+    publish(value, lan) {
+      statuses.push(value)
+      displayed.push(lan)
+    },
   })
-  return { ...selector, calls, lookups: () => lookups, status: () => statuses.at(-1) }
+  return { ...selector, calls, lookups: () => lookups, status: () => statuses.at(-1), lan: () => displayed.at(-1) }
 }
 
 test('legacy 0 and 1 map to fixed modes, scoped by account and separate from guest', () => {
@@ -156,6 +160,35 @@ test('VPN with exact CORS marker makes one credential-free check, even across ma
   t.mock.timers.tick(recheckMs)
   assert.equal(selector.preferLan(), false)
   assert.equal(resolveContextMenuChoice(card, 'open:lan:2').href, card.lanUrl)
+})
+
+test('expiry invalidates the displayed route and primary click together with throttled timers', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  for (const origin of [policy.trustedOrigin, panel]) {
+    const selector = setup({ origin })
+    await selector.refresh('auto', true)
+    assert.equal(selector.status(), origin === panel ? 'verified' : 'origin')
+    t.mock.timers.tick(recheckMs - 1)
+    selector.expire()
+    assert.equal(selector.lan(), true)
+    assert.equal(selector.preferLan(), true)
+    t.mock.timers.tick(1)
+    // Either rendering first or a click before the next paint must revoke LAN.
+    if (origin === panel)
+      selector.expire()
+    assert.equal(selector.preferLan(), false)
+    assert.equal(selector.status(), 'expired')
+    assert.equal(selector.lan(), false)
+    t.mock.timers.setTime(10_000)
+    assert.equal(selector.preferLan(), false)
+    assert.equal(selector.lookups(), 1)
+    await selector.refresh('lan', true)
+    t.mock.timers.tick(recheckMs + 1)
+    selector.expire()
+    assert.equal(selector.preferLan(), true)
+    assert.equal(selector.lan(), true)
+    assert.equal(selector.status(), 'manual')
+  }
 })
 
 test('outside, denied, TLS/CORS and nonmatching or opaque responses fail closed', async () => {

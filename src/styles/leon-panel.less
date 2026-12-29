@@ -192,9 +192,55 @@
   border-radius: var(--leon-card-radius, 18px);
 }
 
+.leon-match-field {
+  color: var(--leon-chrome-text);
+  background: var(--leon-chrome-bg);
+}
+
+.leon-address-option {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.leon-address-option small {
+  max-width: min(214px, 62vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leon-current-address {
+  max-width: min(260px, 80vw);
+  padding: 6px 14px;
+  font-size: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--leon-ui-border);
+}
+
 .leon-card-item {
+  position: relative;
   min-width: 0;
   border-radius: var(--leon-card-radius, 16px);
+}
+
+.leon-card-item[data-destination]:not([data-destination='']):is(:hover, :focus-visible)::after {
+  content: attr(data-destination);
+  pointer-events: none;
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  left: 0;
+  right: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--leon-ui-text);
+  background: var(--leon-ui-surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+  font-size: 11px;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .leon-card-item:focus-visible {
@@ -849,11 +895,6 @@
     opacity: 1;
   }
 
-  .fixed-element {
-    right: 8px;
-    bottom: calc(12px + env(safe-area-inset-bottom));
-  }
-
   .icon-info-box,
   .icon-small-box {
     gap: 12px;
@@ -981,10 +1022,8 @@
 }
 
 .leon-dock-bar {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(14px + env(safe-area-inset-bottom));
+  position: relative;
+  justify-self: center;
   z-index: 45;
   display: flex;
   align-items: center;

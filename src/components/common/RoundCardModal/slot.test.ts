@@ -30,6 +30,8 @@ async function renderModal(headerExtra: string) {
     const _withCtx = vue.withCtx
     const _openBlock = vue.openBlock
     const _createBlock = vue.createBlock
+    const _createElementVNode = vue.createElementVNode
+    const _createVNode = vue.createVNode
     ${body}
     return render
   `)(vue)
@@ -58,7 +60,7 @@ async function renderModal(headerExtra: string) {
   const Modal = defineComponent({
     props: { show: Boolean, title: String, size: String },
     setup() {
-      return { NModal: StubModal, showModal: true, bindAttrs: { class: '', style: '' } }
+      return { NModal: StubModal, NButton: () => null, showModal: true, bindAttrs: { class: '', style: '' } }
     },
     render,
   })
@@ -73,6 +75,7 @@ async function renderModal(headerExtra: string) {
       })
     },
   })
+  app.config.globalProperties.$t = (key: string) => key
   await renderToString(app)
   return received
 }

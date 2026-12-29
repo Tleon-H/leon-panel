@@ -34,6 +34,8 @@
     "1400": "参数格式错误"
   },
   "appLauncher": {
+    "expand": "展开系统应用导航",
+    "collapse": "折叠系统应用导航",
     "title": "系统应用",
     "sectionAccount": "账号",
     "sectionAppearance": "外观与工作台",
@@ -502,6 +504,10 @@
     }
   },
   "common": {
+    "search": "搜索",
+    "close": "关闭",
+    "clear": "清空搜索",
+    "backToTop": "返回顶部",
     "action": "操作",
     "add": "添加",
     "addSuccess": "添加成功",
@@ -590,7 +596,18 @@
       "engineTitle": "名称",
       "engineUp": "上移",
       "inputPlaceholder": "请输入搜索内容",
-      "keyboardHint": "上下键选择，回车打开。没有匹配时回车使用搜索引擎",
+      "keyboardHint": "↑↓ 选择，回车打开",
+      "localDisabled": "本地项目搜索已停用。",
+      "localBlocked": "本地项目搜索已停用。取消勾选后可使用搜索引擎。",
+      "localOnly": "仅搜本地",
+      "privateHint": "疑似地址，回车不会外搜。",
+      "external": "发送到 {host} 搜索",
+      "engineHint": "回车将使用 {host} 搜索",
+      "matched": "命中 {fields}",
+      "url": "默认主机名",
+      "lanUrl": "内网主机名",
+      "title": "标题",
+      "description": "描述",
       "openWithNewOpen": "新窗口打开"
     },
     "systemMonitor": {

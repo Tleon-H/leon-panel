@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { VueDraggable } from 'vue-draggable-plus'
-import { NBackTop, NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { DropdownOption } from 'naive-ui'
+import { NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AppIcon } from './components'
 import KomariOverview from '@/components/deskModule/KomariOverview/index.vue'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { deletes, getListByGroupId, saveSort } from '@/api/panel/itemIcon'
 import { getList as getGroupList, saveDesktopLayout } from '@/api/panel/itemIconGroup'
-import { acceptLoadedIcons, filterIconGroups, moveMatchIndex } from '@/utils/search/filterIcons'
+import { acceptLoadedIcons, filterIconGroups, mergeVisibleOrder, moveMatchIndex } from '@/utils/search/filterIcons'
 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
@@ -41,14 +42,14 @@ import {
 } from '@/utils/panel/desktopEdit'
 import { APPEARANCE_PRESETS, APPEARANCE_PRESET_IDS, DEFAULT_APPEARANCE_SCOPES, hasSelectedScope, resolveHomepageThemeVars } from '@/utils/panel/appearance'
 import type { AppearancePresetId, AppearancePresetScopes } from '@/utils/panel/appearance'
-import { contextMenuEntries, contextNewTabFeatures, resolveContextMenuChoice, resolvePrimaryItemOpen } from '@/utils/panel/contextMenu'
+import { contextHostname, contextMenuEntries, contextNewTabFeatures, resolveContextMenuChoice, resolvePrimaryItemOpen } from '@/utils/panel/contextMenu'
 import type { ContextMenuEntry } from '@/utils/panel/contextMenu'
 import { resolveSafeFooterHtml } from '@/utils/panel/footerHtml'
 import { beginHomeListLoad, createHomeListState, disposeHomeList, homeListFeedback, homeListIdentity, homeListRequestCurrent, noteHomeListIdentity } from '@/utils/panel/homeListLoad'
 import type { HomeListState } from '@/utils/panel/homeListLoad'
 import { attachHomeRequest, createHomeViewCache, receiveHomeViewAuth, receiveHomeViewList, resetHomeViewAuth } from '@/utils/panel/homeCache'
 import type { HomeCacheStep, HomeViewCache } from '@/utils/panel/homeCache'
-import { browserHomeStorage, dropHomeSnapshot, readHomeSnapshot, readHomeSnapshotEpoch, writeHomeSnapshot } from '@/utils/panel/homeSnapshot'
+import { browserHomeStorage, consistentHomeList, dropHomeSnapshot, readHomeSnapshot, readHomeSnapshotEpoch, writeHomeSnapshot } from '@/utils/panel/homeSnapshot'
 import type { HomeSnapshotIdentity } from '@/utils/panel/homeSnapshot'
 import { requestFailureDetails } from '@/utils/request/failure'
 import { buildSafeModeExitUrl } from '@/utils/studio/customCode'
@@ -109,7 +110,7 @@ const desktopEditSaving = ref(false)
 const desktopEditSnapshot = ref<DesktopLayoutSnapshot<ItemGroup, ItemCard> | null>(null)
 const longPressTriggered = ref(false)
 const groupModalShow = ref(false)
-const homeScrollEdge = useScrollEdgeFade(scrollContainerRef, { threshold: 6, disabled: desktopEditMode })
+const homeScrollEdge = useScrollEdgeFade(scrollContainerRef, { threshold: 6 })
 
 const items = ref<ItemGroup[]>([])
 let listState: HomeListState<ItemGroup> = createHomeListState(homeListIdentity(authStore.token))
@@ -167,13 +168,13 @@ watch(editItemInfoShow, (visible) => {
     editItemMounted.value = true
 }, { immediate: true })
 
-const dockItems = computed<Array<{ groupIndex: number; item: ItemCard }>>(() => {
+const dockItems = computed<Array<{ group: ItemGroup; item: ItemCard }>>(() => {
   if (activePanelConfig.value.layoutMode !== 'dock')
     return []
-  const list: Array<{ groupIndex: number; item: ItemCard }> = []
-  for (let gIdx = 0; gIdx < items.value.length; gIdx++) {
-    for (const card of items.value[gIdx].items || []) {
-      list.push({ groupIndex: gIdx, item: card })
+  const list: Array<{ group: ItemGroup; item: ItemCard }> = []
+  for (const group of items.value) {
+    for (const card of group.items || []) {
+      list.push({ group, item: card })
       if (list.length >= 8)
         return list
     }
@@ -277,11 +278,49 @@ function handlePreviewKeydown(event: KeyboardEvent) {
   }
 }
 
-const filterItems = ref<ItemGroup[]>([])
 const searchKeyword = ref('')
-const searchMatches = ref<Panel.ItemInfo[]>([])
-const searchActive = ref(false)
+const searchResult = computed(() => filterIconGroups<ItemCard, ItemGroup>(
+  items.value, searchKeyword.value, !!activePanelConfig.value.searchBoxSearchIcon,
+))
+const searchActive = computed(() => searchResult.value.active)
+const searchMatches = computed(() => searchResult.value.matches)
 const activeMatchIndex = ref(-1)
+
+function matchLabel(item: Panel.ItemInfo) {
+  const fields = searchResult.value.fields.get(item)
+  if (!fields)
+    return ''
+  return t('deskModule.searchBox.matched', {
+    fields: fields.map(field => t(`deskModule.searchBox.${field}`)).join(' / '),
+  })
+}
+
+function groupForCard(item: Panel.ItemInfo) {
+  return items.value.find(group => group.items?.includes(item))
+}
+
+function opensEditor(group: ItemGroup) {
+  return desktopEditMode.value || group.sortStatus
+}
+
+function destination(item: Panel.ItemInfo, group: ItemGroup) {
+  if (opensEditor(group))
+    return ''
+  const choice = resolvePrimaryItemOpen(item, network.lanActive.value)
+  if (!choice)
+    return ''
+  const host = contextHostname(choice.href, window.location.origin)
+  const type = t(choice.kind === 'lan' ? 'panelHome.contextLanAddress' : 'panelHome.contextDefaultAddress')
+  return `${t(`network.short.${network.summaryKey.value}`)} · ${type}\n${host}`
+}
+
+function cardHints(item: Panel.ItemInfo, group: ItemGroup) {
+  const target = destination(item, group)
+  return {
+    'data-destination': dropdownShow.value ? '' : target,
+    'aria-description': [matchLabel(item), opensEditor(group) ? t('iconItem.edit') : target].filter(Boolean).join(' · '),
+  }
+}
 
 function openChosenAddress(method: 1 | 2 | 3, href: string, title?: string) {
   if (!session.current())
@@ -298,22 +337,19 @@ function openChosenAddress(method: 1 | 2 | 3, href: string, title?: string) {
   }
   windowShow.value = true
   windowSrc.value = href
-  windowTitle.value = title || href
+  windowTitle.value = title || contextHostname(href, window.location.origin)
   windowIframeIsLoad.value = true
 }
 
-function handleItemClick(itemGroupIndex: number, item: Panel.ItemInfo) {
+function handleItemClick(group: ItemGroup, item: Panel.ItemInfo) {
   if (longPressTriggered.value) {
     longPressTriggered.value = false
     return
   }
-  if (desktopEditMode.value || (items.value[itemGroupIndex] && items.value[itemGroupIndex].sortStatus)) {
+  if (opensEditor(group)) {
     handleEditItem(item)
     return
   }
-  if (!item)
-    return
-
   const choice = resolvePrimaryItemOpen(item, network.preferLan())
   if (!choice)
     return
@@ -351,7 +387,6 @@ function commitHomeList(next: HomeListState<ItemGroup>) {
   items.value = presented
   listState = stored
   view = { ...view, list: stored }
-  applySearchFilter()
   nextTick(() => homeScrollEdge.refresh())
 }
 
@@ -538,23 +573,25 @@ function updateItemIconGroupByNet(itemIconGroupId: number, requestId = listState
   getListByGroupId<Common.ListResponse<Panel.ItemInfo[]>>(itemIconGroupId).then((res) => {
     if (res.code !== 0 || !session.current())
       return
-    const applied = acceptLoadedIcons({
+    const group = items.value.find(group => group.id === itemIconGroupId)
+    const icons = res.data?.list
+    if (!group || group.sortStatus || !consistentHomeList([{ id: group.id, userId: group.userId, items: icons }]))
+      return
+    acceptLoadedIcons({
       groups: items.value,
       requestId,
       currentRequestId: listState.generation,
       groupId: itemIconGroupId,
-      icons: res.data.list || [],
+      icons,
     })
-    if (!applied)
-      return
-    applySearchFilter()
   }).catch(() => undefined)
 }
 
 function handleRightMenuSelect(key: string | number) {
   dropdownShow.value = false
   const item = currentRightSelectItem.value
-  if (!item)
+  const group = item && groupForCard(item)
+  if (!item || !group || opensEditor(group))
     return
   if (key === 'edit') {
     if (authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN)
@@ -591,8 +628,8 @@ function handleRightMenuSelect(key: string | number) {
   openChosenAddress(choice.method, choice.href, item.title)
 }
 
-function handleContextMenu(e: MouseEvent, itemGroupIndex: number, item: Panel.ItemInfo) {
-  if (items.value[itemGroupIndex] && items.value[itemGroupIndex].sortStatus)
+function handleContextMenu(e: MouseEvent, group: ItemGroup, item: Panel.ItemInfo) {
+  if (opensEditor(group))
     return
 
   e.preventDefault()
@@ -614,52 +651,59 @@ function handleEditSuccess(item: Panel.ItemInfo) {
   getList()
 }
 
-// 结束拖拽
-// function handleEndDrag(event: any, itemIconGroup: Panel.ItemIconGroup) {
-//   // console.log(event)
-//   // console.log(items.value)
-// }
-
 function handleSaveSort(itemGroup: ItemGroup) {
-  const saveItems: Common.SortItemRequest[] = []
-  if (itemGroup.items) {
-    for (let i = 0; i < itemGroup.items.length; i++) {
-      const element = itemGroup.items[i]
-      saveItems.push({
-        id: element.id as number,
-        sort: i + 1,
-      })
-    }
-
-    saveSort({ itemIconGroupId: itemGroup.id as number, sortItems: saveItems }).then(({ code, msg }) => {
-      if (code === 0) {
-        ms.success(t('common.saveSuccess'))
-        itemGroup.sortStatus = false
-      }
-      else {
-        ms.error(`${t('common.saveFail')}:${msg}`)
-      }
-    })
+  if (!itemGroup.id || !itemGroup.sortStatus || !itemGroup.items || !items.value.includes(itemGroup))
+    return
+  // The API also sets group ownership. Always submit this group's complete order.
+  const sortItems: Common.SortItemRequest[] = []
+  for (const item of itemGroup.items) {
+    if (!item.id || (item.itemIconGroupId != null && item.itemIconGroupId !== itemGroup.id))
+      return
+    sortItems.push({ id: item.id, sort: sortItems.length + 1 })
   }
+  saveSort({ itemIconGroupId: itemGroup.id, sortItems }).then(({ code, msg }) => {
+    if (code === 0) {
+      ms.success(t('common.saveSuccess'))
+      if (!desktopEditMode.value)
+        itemGroup.sortStatus = false
+    }
+    else {
+      ms.error(`${t('common.saveFail')}:${msg}`)
+    }
+  })
 }
 
-function toDropdownOptions(entries: ContextMenuEntry[]) {
+function toDropdownOptions(entries: ContextMenuEntry[], item: Panel.ItemInfo): DropdownOption[] {
   return entries.map((entry) => {
-    const option: { key: string; label: string; children?: ReturnType<typeof toDropdownOptions> } = {
+    const label = t(entry.labelKey)
+    if (!entry.children)
+      return { key: entry.key, label }
+    const host = contextHostname(entry.key === 'address:lan' ? item.lanUrl : item.url, window.location.origin)
+    return {
       key: entry.key,
-      label: t(entry.labelKey),
+      label: () => h('div', { class: 'leon-address-option' }, [
+        h('span', label),
+        h('small', { title: host }, host),
+      ]),
+      children: toDropdownOptions(entry.children, item),
     }
-    if (entry.children)
-      option.children = toDropdownOptions(entry.children)
-    return option
   })
 }
 
 function getDropdownMenuOptions() {
-  return toDropdownOptions(contextMenuEntries({
-    url: currentRightSelectItem.value?.url,
-    lanUrl: currentRightSelectItem.value?.lanUrl,
-  }, authStore.visitMode === VisitMode.VISIT_MODE_LOGIN))
+  const item = currentRightSelectItem.value
+  const group = item && groupForCard(item)
+  if (!item || !group || opensEditor(group))
+    return []
+  const options = toDropdownOptions(contextMenuEntries(item, authStore.visitMode === VisitMode.VISIT_MODE_LOGIN), item)
+  const target = destination(item, group)
+  if (!target)
+    return options
+  return [{
+    type: 'render' as const,
+    key: 'current-address',
+    render: () => h('div', { class: 'leon-current-address' }, [t('network.current'), ' · ', target]),
+  }, ...options]
 }
 
 watch(settingModalShow, (visible) => {
@@ -720,20 +764,18 @@ onBeforeUnmount(() => {
 
 const activeSearchItem = computed(() => searchMatches.value[activeMatchIndex.value])
 
-function applySearchFilter() {
-  const result = filterIconGroups(items.value, searchKeyword.value, !!activePanelConfig.value.searchBoxSearchIcon)
-  searchActive.value = result.active
-  searchMatches.value = result.matches as Panel.ItemInfo[]
-  filterItems.value = result.active ? result.groups as ItemGroup[] : items.value
-  activeMatchIndex.value = searchMatches.value.length > 0 ? Math.min(Math.max(activeMatchIndex.value, 0), searchMatches.value.length - 1) : -1
+watch(searchResult, ({ matches }) => {
+  // A menu cannot outlive the visible list that supplied its addresses.
+  dropdownShow.value = false
+  currentRightSelectItem.value = null
+  activeMatchIndex.value = matches.length ? Math.min(Math.max(activeMatchIndex.value, 0), matches.length - 1) : -1
   publishHomeList()
-}
+})
 
 // 前端搜索过滤
 function itemFrontEndSearch(keyword?: string) {
   searchKeyword.value = keyword ?? ''
   activeMatchIndex.value = 0
-  applySearchFilter()
   nextTick(() => homeScrollEdge.refresh())
 }
 
@@ -745,25 +787,15 @@ function openActiveMatch() {
   const item = activeSearchItem.value
   if (!item)
     return
-  const groupIndex = items.value.findIndex(group => group.items?.includes(item))
-  handleItemClick(groupIndex < 0 ? 0 : groupIndex, item)
+  const group = groupForCard(item)
+  if (group)
+    handleItemClick(group, item)
 }
 
-function handleSetHoverStatus(groupIndex: number, hoverStatus: boolean) {
-  if (items.value[groupIndex])
-    items.value[groupIndex].hoverStatus = hoverStatus
-}
-
-function handleSetSortStatus(groupIndex: number, sortStatus: boolean) {
-  if (items.value[groupIndex])
-    items.value[groupIndex].sortStatus = sortStatus
-
-  // 并未保存排序重新更新数据
-  if (!sortStatus) {
-    // 单独更新组
-    if (items.value[groupIndex] && items.value[groupIndex].id)
-      updateItemIconGroupByNet(items.value[groupIndex].id as number)
-  }
+function toggleGroupSort(group: ItemGroup) {
+  group.sortStatus = !group.sortStatus
+  if (!group.sortStatus && group.id)
+    updateItemIconGroupByNet(group.id)
 }
 
 function handleEditItem(item: Panel.ItemInfo) {
@@ -819,15 +851,29 @@ const desktopEditDiff = computed(() =>
       },
 )
 
+// Cross-group transfers need both complete lists. During a search keep drags
+// within their original group and merge only the visible slots.
+const localCardGroup = { name: 'leon-group-items', pull: false, put: false }
+const cardDragGroup = computed(() => (desktopEditMode.value && !searchActive.value) ? 'leon-desktop-items' : localCardGroup)
+
+// Render the original groups. Only the cards in each grid are filtered.
 const draggableGroups = computed<ItemGroup[]>({
-  get: () => filterItems.value,
+  get: () => searchActive.value ? Array.from(searchResult.value.byGroup.keys()) : items.value,
   set: (next) => {
-    if (searchActive.value)
-      return
-    items.value = next
-    filterItems.value = next
+    if (!searchActive.value)
+      items.value = next
   },
 })
+
+function visibleCards(group: ItemGroup) {
+  return searchActive.value ? searchResult.value.byGroup.get(group) ?? [] : group.items ?? []
+}
+
+function reorderCards(group: ItemGroup, next: ItemCard[]) {
+  if (!group.sortStatus || !group.items)
+    return
+  group.items = mergeVisibleOrder(group.items, visibleCards(group), next)
+}
 
 function cancelCardLongPress() {
   if (longPressTimer) {
@@ -836,9 +882,9 @@ function cancelCardLongPress() {
   }
 }
 
-function handleCardLongPressStart(event: PointerEvent) {
+function handleCardLongPressStart(event: PointerEvent, group: ItemGroup) {
   if (
-    desktopEditMode.value
+    opensEditor(group)
     || panelState.isPreviewingAppearance
     || authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN
     || event.button > 0
@@ -869,10 +915,6 @@ function enterDesktopEditMode() {
     return
   if (desktopEditMode.value)
     return
-  if (searchKeyword.value) {
-    searchKeyword.value = ''
-    applySearchFilter()
-  }
   desktopEditSnapshot.value = createDesktopLayoutSnapshot(items.value, studioStore.config.widgets)
   desktopEditMode.value = true
   for (const group of items.value)
@@ -894,7 +936,6 @@ function cancelDesktopEditMode() {
       sortStatus: false,
     }))
     studioStore.config.widgets = JSON.parse(JSON.stringify(snap.widgets))
-    applySearchFilter()
   }
   else {
     for (const group of items.value)
@@ -950,15 +991,16 @@ function toggleDesktopEditMode() {
 }
 
 function handleDesktopItemsDragChange() {
-  syncGroupOwnership(items.value)
+  if (desktopEditMode.value && !searchActive.value)
+    syncGroupOwnership(items.value)
 }
 
-function handleMoveGroupStep(index: number, delta: number) {
-  if (searchActive.value)
+function handleMoveGroupStep(group: ItemGroup, delta: number) {
+  const index = items.value.indexOf(group)
+  if (index < 0 || searchActive.value)
     return
   const next = moveArrayItem(items.value, index, delta)
   items.value = next
-  filterItems.value = next
 }
 
 function openDesktopGroupModal(group?: ItemGroup) {
@@ -1010,7 +1052,6 @@ function handleSaveDesktopGroupModal() {
       items: [],
     }
     items.value = [...items.value, newGroup]
-    filterItems.value = items.value
   }
   groupModalShow.value = false
 }
@@ -1037,7 +1078,6 @@ function handleQuickDeleteGroup(group: ItemGroup) {
         return
       const next = items.value.filter(g => g.id !== targetId)
       items.value = next
-      filterItems.value = next
     },
   })
 }
@@ -1232,14 +1272,14 @@ function handleDraftItemSave(draft: Panel.Info) {
     <div class="mask" :style="{ backgroundColor: homepageTheme.wallpaperMaskColor }" />
     <div
       ref="scrollContainerRef"
-      class="absolute w-full h-full overflow-auto lp-home-scroll"
+      class="relative w-full min-h-0 overflow-auto lp-home-scroll"
       :data-scroll-top="homeScrollEdge.showTop.value ? 'true' : 'false'"
       :data-scroll-bottom="homeScrollEdge.showBottom.value ? 'true' : 'false'"
     >
       <div
         class="p-2.5 mx-auto leon-home-content"
         :class="{
-          'leon-home-content-dock-pad pb-[140px]': panelState.isPreviewingAppearance || activePanelConfig.layoutMode === 'dock',
+          'leon-home-content-dock-pad pb-[140px]': panelState.isPreviewingAppearance,
           'leon-home-content-edit-pad': desktopEditMode,
         }"
         :style="{
@@ -1346,8 +1386,8 @@ function handleDraftItemSave(draft: Panel.Info) {
                     ? 'leon-group-edit-frame'
                     : (itemGroup.sortStatus ? 'shadow-2xl border shadow-[0_0_30px_10px_rgba(0,0,0,0.3)]  p-[10px] rounded-2xl' : ''),
                 ]"
-                @mouseenter="handleSetHoverStatus(itemGroupIndex, true)"
-                @mouseleave="handleSetHoverStatus(itemGroupIndex, false)"
+                @mouseenter="itemGroup.hoverStatus = true"
+                @mouseleave="itemGroup.hoverStatus = false"
               >
                 <!-- 分组标题 -->
                 <div class="leon-group-header leon-chrome-text">
@@ -1367,7 +1407,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                     {{ itemGroup.title }}
                   </span>
                   <span class="leon-group-count lp-glass-clear" aria-hidden="true">
-                    {{ itemGroup.items?.length || 0 }}
+                    {{ visibleCards(itemGroup).length }}
                   </span>
                   <span class="leon-group-rule" aria-hidden="true" />
                   <div
@@ -1379,20 +1419,20 @@ function handleDraftItemSave(draft: Panel.Info) {
                       <button
                         type="button"
                         class="leon-group-action-btn"
-                        :disabled="itemGroupIndex === 0"
+                        :disabled="searchActive || itemGroupIndex === 0"
                         data-testid="desktop-edit-group-up"
                         :title="$t('deskModule.searchBox.engineUp')"
-                        @click="handleMoveGroupStep(itemGroupIndex, -1)"
+                        @click="handleMoveGroupStep(itemGroup, -1)"
                       >
                         <SvgIcon icon="lucide:chevron-up" />
                       </button>
                       <button
                         type="button"
                         class="leon-group-action-btn"
-                        :disabled="itemGroupIndex === draggableGroups.length - 1"
+                        :disabled="searchActive || itemGroupIndex === draggableGroups.length - 1"
                         data-testid="desktop-edit-group-down"
                         :title="$t('deskModule.searchBox.engineDown')"
-                        @click="handleMoveGroupStep(itemGroupIndex, 1)"
+                        @click="handleMoveGroupStep(itemGroup, 1)"
                       >
                         <SvgIcon icon="lucide:chevron-down" />
                       </button>
@@ -1450,9 +1490,10 @@ function handleDraftItemSave(draft: Panel.Info) {
                         type="button"
                         class="leon-group-action-btn"
                         :class="{ 'is-active': itemGroup.sortStatus }"
+                        :aria-pressed="!!itemGroup.sortStatus"
                         :title="t('common.sort')"
                         :aria-label="t('common.sort')"
-                        @click="handleSetSortStatus(itemGroupIndex, !itemGroup.sortStatus)"
+                        @click="toggleGroupSort(itemGroup)"
                       >
                         <SvgIcon icon="lucide:grip-vertical" />
                       </button>
@@ -1464,35 +1505,37 @@ function handleDraftItemSave(draft: Panel.Info) {
                 <div v-if="groupIconStyle(itemGroup) === PanelPanelConfigStyleEnum.info">
                   <div v-if="itemGroup.items">
                     <VueDraggable
-                      v-model="itemGroup.items"
+                      :model-value="visibleCards(itemGroup)"
                       item-key="id"
                       :animation="260"
                       class="icon-info-box"
                       :class="{ 'leon-edit-drop-zone': desktopEditMode }"
-                      :group="desktopEditMode ? 'leon-desktop-items' : undefined"
+                      :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       filter=".not-drag, .leon-card-edit-ctl"
                       :prevent-on-filter="false"
                       :disabled="!itemGroup.sortStatus"
+                      @update:model-value="reorderCards(itemGroup, $event)"
                       @change="handleDesktopItemsDragChange"
                     >
                       <div
-                        v-for="(item, index) in itemGroup.items"
+                        v-for="(item, index) in visibleCards(itemGroup)"
                         :key="item.id || index"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
                         :title="item.description"
+                        v-bind="cardHints(item, itemGroup)"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
                           desktopEditMode ? 'leon-edit-card-shell' : '',
                           desktopEditMode && index % 2 === 1 ? 'is-alt' : '',
                         ]"
-                        @contextmenu="(e) => handleContextMenu(e, itemGroupIndex, item)"
-                        @keydown.enter.prevent="handleItemClick(itemGroupIndex, item)"
-                        @pointerdown="handleCardLongPressStart"
+                        @contextmenu="(e) => handleContextMenu(e, itemGroup, item)"
+                        @keydown.enter.self.prevent="handleItemClick(itemGroup, item)"
+                        @pointerdown="handleCardLongPressStart($event, itemGroup)"
                         @pointerup="cancelCardLongPress"
                         @pointercancel="cancelCardLongPress"
                         @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
@@ -1522,11 +1565,12 @@ function handleDraftItemSave(draft: Panel.Info) {
                         <AppIcon
                           :class="itemGroup.sortStatus ? 'cursor-move' : 'cursor-pointer'"
                           :item-info="item"
+                          :match-label="matchLabel(item)"
                           :icon-text-color="activePanelConfig.iconTextColor"
                           :icon-text-info-hide-description="activePanelConfig.iconTextInfoHideDescription || false"
                           :icon-text-icon-hide-title="activePanelConfig.iconTextIconHideTitle || false"
                           :style="0"
-                          @click="handleItemClick(itemGroupIndex, item)"
+                          @click="handleItemClick(itemGroup, item)"
                         />
                       </div>
 
@@ -1549,35 +1593,37 @@ function handleDraftItemSave(draft: Panel.Info) {
                 <div v-if="groupIconStyle(itemGroup) === PanelPanelConfigStyleEnum.icon">
                   <div v-if="itemGroup.items">
                     <VueDraggable
-                      v-model="itemGroup.items"
+                      :model-value="visibleCards(itemGroup)"
                       item-key="id"
                       :animation="260"
                       class="icon-small-box"
                       :class="{ 'leon-edit-drop-zone': desktopEditMode }"
-                      :group="desktopEditMode ? 'leon-desktop-items' : undefined"
+                      :group="cardDragGroup"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       filter=".not-drag, .leon-card-edit-ctl"
                       :prevent-on-filter="false"
                       :disabled="!itemGroup.sortStatus"
+                      @update:model-value="reorderCards(itemGroup, $event)"
                       @change="handleDesktopItemsDragChange"
                     >
                       <div
-                        v-for="(item, index) in itemGroup.items"
+                        v-for="(item, index) in visibleCards(itemGroup)"
                         :key="item.id || index"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
                         :title="item.description"
+                        v-bind="cardHints(item, itemGroup)"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
                           desktopEditMode ? 'leon-edit-card-shell is-small' : '',
                           desktopEditMode && index % 2 === 1 ? 'is-alt' : '',
                         ]"
-                        @contextmenu="(e) => handleContextMenu(e, itemGroupIndex, item)"
-                        @keydown.enter.prevent="handleItemClick(itemGroupIndex, item)"
-                        @pointerdown="handleCardLongPressStart"
+                        @contextmenu="(e) => handleContextMenu(e, itemGroup, item)"
+                        @keydown.enter.self.prevent="handleItemClick(itemGroup, item)"
+                        @pointerdown="handleCardLongPressStart($event, itemGroup)"
                         @pointerup="cancelCardLongPress"
                         @pointercancel="cancelCardLongPress"
                         @pointerenter="(e) => { if (!desktopEditMode) applyCardPointerFx(e, studioStore.config.modular.cardHoverEffect, studioStore.config.effects.reduceMotion) }"
@@ -1607,11 +1653,12 @@ function handleDraftItemSave(draft: Panel.Info) {
                         <AppIcon
                           :class="itemGroup.sortStatus ? 'cursor-move' : 'cursor-pointer'"
                           :item-info="item"
+                          :match-label="matchLabel(item)"
                           :icon-text-color="activePanelConfig.iconTextColor"
                           :icon-text-info-hide-description="!activePanelConfig.iconTextInfoHideDescription"
                           :icon-text-icon-hide-title="activePanelConfig.iconTextIconHideTitle || false"
                           :style="1"
-                          @click="handleItemClick(itemGroupIndex, item)"
+                          @click="handleItemClick(itemGroup, item)"
                         />
                       </div>
 
@@ -1658,17 +1705,18 @@ function handleDraftItemSave(draft: Panel.Info) {
     </div>
     <div
       class="lp-scroll-edge lp-scroll-edge-home is-top"
-      :class="{ 'is-visible': homeScrollEdge.showTop.value }"
+      :class="{ 'is-visible': !desktopEditMode && homeScrollEdge.showTop.value }"
       aria-hidden="true"
     />
     <div
       class="lp-scroll-edge lp-scroll-edge-home is-bottom"
-      :class="{ 'is-visible': homeScrollEdge.showBottom.value }"
+      :class="{ 'is-visible': !desktopEditMode && homeScrollEdge.showBottom.value }"
       aria-hidden="true"
     />
 
-    <!-- 右键菜单 -->
+    <!-- 菜单缩放会让悬停位置从内网地址滑到默认地址。保持点击目标固定。 -->
     <NDropdown
+      :animated="false"
       placement="bottom-start" trigger="manual" :x="dropdownMenuX" :y="dropdownMenuY"
       :options="getDropdownMenuOptions()" :show="dropdownShow" :on-clickoutside="onClickoutside" @select="handleRightMenuSelect"
     />
@@ -1763,7 +1811,8 @@ function handleDraftItemSave(draft: Panel.Info) {
           type="button"
           class="leon-dock-item"
           :title="entry.item.title"
-          @click="handleItemClick(entry.groupIndex, entry.item)"
+          :aria-description="destination(entry.item, entry.group)"
+          @click="handleItemClick(entry.group, entry.item)"
         >
           <ItemIcon
             :item-icon="entry.item.icon"
@@ -1774,10 +1823,10 @@ function handleDraftItemSave(draft: Panel.Info) {
       </div>
     </nav>
 
-    <!-- 悬浮按钮 -->
+    <!-- 独立工具栏，与卡片滚动区域分开布局 -->
     <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
       <span class="lp-glass-rim" aria-hidden="true" />
-      <NButtonGroup vertical>
+      <NButtonGroup>
         <NetworkButton
           v-if="activePanelConfig.netModeChangeButtonShow"
           :color="homepageTheme.controlBackground"
@@ -1826,27 +1875,25 @@ function handleDraftItemSave(draft: Panel.Info) {
             <SvgIcon class="text-[18px]" icon="lucide:user" />
           </template>
         </NButton>
-      </NButtonGroup>
-
-      <AppStarter v-if="appStarterMounted" v-model:visible="appStarterVisible" :initial-app="settingInitialApp" />
-    </div>
-
-    <NBackTop
-      v-if="!panelState.isPreviewingAppearance"
-      :listen-to="() => scrollContainerRef"
-      :right="10"
-      :bottom="10"
-      style="background-color:transparent;border: none;box-shadow: none;"
-    >
-      <div class="leon-floating-dock">
-        <span class="lp-glass-rim" aria-hidden="true" />
-        <NButton :color="homepageTheme.controlBackground" :text-color="homepageTheme.controlTextColor" class="leon-control-btn">
+        <NButton
+          v-if="homeScrollEdge.scrollable.value"
+          :disabled="!homeScrollEdge.showTop.value"
+          :color="homepageTheme.controlBackground"
+          :text-color="homepageTheme.controlTextColor"
+          class="leon-control-btn"
+          :aria-label="$t('common.backToTop')"
+          :title="$t('common.backToTop')"
+          data-testid="home-back-top"
+          @click="scrollContainerRef?.scrollTo({ top: 0 })"
+        >
           <template #icon>
             <SvgIcon class="text-[18px]" icon="lucide:arrow-up" />
           </template>
         </NButton>
-      </div>
-    </NBackTop>
+      </NButtonGroup>
+
+      <AppStarter v-if="appStarterMounted" v-model:visible="appStarterVisible" :initial-app="settingInitialApp" />
+    </div>
 
     <EditItem
       v-if="editItemMounted"
@@ -1947,6 +1994,9 @@ html {
 }
 
 .sun-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
   position: relative;
   overflow: hidden;
   user-select: none;
@@ -1971,13 +2021,22 @@ html {
   text-shadow: 2px 2px 5px rgb(0, 0, 0);
 }
 
-.fixed-element {
-  position: fixed;
-  /* 将元素固定在屏幕上 */
-  right: 10px;
-  /* 距离屏幕顶部的距离 */
-  bottom: 50px;
-  /* 距离屏幕左侧的距离 */
+.fixed-element.leon-floating-dock {
+  position: relative;
+  justify-self: center;
+  margin: 8px auto calc(10px + env(safe-area-inset-bottom));
+  overflow: visible;
+  z-index: 46;
+}
+
+.fixed-element :deep(.n-button-group > .leon-control-btn) {
+  width: 40px;
+  padding-inline: 0;
+}
+
+.lp-home-scroll,
+.lp-scroll-edge-home {
+  grid-area: 1 / 1;
 }
 
 .icon-info-box {

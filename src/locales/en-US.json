@@ -34,6 +34,12 @@
     "1400": "Parameter format error"
   },
   "appLauncher": {
+    "expand": "Show app navigation",
+    "collapse": "Hide app navigation",
+    "sectionAccount": "Account",
+    "sectionAppearance": "Appearance and desktop",
+    "sectionResources": "Content and resources",
+    "sectionSystem": "System",
     "title": "System Applications"
   },
   "apps": {
@@ -498,6 +504,10 @@
     }
   },
   "common": {
+    "search": "Search",
+    "close": "Close",
+    "clear": "Clear search",
+    "backToTop": "Back to top",
     "action": "Action",
     "add": "Add",
     "addSuccess": "Added successfully",
@@ -586,7 +596,18 @@
       "engineTitle": "Name",
       "engineUp": "Up",
       "inputPlaceholder": "Enter search content",
-      "keyboardHint": "Use the arrow keys to choose an item and Enter to open it. Enter still uses the search engine when nothing matches.",
+      "keyboardHint": "↑↓ Select · Enter to open",
+      "localDisabled": "Local item search is off.",
+      "localBlocked": "Local item search is off. Uncheck Local only to use a search engine.",
+      "localOnly": "Local only",
+      "privateHint": "This looks like an address. Enter stays local.",
+      "external": "Send to {host} to search",
+      "engineHint": "Enter searches with {host}",
+      "matched": "Matched {fields}",
+      "url": "Default host",
+      "lanUrl": "LAN host",
+      "title": "Title",
+      "description": "Description",
       "openWithNewOpen": "Open in a new window"
     },
     "systemMonitor": {
