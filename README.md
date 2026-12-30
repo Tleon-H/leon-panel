@@ -10,7 +10,7 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 
 </div>
 
-- 当前版本：`0.7.5`
+- 当前版本：`0.7.6`
 - 代码仓库：[Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)
 - 开源协议：[MIT](./LICENSE)
 - 兼容性：**100% 兼容**旧版迁移配置、数据库结构、`docker-compose.yml` 挂载以及 `/custom/index.css` & `/custom/index.js`
@@ -22,7 +22,8 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 ### 视觉设计与主题系统
 - 在「系统应用 → 外观与布局 → 常用 → 深浅模式」中选择**定时切换**，面板会按设备本地时间每天 06:00 切换为浅色、18:00 切换为深色。默认选项为「跟随系统」，也可固定使用浅色或深色。
 - **包豪斯极简扁平几何视觉**：全新几何品牌标识（含完整 SVG / ICO / PWA / Apple Touch Icon 套件与无冗余首屏启动动画），覆盖首页、登录页、设置中心与弹窗组件。
-- **12 套内置外观预设与壁纸**可在「外观与布局 → 主题」中预览和应用。
+- 在「外观与布局 → 主题」中可以预览和应用 **13 套内置外观预设**。
+  - **A 清透**为首页卡片、搜索框和工具栏加入玻璃折射效果。应用卡片或图标样式时默认保留当前壁纸。勾选「换配套壁纸」后，波纹背景会随深浅模式和屏幕比例切换。
   - 晴空液态玻璃、午夜棱镜、黑曜精密和云母素白 4 套预设。
   - 5 套极简扁平几何预设：**包豪斯网格（Bauhaus Grid）**、**瑞士素白（Swiss Paper）**、**极简墨黑（Mono Ink）**、**建筑蓝图（Blueprint Slate）**、**北欧冷灰（Nordic Stone）**，配套 5 张内置纯平几何 SVG 壁纸；
   - 完整保留 **海蓝玻璃**、**雾白纸感**、**深夜石墨** 3 套经典预设，支持按项（壁纸 / 卡片 / 图标）实时预览与局部应用。
@@ -66,10 +67,10 @@ python3 scripts/build-brand-assets.py --logo b
 
 ```sh
 docker pull ghcr.io/tleon-h/leon-panel:latest
-# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.7.5
+# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.7.6
 ```
 
-> 从旧版本升级前请先备份并保留原挂载。使用预构建镜像时，拉取指定版本后用新镜像重建容器。详见[升级与配置](./doc/LEON-PANEL.md#升级到-v075)。
+> 从旧版本升级前请先备份并保留原挂载。使用预构建镜像时，拉取指定版本后用新镜像重建容器。详见[升级与配置](./doc/LEON-PANEL.md#升级到-v076)。
 
 或在仓库根目录本地构建并启动：
 
