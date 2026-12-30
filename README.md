@@ -10,7 +10,7 @@ A minimalist flat-geometric navigation panel for servers, NAS devices, and brows
 
 </div>
 
-- 当前版本：`0.7.4`
+- 当前版本：`0.7.5`
 - 代码仓库：[Tleon-H/leon-panel](https://github.com/Tleon-H/leon-panel)
 - 开源协议：[MIT](./LICENSE)
 - 兼容性：**100% 兼容**旧版迁移配置、数据库结构、`docker-compose.yml` 挂载以及 `/custom/index.css` & `/custom/index.js`
@@ -66,10 +66,10 @@ python3 scripts/build-brand-assets.py --logo b
 
 ```sh
 docker pull ghcr.io/tleon-h/leon-panel:latest
-# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.7.4
+# 或指定版本：docker pull ghcr.io/tleon-h/leon-panel:0.7.5
 ```
 
-> 从旧版本升级前请先备份并保留原挂载。使用预构建镜像时，拉取指定版本后用新镜像重建容器。详见[升级与配置](./doc/LEON-PANEL.md#升级到-v074)。
+> 从旧版本升级前请先备份并保留原挂载。使用预构建镜像时，拉取指定版本后用新镜像重建容器。详见[升级与配置](./doc/LEON-PANEL.md#升级到-v075)。
 
 或在仓库根目录本地构建并启动：
 
