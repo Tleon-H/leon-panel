@@ -28,9 +28,10 @@ interface Prop {
   foregroundColor?: string // 图标文字 / Iconify / 回退字母前景色
   foregroundBackground?: string
   fallbackText?: string
+  showErrorTitle?: boolean
 }
 
-const props = withDefaults(defineProps<Prop>(), { size: 70 })
+const props = withDefaults(defineProps<Prop>(), { size: 70, showErrorTitle: true })
 const defaultBackground = '#2a2a2a6b'
 const phase = ref<RemoteIconPhase>('loading')
 const requestSerial = ref(0)
@@ -182,7 +183,7 @@ function onImgError(event: Event) {
         </template>
 
         <template v-else>
-          <NAvatar :size="props.size" :title="t('iconItem.iconLoadFailed')" :style="fallbackAvatarStyle">
+          <NAvatar :size="props.size" :title="showErrorTitle ? t('iconItem.iconLoadFailed') : undefined" :style="fallbackAvatarStyle">
             <span :class="{ 'leon-text-backdrop': foregroundBackground }">{{ letter }}</span>
           </NAvatar>
         </template>

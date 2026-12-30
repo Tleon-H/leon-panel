@@ -130,7 +130,10 @@ async function exercise(browser, mobile) {
     await popup(() => press(card('Tab')), lan + '/Tab')
     if (!mobile) {
       await popup(() => card('Tab').press('Enter'), lan + '/Tab')
-      await popup(() => page.locator('.leon-dock-item[title="Tab"]').click(), lan + '/Tab')
+      const dockCard = page.locator('.leon-dock-item[aria-label="Tab"]')
+      assert.equal(await dockCard.getAttribute('title'), null)
+      assert.match(await dockCard.getAttribute('aria-description'), /app\.lan\.test/)
+      await popup(() => dockCard.click(), lan + '/Tab')
       await card('Tab').click({ button: 'right' })
       await page.getByText('默认地址', { exact: true }).hover()
       await popup(() => page.getByText('新标签页打开', { exact: true }).click(), wan + '/Tab')

@@ -1416,19 +1416,21 @@ test('icon badge background follows card surface tone and preserves WCAG contras
   }
 })
 
-test('bauhaus badge sizing, small icon title ellipsis, mobile dock padding, and AppStarter sprite icons stay intact', () => {
+test('bauhaus badges, silent card ellipses, home safe area and AppStarter sprite icons stay intact', () => {
   const less = source('src/styles/leon-panel.less')
   assert.match(less, /\.leon-icon-badge-bauhaus\s*\{[^}]*background:\s*var\(--leon-icon-badge-bg/)
   assert.doesNotMatch(less, /\.leon-icon-badge-bauhaus\s*\{[^}]*--leon-canvas-fallback/)
   assert.match(less, /\.leon-icon-badge\.leon-icon-badge-bauhaus\s*\{[^}]*width:\s*50px;[^}]*height:\s*50px;/)
   assert.match(less, /\.app-icon-small-icon\.leon-icon-badge-bauhaus\s*\{[^}]*width:\s*70px;[^}]*height:\s*70px;/)
   assert.match(less, /\.app-icon-small-title[\s\S]*?text-overflow:\s*ellipsis;/)
-  assert.match(less, /\.leon-home-content\s*\{[^}]*padding-bottom:\s*calc\(96px/)
+  assert.match(less, /\.leon-home-content\s*\{[^}]*padding-bottom:\s*calc\(10px \+ env\(safe-area-inset-bottom\)\)/)
+  assert.doesNotMatch(less, /data-destination/)
 
   const appIcon = source('src/views/home/components/AppIcon/index.vue')
   assert.match(appIcon, /resolveCardIconInk\(/)
   assert.match(appIcon, /:foreground-background="smallIconInk\.background"/)
-  assert.match(appIcon, /:title="sorting \? undefined : itemInfo\?\.title"/)
+  assert.doesNotMatch(appIcon, /:title=/)
+  assert.equal(appIcon.match(/<NEllipsis :tooltip="false"/g)?.length, 2)
 
   const appStarter = source('src/views/home/components/AppStarter/index.vue')
   const iconMatches = [...appStarter.matchAll(/icon:\s*'([^']+)'/g)]

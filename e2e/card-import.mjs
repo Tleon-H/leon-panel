@@ -96,7 +96,7 @@ try {
     if (pathname === '/api/panel/userConfig/get')
       data = { panel: { layoutMode: 'standard', systemMonitorShow: false } }
     if (pathname === '/api/about')
-      data = { versionName: '0.7.4', versionCode: 1 }
+      data = { versionName: '0.7.5', versionCode: 1 }
     return route.fulfill({ json: { code: 0, msg: 'OK', data } })
   })
 

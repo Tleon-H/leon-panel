@@ -692,7 +692,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .leon-widgets-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(278px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 278px), 1fr));
   gap: 18px;
 }
 
