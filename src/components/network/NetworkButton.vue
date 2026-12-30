@@ -75,10 +75,11 @@ onClickOutside(root, () => {
 }
 
 .network-popover {
+  --menu-width: min(274px, calc(100vw - var(--tools-space) - 20px));
   position: absolute;
   right: calc(100% + 14px);
   bottom: 0;
-  width: min(274px, calc(100vw - var(--tools-space) - 20px));
+  width: var(--menu-width);
   max-height: calc(100dvh - 90px - env(safe-area-inset-bottom));
   overflow: auto;
   padding: 14px;
@@ -90,9 +91,9 @@ onClickOutside(root, () => {
 }
 
 .n-button-group:not(.n-button-group--vertical) .network-popover {
-  left: 50%;
+  /* Reduced motion disables transforms throughout the home page. */
+  left: calc((100% - var(--menu-width)) / 2);
   right: auto;
   bottom: calc(100% + 14px);
-  transform: translateX(-50%);
 }
 </style>

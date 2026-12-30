@@ -128,6 +128,12 @@ const homeShowSearchEmpty = ref(false)
 
 const { colorMode } = useThemeMode()
 const activePanelConfig = computed(() => panelState.activePanelConfig)
+// Top margins are percentages of the scrollport width. Count the extra gap
+// above the default 6% when checking if mobile search can reach the tools.
+const insetMobileHeader = useMediaQuery(computed(() => {
+  const extra = Math.max(0, (activePanelConfig.value.marginTop ?? 0) - 6)
+  return `(max-width: 640px) and (max-height: calc(380px + ${extra}vw))`
+}))
 const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value))
 const previewPresetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const activePreviewPreset = computed(() => (panelState.previewPresetId ? APPEARANCE_PRESETS[panelState.previewPresetId] : null))
@@ -1410,7 +1416,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         }"
       >
         <!-- 头 -->
-        <div class="mx-[auto] w-[80%] leon-home-header">
+        <div class="mx-[auto] w-[80%] leon-home-header" :class="{ 'is-inset': insetMobileHeader }">
           <div class="flex mx-[auto] items-center justify-center gap-3 leon-chrome-text">
             <div class="logo flex items-center gap-2.5">
               <img
@@ -2176,11 +2182,22 @@ html {
   margin-right: max(var(--module-margin), var(--tools-inset));
 }
 
-/* The full-width mobile search can reach the controls in a short window. */
-@media (max-width: 640px) and (max-height: 380px) {
-  .sun-main:not(.leon-preview-active) .leon-home-header > :is(.flex-col, .komari-anchor) {
-    padding-right: var(--tools-inset);
+/* A large user margin must still leave space for one full detail column. */
+@media (max-width: 500px) {
+  .sun-main:not(.leon-preview-active) .leon-home-modules {
+    --margin-room: calc(100% - var(--column-min, 150px));
+    --side-gap: max(0px, min(var(--module-margin), var(--margin-room) / 2, var(--margin-room) - var(--tools-inset)));
+    margin-left: var(--side-gap);
+    margin-right: max(var(--side-gap), var(--tools-inset));
   }
+
+  .leon-layout-compact .leon-home-modules {
+    --column-min: 175px;
+  }
+}
+
+.sun-main:not(.leon-preview-active) .leon-home-header.is-inset > :is(.flex-col, .komari-anchor) {
+  padding-right: var(--tools-inset);
 }
 
 .leon-dock-bar {

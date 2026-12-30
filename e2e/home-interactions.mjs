@@ -62,7 +62,7 @@ function multiGroups(iconStyle) {
   ]
 }
 
-async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false } = {}) {
+async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false, panel = {}, reduceMotion = false } = {}) {
   const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : null
   const checkHints = scope === 'card-hints'
   const guest = scope === 'guest' || scope === 'public'
@@ -131,7 +131,10 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
       data = { panel: { layoutMode: checkHints ? 'dock' : 'standard', systemMonitorShow: !groups && !checkHints, searchBoxShow: true, searchBoxSearchIcon: true } }
       if (glass)
         Object.assign(data.panel, { cardSurface: 'midnight-prism', marginTop: 6 })
+      Object.assign(data.panel, panel)
     }
+    if (reduceMotion && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
+      data = { effects: { reduceMotion: true } }
     if (widgets && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
       data = { widgets: ['todo', 'memo'].map(type => ({ id: type, type, title: type, enabled: true, colSpan: 1 })) }
     if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('systemMonitor'))
@@ -388,8 +391,8 @@ async function layout({ page, width }) {
   console.log(width, 'grid', JSON.stringify(samples))
 }
 
-async function moduleClearance(width, height, widgets = false) {
-  const fixture = await setup(width, height, 'owner', { glass: true, widgets, large: width === 320 })
+async function moduleClearance(width, height, widgets = false, panel = {}) {
+  const fixture = await setup(width, height, 'owner', { glass: true, widgets, large: width === 320 && height === 320, panel })
   const { page } = fixture
   const monitor = '.system-monitor .icon-info-box > div'
   assert.equal(await page.locator(monitor).count(), 3)
@@ -414,6 +417,31 @@ async function moduleClearance(width, height, widgets = false) {
     }, selectors.join(','))
     assert.deepEqual(blocked, [], `${width}×${height} scroll ${top}`)
   }
+  await close(fixture)
+}
+
+async function reducedMotionMenu() {
+  const fixture = await setup(390, 844, 'owner', { reduceMotion: true })
+  const { page } = fixture
+  await page.locator('.leon-fx-reduce-motion').waitFor()
+  await byId(page, 'home-toggle-edit-mode').tap()
+  await byId(page, 'desktop-edit-bar').waitFor()
+  const globe = byId(page, 'network-switch')
+  await globe.tap()
+  const menu = page.locator('#home-network-options')
+  await menu.waitFor()
+  assert.ok(await menu.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+  }))
+  for (const mode of ['lan', 'default']) {
+    await byId(page, `network-mode-${mode}`).tap()
+    assert.equal(await globe.getAttribute('data-mode'), mode)
+  }
+  await page.keyboard.press('Escape')
+  await assertFocus(globe)
+  await byId(page, 'desktop-edit-cancel').tap()
+  assert.deepEqual(await page.evaluate(() => window.attempts), [])
   await close(fixture)
 }
 
@@ -1192,6 +1220,9 @@ try {
   await moduleClearance(469, 390, true)
   await moduleClearance(469, 780, true)
   await moduleClearance(320, 320, true)
+  await moduleClearance(320, 680, false, { layoutMode: 'compact', marginX: 100 })
+  await moduleClearance(469, 390, false, { marginTop: 50 })
+  await reducedMotionMenu()
   for (const [width, height] of sizes) {
     const fixture = await setup(width, height)
     await layout(fixture)
