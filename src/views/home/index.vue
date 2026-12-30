@@ -112,9 +112,11 @@ const desktopEditSaving = ref(false)
 const desktopEditSnapshot = ref<DesktopLayoutSnapshot<ItemGroup, ItemCard> | null>(null)
 
 const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-const reorderDuration = computed(() => (prefersReducedMotion.value || studioStore.config.effects.reduceMotion) ? 0 : 180)
+const reduceMotion = computed(() => prefersReducedMotion.value || studioStore.config.effects.reduceMotion)
+const reorderDuration = computed(() => reduceMotion.value ? 0 : 180)
 const groupModalShow = ref(false)
 const homeScrollEdge = useScrollEdgeFade(scrollContainerRef, { threshold: 6 })
+const showBackTop = ref(false)
 
 const items = ref<ItemGroup[]>([])
 let listState: HomeListState<ItemGroup> = createHomeListState(homeListIdentity(authStore.token))
@@ -338,10 +340,8 @@ function destination(item: Panel.ItemInfo, group: ItemGroup) {
 }
 
 function cardHints(item: Panel.ItemInfo, group: ItemGroup) {
-  const target = destination(item, group)
   return {
-    'data-destination': dropdownShow.value ? '' : target,
-    'aria-description': [matchLabel(item), opensEditor(group) ? t('iconItem.edit') : target].filter(Boolean).join(' · '),
+    'aria-description': [matchLabel(item), opensEditor(group) ? t('iconItem.edit') : destination(item, group)].filter(Boolean).join(' · '),
   }
 }
 
@@ -1281,6 +1281,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         'leon-fx-reduce-motion': studioStore.config.effects.reduceMotion,
         'leon-preview-active': panelState.isPreviewingAppearance,
         'leon-desktop-edit-active': desktopEditMode,
+        'leon-card-hold': holdingCard,
       },
     ]"
     :style="homepageTheme.cssVars"
@@ -1395,6 +1396,7 @@ function handleDraftItemSave(draft: Panel.Info) {
       class="relative w-full min-h-0 overflow-auto lp-home-scroll"
       :data-scroll-top="homeScrollEdge.showTop.value ? 'true' : 'false'"
       :data-scroll-bottom="homeScrollEdge.showBottom.value ? 'true' : 'false'"
+      @scroll.passive="showBackTop = (scrollContainerRef?.scrollTop ?? 0) >= 180"
     >
       <div
         class="p-2.5 mx-auto leon-home-content"
@@ -1451,7 +1453,7 @@ function handleDraftItemSave(draft: Panel.Info) {
         </div>
 
         <!-- 应用盒子 -->
-        <div :style="{ marginLeft: `${activePanelConfig.marginX}px`, marginRight: `${activePanelConfig.marginX}px` }">
+        <div class="leon-home-modules" :style="{ '--module-margin': `${activePanelConfig.marginX ?? 0}px` }">
           <!-- Leon Studio 桌面小组件 -->
           <DesktopWidgets :edit-mode="desktopEditMode" />
 
@@ -1667,7 +1669,6 @@ function handleDraftItemSave(draft: Panel.Info) {
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
-                        :title="itemGroup.sortStatus ? undefined : item.description"
                         v-bind="cardHints(item, itemGroup)"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
@@ -1761,7 +1762,6 @@ function handleDraftItemSave(draft: Panel.Info) {
                         role="link"
                         tabindex="0"
                         :aria-label="item.title"
-                        :title="itemGroup.sortStatus ? undefined : item.description"
                         v-bind="cardHints(item, itemGroup)"
                         :class="[
                           item === activeSearchItem ? 'leon-search-hit' : '',
@@ -1944,12 +1944,13 @@ function handleDraftItemSave(draft: Panel.Info) {
           :key="entry.item.id || entry.item.title"
           type="button"
           class="leon-dock-item"
-          :title="entry.item.title"
+          :aria-label="entry.item.title"
           :aria-description="destination(entry.item, entry.group)"
           @click="handleItemClick(entry.group, entry.item)"
         >
           <ItemIcon
             :item-icon="entry.item.icon"
+            :show-error-title="false"
             :fallback-text="entry.item.title"
             :size="36"
           />
@@ -1957,10 +1958,10 @@ function handleDraftItemSave(draft: Panel.Info) {
       </div>
     </nav>
 
-    <!-- 独立工具栏，与卡片滚动区域分开布局 -->
+    <!-- 长按松开后再切换到编辑布局，避免拖动中的卡片移位。 -->
     <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
       <span class="lp-glass-rim" aria-hidden="true" />
-      <NButtonGroup>
+      <NButtonGroup :vertical="!desktopEditMode || holdingCard">
         <NetworkButton
           v-if="activePanelConfig.netModeChangeButtonShow"
           :color="homepageTheme.controlBackground"
@@ -2011,24 +2012,25 @@ function handleDraftItemSave(draft: Panel.Info) {
             <SvgIcon class="text-[18px]" icon="lucide:user" />
           </template>
         </NButton>
-        <NButton
-          v-if="homeScrollEdge.scrollable.value"
-          :disabled="!homeScrollEdge.showTop.value"
-          :color="homepageTheme.controlBackground"
-          :text-color="homepageTheme.controlTextColor"
-          class="leon-control-btn"
-          :aria-label="$t('common.backToTop')"
-          :title="$t('common.backToTop')"
-          data-testid="home-back-top"
-          @click="scrollContainerRef?.scrollTo({ top: 0 })"
-        >
-          <template #icon>
-            <SvgIcon class="text-[18px]" icon="lucide:arrow-up" />
-          </template>
-        </NButton>
       </NButtonGroup>
 
       <AppStarter v-if="appStarterMounted" v-model:visible="appStarterVisible" :initial-app="settingInitialApp" />
+    </div>
+
+    <div v-if="showBackTop && !panelState.isPreviewingAppearance" class="home-back-top leon-floating-dock">
+      <NButton
+        :color="homepageTheme.controlBackground"
+        :text-color="homepageTheme.controlTextColor"
+        class="leon-control-btn"
+        :aria-label="$t('common.backToTop')"
+        :title="$t('common.backToTop')"
+        data-testid="home-back-top"
+        @click="scrollContainerRef?.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' })"
+      >
+        <template #icon>
+          <SvgIcon class="text-[18px]" icon="lucide:arrow-up" />
+        </template>
+      </NButton>
     </div>
 
     <EditItem
@@ -2130,6 +2132,10 @@ html {
 }
 
 .sun-main {
+  --tools-right: calc(10px + env(safe-area-inset-right));
+  --tools-width: 48px;
+  --tools-space: calc(var(--tools-right) + var(--tools-width) + 10px);
+  --tools-inset: max(0px, calc(var(--tools-space) - (100vw - 100%) / 2));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto auto;
@@ -2157,16 +2163,61 @@ html {
   text-shadow: 2px 2px 5px rgb(0, 0, 0);
 }
 
-.fixed-element.leon-floating-dock {
-  position: relative;
-  justify-self: center;
-  margin: 8px auto calc(10px + env(safe-area-inset-bottom));
+.sun-main.leon-glass-surface {
+  --tools-width: 62px; /* 48px button plus glass rim and padding */
+}
+
+/* Widgets, monitors and bookmarks share the same gutter, even during a drag. */
+.leon-home-modules {
+  margin-inline: var(--module-margin);
+}
+
+.sun-main:not(.leon-preview-active) .leon-home-modules {
+  margin-right: max(var(--module-margin), var(--tools-inset));
+}
+
+/* The full-width mobile search can reach the controls in a short window. */
+@media (max-width: 640px) and (max-height: 380px) {
+  .sun-main:not(.leon-preview-active) .leon-home-header > :is(.flex-col, .komari-anchor) {
+    padding-right: var(--tools-inset);
+  }
+}
+
+.leon-dock-bar {
+  max-width: calc(100% - 2 * var(--tools-space));
+}
+
+.sun-main:not(.leon-desktop-edit-active) .leon-dock-bar,
+.leon-card-hold .leon-dock-bar {
+  margin-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+
+.fixed-element.leon-floating-dock,
+.home-back-top.leon-floating-dock {
+  position: fixed;
+  right: var(--tools-right);
+  bottom: calc(50px + env(safe-area-inset-bottom) + 2 * var(--lp-text-step, 0px));
+  display: flex;
   overflow: visible;
   z-index: 46;
 }
 
-.fixed-element :deep(.n-button-group > .leon-control-btn) {
-  width: 40px;
+.home-back-top.leon-floating-dock {
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  padding-block: 0;
+}
+
+.leon-desktop-edit-active:not(.leon-card-hold) .fixed-element {
+  position: relative;
+  justify-self: center;
+  right: auto;
+  bottom: auto;
+  z-index: 66; /* Keep the open network menu above the edit actions. */
+  margin: 8px auto calc(10px + env(safe-area-inset-bottom));
+}
+
+.leon-floating-dock :deep(.leon-control-btn) {
+  width: 48px;
   padding-inline: 0;
 }
 

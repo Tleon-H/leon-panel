@@ -110,6 +110,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           >
             <ItemIcon
               :item-icon="itemInfo?.icon"
+              :show-error-title="false"
               :fallback-text="itemInfo?.title"
               force-background="transparent"
               :foreground-color="infoIconInk.color"
@@ -132,7 +133,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           :style="{ '--leon-text-bg': cardAppearance.textBackground }"
         >
           <div class="app-icon-info-text-box-title text-[14px] leading-snug font-semibold tracking-[-0.01em] w-full">
-            <NEllipsis :tooltip="sorting ? { show: false } : true">
+            <NEllipsis :tooltip="false">
               {{ itemInfo?.title }}
             </NEllipsis>
           </div>
@@ -141,7 +142,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
             class="app-icon-info-text-box-description mt-0.5 leading-snug"
             :style="{ color: cardAppearance.secondaryTextColor }"
           >
-            <NEllipsis :tooltip="sorting ? { show: false } : true" :line-clamp="2" class="text-[12px]">
+            <NEllipsis :tooltip="false" :line-clamp="2" class="text-[12px]">
               {{ itemInfo?.description }}
             </NEllipsis>
           </div>
@@ -163,10 +164,10 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           },
         ]"
         :style="smallIconTileStyle"
-        :title="sorting ? undefined : itemInfo?.description || itemInfo?.title"
       >
         <ItemIcon
           :item-icon="itemInfo?.icon"
+          :show-error-title="false"
           :fallback-text="itemInfo?.title"
           :force-background="smallItemForceBackground"
           :foreground-color="smallIconInk.color"
@@ -178,7 +179,6 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
         v-if="!iconTextIconHideTitle"
         class="app-icon-small-title text-center app-icon-text-shadow cursor-pointer mt-[4px]"
         :style="{ color: smallTitleColor }"
-        :title="sorting ? undefined : itemInfo?.title"
       >
         <span
           :class="{ 'leon-text-backdrop': smallTitleBackground }"

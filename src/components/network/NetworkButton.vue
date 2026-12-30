@@ -11,6 +11,7 @@ defineProps<{ color: string; textColor: string }>()
 const { mode, status, lanActive, summaryKey } = useNetworkMode()
 const root = ref<HTMLElement>()
 const expanded = ref(false)
+const summary = computed(() => t(`network.short.${summaryKey.value}`))
 const label = computed(() => [
   t('network.label'),
   t(`network.mode.${mode.value}`),
@@ -39,7 +40,7 @@ onClickOutside(root, () => {
   <div ref="root" class="network-control" @keydown.esc="escape" @focusout="leave">
     <NButton
       :color="color" :text-color="textColor" class="leon-control-btn"
-      :title="label" :aria-label="label" :aria-expanded="expanded"
+      :title="summary" :aria-label="label" :aria-expanded="expanded"
       :aria-controls="expanded ? 'home-network-options' : undefined"
       data-testid="network-switch" :data-mode="mode" :data-status="status"
       @click="expanded = !expanded"
@@ -47,10 +48,12 @@ onClickOutside(root, () => {
       <template #icon>
         <SvgIcon class="text-[18px]" :icon="lanActive ? 'lucide:network' : 'lucide:globe'" />
       </template>
-      <span class="network-summary">{{ $t(`network.short.${summaryKey}`) }}</span>
     </NButton>
     <!-- Keep the disclosure in DOM order between the trigger and Edit. -->
     <div v-if="expanded" id="home-network-options" class="network-popover">
+      <div class="mb-2 text-xs">
+        {{ summary }}
+      </div>
       <NetworkModes />
     </div>
   </div>
@@ -58,28 +61,25 @@ onClickOutside(root, () => {
 
 <style scoped>
 .network-control {
-  position: relative;
   display: flex;
 }
 
-.network-control > .leon-control-btn {
+.n-button-group--vertical .network-control > .leon-control-btn {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.n-button-group:not(.n-button-group--vertical) .network-control > .leon-control-btn {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
 
-.network-summary {
-  width: min(114px, calc(100vw - 212px));
-  white-space: normal;
-  line-height: 1.2;
-  font-size: 12px;
-}
-
 .network-popover {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 14px);
-  width: min(274px, calc(50vw + 78px));
-  max-height: calc(100vh - 96px);
+  right: calc(100% + 14px);
+  bottom: 0;
+  width: min(274px, calc(100vw - var(--tools-space) - 20px));
+  max-height: calc(100dvh - 90px - env(safe-area-inset-bottom));
   overflow: auto;
   padding: 14px;
   border: 1px solid var(--leon-ui-border);
@@ -87,5 +87,12 @@ onClickOutside(root, () => {
   background: var(--leon-ui-surface);
   color: var(--leon-ui-text);
   box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+
+.n-button-group:not(.n-button-group--vertical) .network-popover {
+  left: 50%;
+  right: auto;
+  bottom: calc(100% + 14px);
+  transform: translateX(-50%);
 }
 </style>

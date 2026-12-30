@@ -36,6 +36,14 @@ const assertFocus = async (el) => {
 }
 const byId = (page, id) => page.getByTestId(id)
 
+async function assertSilentCard(page, card) {
+  assert.equal(await card.getAttribute('data-destination'), null)
+  assert.equal(await card.getAttribute('title'), null)
+  assert.equal(await card.locator('[title], svg title').count(), 0)
+  assert.equal(await card.evaluate(el => getComputedStyle(el, '::after').content), 'none')
+  assert.equal(await page.locator('.n-tooltip:visible, [role="tooltip"]:visible').count(), 0)
+}
+
 function multiGroups(iconStyle) {
   const make = (id, group, title, subdomain) => ({
     id,
@@ -54,8 +62,9 @@ function multiGroups(iconStyle) {
   ]
 }
 
-async function setup(width, height, scope = 'owner') {
+async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false } = {}) {
   const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : null
+  const checkHints = scope === 'card-hints'
   const guest = scope === 'guest' || scope === 'public'
   const unavailable = scope === 'mixed' || scope === 'unavailable'
   const user = { id: 7, role: guest ? 2 : 1, name: 'Example', username: 'fixture-user' }
@@ -77,10 +86,12 @@ async function setup(width, height, scope = 'owner') {
   const ax = async () => (await cdp.send('Accessibility.getFullAXTree')).nodes
     .filter(node => !node.ignored && node.role.value === 'button')
     .map(node => node.name?.value)
-  await context.addInitScript(({ user, guest }) => {
+  await context.addInitScript(({ user, guest, large }) => {
     if (!localStorage.getItem('appSetting')) {
       const save = (key, data) => localStorage.setItem(key, JSON.stringify({ data, expire: null }))
       save('appSetting', { language: 'zh-CN', theme: 'light' })
+      if (large)
+        localStorage.setItem('appSetting.textSize', 'large')
       save('AUTH_TOKEN', { token: guest ? null : 'fixture-session', userInfo: user, visitMode: guest ? 1 : 0, remember: true })
     }
     // Record only hostname and disposition. Do not create tabs or contact a target.
@@ -89,7 +100,7 @@ async function setup(width, height, scope = 'owner') {
       window.attempts.push([new URL(url).hostname, target])
       return null
     }
-  }, { user, guest })
+  }, { user, guest, large })
   await context.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -116,8 +127,13 @@ async function setup(width, height, scope = 'owner') {
         engines: [{ id: 'custom-safe', title: '模拟引擎', url: 'https://search.example.test/?q=%s' }],
       }
     }
-    if (url.pathname === '/api/panel/userConfig/get')
-      data = { panel: { layoutMode: 'standard', systemMonitorShow: !groups, searchBoxShow: true, searchBoxSearchIcon: true } }
+    if (url.pathname === '/api/panel/userConfig/get') {
+      data = { panel: { layoutMode: checkHints ? 'dock' : 'standard', systemMonitorShow: !groups && !checkHints, searchBoxShow: true, searchBoxSearchIcon: true } }
+      if (glass)
+        Object.assign(data.panel, { cardSurface: 'midnight-prism', marginTop: 6 })
+    }
+    if (widgets && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
+      data = { widgets: ['todo', 'memo'].map(type => ({ id: type, type, title: type, enabled: true, colSpan: 1 })) }
     if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('systemMonitor'))
       data = { list: ['cpu', 'memory', 'disk'].map(monitorType => ({ monitorType, extendParam: { path: '/' } })) }
     if (url.pathname === '/api/system/monitor/getCpuState')
@@ -183,7 +199,12 @@ async function setup(width, height, scope = 'owner') {
         url: i ? `https://app-${i}.test/` : sampleLink.href,
         lanUrl: (scope === 'guest' || i === 1) ? '' : i === 2 ? 'https://app-2.test/' : i ? `https://node-${i}.test/` : 'https://office-a.example.test/internalpath?key=lanquery#lanhash',
       }))
-      data = { list: [{ id: 1, title: '示例应用', iconStyle: 0, userId: user.id, items }] }
+      if (checkHints) {
+        items[0].title = '示例卡片名称'.repeat(12)
+        items[0].description = '长描述'.repeat(30)
+        items[0].icon = { itemType: 2, src: '/missing-fixture.png' }
+      }
+      data = { list: [{ id: 1, title: '示例应用', iconStyle: checkHints && width === 390 ? 1 : 0, userId: user.id, items }] }
     }
     return route.fulfill({ json: { code: 0, msg: 'OK', data } })
   })
@@ -207,6 +228,36 @@ async function close({ page, state, context }) {
   await context.close()
 }
 
+async function cardHints(width) {
+  const fixture = await setup(width, 670, 'card-hints')
+  const { page } = fixture
+  const first = page.locator(cards).first()
+  const dock = page.locator('.leon-dock-item').first()
+  for (const card of [first, dock]) {
+    const fallback = card.locator('.n-avatar')
+    await fallback.hover()
+    await page.waitForTimeout(800)
+    await assertSilentCard(page, card)
+    assert.equal(await card.getAttribute('aria-label'), '示例卡片名称'.repeat(12))
+    assert.match(await card.getAttribute('aria-description'), /public-a\.example\.test/)
+  }
+  const text = first.locator(width === 390 ? '.app-icon-small-title' : '.n-ellipsis')
+  assert.equal(await text.count(), width === 390 ? 1 : 2)
+  for (const el of await text.all()) {
+    await el.hover()
+    await page.waitForTimeout(800)
+    await assertSilentCard(page, first)
+  }
+  if (width === 390) {
+    await first.tap()
+    await dock.tap()
+    assert.deepEqual(await page.evaluate(() => window.attempts.splice(0)), Array(2).fill(['public-a.example.test', '_blank']))
+    await assertSilentCard(page, first)
+    await assertSilentCard(page, dock)
+  }
+  await close(fixture)
+}
+
 // Clip cards to the actual scrollport. A scrolled-out card can have a bounding
 // box underneath the toolbar but must not be visible or hit-testable there.
 async function layout({ page, width }) {
@@ -220,7 +271,9 @@ async function layout({ page, width }) {
     const geometry = await scroll.evaluate((node) => {
       const rect = el => el.getBoundingClientRect()
       const viewport = rect(node)
-      const tools = [...document.querySelectorAll('.fixed-element button, .n-back-top button')].filter(el => rect(el).width)
+      const tools = [...document.querySelectorAll('.fixed-element button, [data-testid="home-back-top"]')].filter(el => rect(el).width)
+      const bar = rect(document.querySelector('.fixed-element'))
+      const back = document.querySelector('[data-testid="home-back-top"]')
       const links = [...document.querySelectorAll('.leon-card-item')]
       const ram = document.querySelector('[title="RAM"].leon-monitor-progress-label')
       const hits = []
@@ -237,14 +290,14 @@ async function layout({ page, width }) {
           const w = Math.min(box.right, b.right) - Math.max(box.left, b.left)
           const h = Math.min(bottom, b.bottom) - Math.max(top, b.top)
           if (w > 0 && h > 0) {
-            const hit = document.elementFromPoint(Math.max(box.left, b.left) + w / 2, Math.max(top, b.top) + h / 2)
+            const [hit] = document.elementsFromPoint(Math.max(box.left, b.left) + w / 2, Math.max(top, b.top) + h / 2)
             overlap.push([i + 1, tool.dataset.testid, Math.round(w), Math.round(h), tool.contains(hit)])
           }
         }
         if (bottom - top > 6) {
           const x = box.right - 9
           const y = (top + bottom) / 2
-          hits.push(link.contains(document.elementFromPoint(x, y)))
+          hits.push(link.contains(document.elementsFromPoint(x, y)[0]))
           points.push({ i, x, y })
         }
       }
@@ -254,6 +307,10 @@ async function layout({ page, width }) {
       })
       return {
         scroll: node.scrollTop,
+        right: innerWidth - bar.right,
+        bottom: innerHeight - bar.bottom,
+        back: back && [innerWidth - rect(back).right, innerHeight - rect(back).bottom],
+        vertical: bar.height > bar.width && tools.slice(0, 3).every(el => rect(el).left === rect(tools[0]).left),
         visible: hits.length,
         overlap,
         points,
@@ -267,6 +324,10 @@ async function layout({ page, width }) {
     samples.push(record)
     await shot(page, `${width}-scroll-${fraction}`)
     assert.deepEqual(record.overlap, [])
+    assert.equal(record.vertical, true)
+    assert.equal(record.right, 10)
+    assert.equal(record.bottom, 50)
+    assert.deepEqual(record.back, record.scroll >= 180 ? [10, 10] : null)
     assert.equal(record.overflow, 0)
     assert.ok(record.ram[0] >= record.ram[1])
     assert.ok(record.correct && record.tools >= 3 && record.visible)
@@ -292,14 +353,68 @@ async function layout({ page, width }) {
     await closeButton.click()
     await closeButton.waitFor({ state: 'hidden' })
   }
-  if (samples.at(-1).scroll) {
-    await byId(page, 'home-back-top').click()
-    assert.equal(await scroll.evaluate(node => node.scrollTop), 0)
+  if (samples.at(-1).scroll >= 180) {
+    await scroll.evaluate(node => { node.scrollTop = 179 })
+    await frame(page)
+    assert.equal(await byId(page, 'home-back-top').count(), 0)
+    const back = byId(page, 'home-back-top')
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion })
+      await scroll.evaluate(node => { node.scrollTop = 180 })
+      await back.waitFor()
+      await scroll.evaluate((node) => {
+        window.returnSteps = []
+        function record() {
+          window.returnSteps.push(node.scrollTop)
+          if (node.scrollTop === 0)
+            node.removeEventListener('scroll', record)
+        }
+        node.addEventListener('scroll', record)
+      })
+      if (reducedMotion === 'reduce')
+        await back.press('Enter')
+      else
+        await back.click()
+      await page.waitForFunction(() => window.returnSteps.at(-1) === 0)
+      assert.equal(await scroll.evaluate(node => node.scrollTop), 0)
+      assert.equal(await back.count(), 0)
+      assert.equal(await page.evaluate(() => window.returnSteps.some(y => y > 0 && y < 180)), reducedMotion === 'no-preference')
+    }
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
   }
   await scroll.evaluate((node) => {
     node.scrollTop = 0
   })
   console.log(width, 'grid', JSON.stringify(samples))
+}
+
+async function moduleClearance(width, height, widgets = false) {
+  const fixture = await setup(width, height, 'owner', { glass: true, widgets, large: width === 320 })
+  const { page } = fixture
+  const monitor = '.system-monitor .icon-info-box > div'
+  assert.equal(await page.locator(monitor).count(), 3)
+  const selectors = [monitor, '.leon-group-header', '.leon-group-action-btn', '.search-box-btn-search', pill, cards]
+  if (widgets) {
+    await page.locator('.leon-widget-card textarea').waitFor()
+    await page.locator('.leon-todo-add-btn').waitFor()
+    selectors.push('.leon-widget-card', '.leon-widget-card textarea', '.leon-todo-add-btn')
+  }
+  const scroll = page.locator('.lp-home-scroll')
+  for (const top of [0, 179, 180, 350, 720]) {
+    await scroll.evaluate((el, y) => { el.scrollTop = y }, top)
+    await frame(page)
+    const blocked = await scroll.evaluate((el, selector) => {
+      const port = el.getBoundingClientRect()
+      const bars = [...document.querySelectorAll('.fixed-element, .home-back-top')].map(n => n.getBoundingClientRect())
+      return [...el.querySelectorAll(selector)].filter(n => {
+        const r = n.getBoundingClientRect()
+        return bars.some(b => Math.min(port.right, b.right, r.right) > Math.max(port.left, b.left, r.left)
+          && Math.min(port.bottom, b.bottom, r.bottom) > Math.max(port.top, b.top, r.top))
+      }).map(n => n.className)
+    }, selectors.join(','))
+    assert.deepEqual(blocked, [], `${width}×${height} scroll ${top}`)
+  }
+  await close(fixture)
 }
 
 async function overview({ page, width, height }) {
@@ -463,7 +578,7 @@ async function addresses({ page, width, state }) {
   }
   const expectTarget = async (card, type, host) => {
     assert.ok((await card.getAttribute('aria-description')).includes(`${type}\n${host}`))
-    assert.ok((await card.getAttribute('data-destination')).includes(`${type}\n${host}`))
+    await assertSilentCard(page, card)
   }
   const wan = 'public-a.example.test'
   const lan = 'office-a.example.test'
@@ -473,7 +588,7 @@ async function addresses({ page, width, state }) {
   await expectTarget(first, '默认地址', wan)
   await first.click({ button: 'right' })
   await page.locator('.n-dropdown-menu').first().waitFor()
-  assert.match(await globe.innerText(), /固定默认/)
+  assert.match(await globe.getAttribute('title'), /固定默认/)
   assert.ok((await menu.innerText()).includes(`默认地址\n${wan}`))
   assert.match(await page.locator('.n-dropdown-menu').first().innerText(), /office-a\.example\.test/)
   assert.doesNotMatch(await page.locator('body').innerHTML(), /marker-left|marker-right|hiddenpath|samplequery|privatehash|internalpath|lanquery|lanhash/)
@@ -498,30 +613,32 @@ async function addresses({ page, width, state }) {
   state.policy = 'hold'
   await pick('auto')
   await page.locator('[data-status="checking"]').waitFor()
-  assert.match(await globe.innerText(), /识别中.*默认/)
+  assert.match(await globe.getAttribute('title'), /识别中.*默认/)
   await expectTarget(first, '默认地址', wan)
   await open(first, wan)
   await shot(page, `${width}-checking`)
   state.policy = 'error'
   state.gate.resolve()
   await page.locator('[data-status="unavailable"]').waitFor()
-  assert.match(await globe.innerText(), /回退默认/)
+  assert.match(await globe.getAttribute('title'), /回退默认/)
   await open(first, wan)
   state.policy = 'origin'
   await globe.click()
   await byId(page, 'network-retry').click()
   await page.locator('[data-status="origin"]').waitFor()
   await globe.click()
-  assert.match(await globe.innerText(), /自动.*当前内网/)
+  assert.match(await globe.getAttribute('title'), /自动.*当前内网/)
   await expectTarget(first, '内网地址', lan)
   await open(first, lan)
   await first.hover()
-  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /office-a/)
+  await page.waitForTimeout(800)
+  await assertSilentCard(page, first)
   await page.mouse.move(0, 0)
   await second.focus()
   await page.keyboard.press('Shift+Tab')
   await assertFocus(first)
-  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /office-a/)
+  await assertSilentCard(page, first)
+  assert.notEqual(await first.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
   await shot(page, `${width}-target`)
   await page.keyboard.press('Enter')
   assert.deepEqual(await page.evaluate(() => window.attempts.splice(0)), [[lan, '_blank']])
@@ -722,8 +839,7 @@ async function filteredGroups(width, height) {
     await assertSort(87, edit)
     assert.equal(await card.locator('.app-icon').evaluate(el => el.classList.contains('cursor-move')), edit)
     await card.hover()
-    const preview = await card.evaluate(el => getComputedStyle(el, '::after').content)
-    assert.equal(preview.includes(host), !edit)
+    await assertSilentCard(page, card)
     // Only one quick sort can be active. Tab skips the disabled sort button.
     if (await sort(87).isDisabled())
       await group(87).locator('.group-buttons button').first().focus()
@@ -735,12 +851,11 @@ async function filteredGroups(width, height) {
     if (edit) {
       assert.match(description, /修改项目/)
       assert.doesNotMatch(description, /example\.test/)
-      assert.equal(await card.getAttribute('data-destination'), '')
     }
     else {
       assert.ok(description.includes(host))
-      assert.ok((await card.getAttribute('data-destination')).includes(host))
     }
+    await assertSilentCard(page, card)
     if (filtered)
       await shot(page, `${width}-groups-${edit ? 'sort' : 'open'}-${(await field.inputValue())}`)
     await card.click({ button: 'right' })
@@ -903,15 +1018,15 @@ async function expiration() {
   await byId(page, 'network-mode-auto').click()
   await page.locator('[data-status="origin"]').waitFor()
   await globe.click()
-  assert.match(await first.getAttribute('data-destination'), /office-a/)
+  assert.match(await first.getAttribute('aria-description'), /office-a/)
   await jump()
   await frame(page)
   assert.equal(state.reads, 1)
   assert.equal(await globe.getAttribute('data-status'), 'expired')
-  assert.match(await globe.innerText(), /回退默认/)
+  assert.match(await globe.getAttribute('title'), /回退默认/)
   assert.match(await globe.getAttribute('aria-label'), /已过期/)
   await first.hover()
-  assert.match(await first.evaluate(el => getComputedStyle(el, '::after').content), /public-a/)
+  await assertSilentCard(page, first)
   await first.focus()
   assert.match(await first.getAttribute('aria-description'), /默认地址\s+public-a/)
   await first.click({ button: 'right' })
@@ -925,7 +1040,7 @@ async function expiration() {
   state.policy = 'hold'
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
   await page.locator('[data-status="checking"]').waitFor()
-  assert.match(await first.getAttribute('data-destination'), /public-a/)
+  assert.match(await first.getAttribute('aria-description'), /public-a/)
   state.gate.resolve()
   await page.locator('[data-status="origin"]').waitFor()
   await first.click({ button: 'right' })
@@ -941,7 +1056,7 @@ async function expiration() {
   await page.locator('[data-group-id] [aria-label="排序"]').click()
   const single = page.locator(cards).nth(1)
   await single.hover()
-  assert.equal(await single.getAttribute('data-destination'), '')
+  await assertSilentCard(page, single)
   assert.doesNotMatch(await single.getAttribute('aria-description'), /app-1/)
   await shot(page, 'sorting')
   await single.click()
@@ -1070,6 +1185,13 @@ async function permissions(scope) {
 
 try {
   console.log('Chromium', browser.version())
+  await cardHints(469)
+  await cardHints(390)
+  await moduleClearance(469, 390)
+  await moduleClearance(700, 360)
+  await moduleClearance(469, 390, true)
+  await moduleClearance(469, 780, true)
+  await moduleClearance(320, 320, true)
   for (const [width, height] of sizes) {
     const fixture = await setup(width, height)
     await layout(fixture)

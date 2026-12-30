@@ -224,25 +224,6 @@
   border-radius: var(--leon-card-radius, 16px);
 }
 
-.leon-card-item[data-destination]:not([data-destination='']):is(:hover, :focus-visible)::after {
-  content: attr(data-destination);
-  pointer-events: none;
-  position: absolute;
-  bottom: calc(100% + 4px);
-  z-index: 2;
-  left: 0;
-  right: 0;
-  padding: 3px 6px;
-  border-radius: 6px;
-  color: var(--leon-ui-text);
-  background: var(--leon-ui-surface);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
-  font-size: 11px;
-  text-align: center;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-
 .leon-card-item:focus-visible {
   outline: 2px solid var(--leon-accent-color, #7dd3fc);
   outline-offset: 3px;
@@ -874,7 +855,7 @@
 }
 
 .leon-home-content {
-  padding-bottom: 64px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
 }
 
 .leon-home-content.leon-home-content-dock-pad {
@@ -882,10 +863,6 @@
 }
 
 @media (max-width: 640px) {
-  .leon-home-content {
-    padding-bottom: calc(96px + env(safe-area-inset-bottom));
-  }
-
   .leon-home-content.leon-home-content-dock-pad {
     padding-bottom: calc(152px + env(safe-area-inset-bottom));
   }
