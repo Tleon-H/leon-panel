@@ -150,6 +150,11 @@
         "previewBannerTip": "退出预览将恢复原样，不会保存修改。",
         "selectAtLeastOne": "请至少勾选一项要应用的设置",
         "applied": "已应用「{name}」所选外观（{scopes}）",
+        "clearGlass": {
+          "name": "A 清透",
+          "desc": "薄透弧边与彩色图标，保留当前壁纸或选用随明暗切换的配套壁纸",
+          "wallpaper": "换配套壁纸"
+        },
         "tahoeDaylight": {
           "name": "晴空液态玻璃",
           "desc": "Apple Tahoe 晴空珠光流体背景、高通透光学玻璃与对角镜面高光"
@@ -617,6 +622,7 @@
       "wed": "星期三"
     },
     "searchBox": {
+      "searchApps": "搜索应用",
       "empty": "没有匹配的项目",
       "engineAdd": "添加",
       "engineCancel": "取消",
@@ -647,6 +653,10 @@
       "openWithNewOpen": "新窗口打开"
     },
     "systemMonitor": {
+      "clearUsed": "已用",
+      "clearFree": "可用",
+      "clearMemory": "内存",
+      "clearStorage": "存储",
       "cpuState": "CPU状态",
       "diskMountPoint": "挂载点",
       "diskState": "磁盘状态",

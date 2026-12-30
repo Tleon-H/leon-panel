@@ -34,6 +34,8 @@ declare namespace Panel {
     }
 
     type AppearancePresetId =
+        | 'clear-glass'
+        | 'clear-glass-dark'
         | 'tahoe-daylight'
         | 'midnight-prism'
         | 'obsidian-slate'

@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   background?: string
   textColor?: string
   localSearchEnabled?: boolean
+  clearGlass?: boolean
   disabled?: boolean
   matchCount?: number
 }>(), {
@@ -280,6 +281,9 @@ onMounted(() => {
   <div class="search-box w-full">
     <div class="search-container flex rounded-2xl items-center justify-center w-full" :style="{ backgroundColor: background, color: textColor }" :class="{ focused: isFocused }">
       <span class="lp-glass-rim" aria-hidden="true" />
+      <span v-if="clearGlass && localSearchEnabled && !isFocused && !searchTerm && !searchSelectListShow" class="clear-search-label" aria-hidden="true">
+        <SvgIcon icon="lucide:search" />{{ $t('deskModule.searchBox.searchApps') }}
+      </span>
       <button
         type="button"
         class="search-box-btn-engine flex items-center justify-center gap-1"
@@ -302,7 +306,7 @@ onMounted(() => {
       <input
         ref="searchInput" v-model="searchTerm" :disabled="disabled"
         :aria-label="$t('deskModule.searchBox.inputPlaceholder')"
-        :placeholder="$t(isFocused && localSearchEnabled ? 'deskModule.searchBox.keyboardHint' : 'deskModule.searchBox.inputPlaceholder')"
+        :placeholder="$t(localSearchEnabled && clearGlass && !isFocused ? 'deskModule.searchBox.searchApps' : isFocused && localSearchEnabled ? 'deskModule.searchBox.keyboardHint' : 'deskModule.searchBox.inputPlaceholder')"
         :aria-keyshortcuts="localSearchEnabled ? 'ArrowUp ArrowDown Enter Escape' : 'Enter Escape'"
         @focus="onFocus" @blur="onBlur" @input="handleItemSearch" @keydown="handleKeydown"
       >

@@ -5,6 +5,8 @@ import type { DropdownOption } from 'naive-ui'
 import { NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AppIcon } from './components'
+import ClearGlass from './components/ClearGlass.vue'
+import './clear.css'
 import KomariOverview from '@/components/deskModule/KomariOverview/index.vue'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
 import { ItemIcon, SvgIcon } from '@/components/common'
@@ -15,6 +17,7 @@ import { acceptLoadedIcons, filterIconGroups, mergeVisibleOrder, moveMatchIndex 
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
+import { provideClearGlass } from '@/hooks/useClearGlass'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore, useUserStore } from '@/store'
 import { beginHomeSession, watchHomeSession } from '@/utils/auth/homeSession'
@@ -41,7 +44,7 @@ import {
   moveArrayItem,
   syncGroupOwnership,
 } from '@/utils/panel/desktopEdit'
-import { APPEARANCE_PRESETS, APPEARANCE_PRESET_IDS, DEFAULT_APPEARANCE_SCOPES, hasSelectedScope, resolveHomepageThemeVars } from '@/utils/panel/appearance'
+import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE_SCOPES, VISIBLE_PRESET_IDS, hasSelectedScope, isClearGlass, resolveHomepageThemeVars } from '@/utils/panel/appearance'
 import type { AppearancePresetId, AppearancePresetScopes } from '@/utils/panel/appearance'
 import { contextHostname, contextMenuEntries, contextNewTabFeatures, resolveContextMenuChoice, resolvePrimaryItemOpen } from '@/utils/panel/contextMenu'
 import type { ContextMenuEntry } from '@/utils/panel/contextMenu'
@@ -134,8 +137,18 @@ const insetMobileHeader = useMediaQuery(computed(() => {
   const extra = Math.max(0, (activePanelConfig.value.marginTop ?? 0) - 6)
   return `(max-width: 640px) and (max-height: calc(380px + ${extra}vw))`
 }))
-const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value))
-const previewPresetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
+const { solid, unavailable } = provideClearGlass()
+const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value, solid.value))
+const clearGlass = computed(() => isClearGlass(homepageTheme.value.cardSurface))
+const portraitWallpaper = useMediaQuery('(max-aspect-ratio: 4/5)')
+const longWallpaper = useMediaQuery('(max-aspect-ratio: 2/5)')
+const wallpaper = computed(() => {
+  const src = homepageTheme.value.wallpaperSrc
+  if (!portraitWallpaper.value || !/^\/assets\/wallpapers\/clear-(light|dark)\.webp$/.test(src))
+    return src
+  return src.replace('.webp', longWallpaper.value ? '-long.webp' : '-phone.webp')
+})
+const previewPresetList = computed(() => VISIBLE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const activePreviewPreset = computed(() => (panelState.previewPresetId ? APPEARANCE_PRESETS[panelState.previewPresetId] : null))
 const activePreviewScopes = computed<AppearancePresetScopes>(() => panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES)
 const appStarterMounted = ref(false)
@@ -226,7 +239,10 @@ function previewScopeSummary(scopes: AppearancePresetScopes): string {
 
 const applyingPreview = ref(false)
 function handlePreviewSwitch(presetId: AppearancePresetId) {
-  panelState.startAppearancePreview(presetId, { ...activePreviewScopes.value })
+  const scopes = { ...activePreviewScopes.value }
+  if (presetId === 'clear-glass' && (scopes.cardStyle || scopes.iconStyle))
+    scopes.wallpaper = false
+  panelState.startAppearancePreview(presetId, scopes)
 }
 
 function handlePreviewScopeChange(scopeKey: keyof AppearancePresetScopes, checked: boolean) {
@@ -1279,6 +1295,10 @@ function handleDraftItemSave(draft: Panel.Info) {
       `leon-card-surface-${homepageTheme.cardSurface}`,
       `leon-layout-${activePanelConfig.layoutMode || 'standard'}`,
       {
+        'leon-clear': clearGlass,
+        'leon-clear-solid': clearGlass && solid,
+        'clear-wide-meters': clearGlass && (activePanelConfig.marginTop ?? 0) <= 10 && !studioStore.config.widgets.some(widget => widget.enabled),
+        'leon-clear-light-card': clearGlass && homepageTheme.isLightCard,
         'leon-flat-geometric': homepageTheme.card.isFlatGeometric,
         'leon-precision-surface': homepageTheme.card.isPrecisionSurface,
         'leon-glass-surface': homepageTheme.card.isLiquidGlass,
@@ -1387,10 +1407,11 @@ function handleDraftItemSave(draft: Panel.Info) {
       data-testid="home-loading-bar"
       :aria-label="$t('panelHome.loading')"
     />
+    <ClearGlass v-if="clearGlass && !solid" :radius="homepageTheme.card.borderRadius" @unavailable="unavailable = true" />
     <div
       class="cover wallpaper" :style="{
         filter: `blur(${activePanelConfig.backgroundBlur}px)`,
-        background: homepageTheme.wallpaperSrc ? `url(${homepageTheme.wallpaperSrc}) no-repeat` : 'none',
+        background: wallpaper ? `url(${wallpaper}) no-repeat` : 'none',
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       }"
@@ -1442,6 +1463,7 @@ function handleDraftItemSave(draft: Panel.Info) {
           </div>
           <div v-if="activePanelConfig.searchBoxShow" class="flex flex-col mt-[20px] mx-auto w-full sm:w-full lg:w-[70%] max-w-[680px]">
             <SearchBox
+              :clear-glass="clearGlass"
               :disabled="searchLocked"
               :background="homepageTheme.searchBackground"
               :text-color="homepageTheme.searchTextColor"

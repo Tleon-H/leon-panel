@@ -31,13 +31,13 @@ import { useAppStore, useAuthStore, usePanelState, useStudioStore } from '@/stor
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import {
   APPEARANCE_PRESETS,
-  APPEARANCE_PRESET_IDS,
   type AppearancePresetId,
   type AppearancePresetScopes,
   DEFAULT_APPEARANCE_SCOPES,
   type IconBadgeStyleId,
   type PanelLayoutMode,
   type PanelStyleUndo,
+  VISIBLE_PRESET_IDS,
   applyThemePackJson,
   exportThemePackJson,
   findBuiltinWallpaperPresetId,
@@ -219,6 +219,23 @@ const selectedScopes = ref<AppearancePresetScopes>({
   ...(panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES),
 })
 
+const useClearWallpaper = ref(false)
+watch(() => selectedScopes.value.wallpaper, (checked) => {
+  if (!checked)
+    useClearWallpaper.value = false
+})
+function setClearWallpaper(checked: boolean) {
+  if (checked)
+    selectedScopes.value.wallpaper = true
+  useClearWallpaper.value = checked
+}
+function scopesFor(presetId: AppearancePresetId) {
+  const scopes = { ...selectedScopes.value }
+  if (presetId === 'clear-glass' && (scopes.cardStyle || scopes.iconStyle))
+    scopes.wallpaper &&= useClearWallpaper.value
+  return scopes
+}
+
 const { uploadCloud, saveFailedMessage } = usePanelSave()
 const savingStudio = ref(false)
 const savingStyles = ref(false)
@@ -239,7 +256,7 @@ const displayedWallpaperTone = computed(() => panelState.panelConfig.wallpaperTo
   ?? inferWallpaperToneFromSrc(panelState.panelConfig.backgroundImageSrc))
 
 const { colorMode } = useThemeMode()
-const presetList = computed(() => APPEARANCE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
+const presetList = computed(() => VISIBLE_PRESET_IDS.map(id => APPEARANCE_PRESETS[id]))
 const fontPresetList = computed(() => FONT_PRESET_IDS.map(id => FONT_PRESETS[id]))
 const activeHomepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 
@@ -415,7 +432,7 @@ function previewPreset(presetId: AppearancePresetId) {
     ms.warning(t('apps.baseSettings.presets.selectAtLeastOne'))
     return
   }
-  panelState.startAppearancePreview(presetId, { ...selectedScopes.value })
+  panelState.startAppearancePreview(presetId, scopesFor(presetId))
 }
 
 function applyPanelPreset(presetId: AppearancePresetId, scopes: AppearancePresetScopes) {
@@ -429,7 +446,7 @@ function applyPreset(presetId: AppearancePresetId) {
     ms.warning(t('apps.baseSettings.presets.selectAtLeastOne'))
     return
   }
-  const scopesSnapshot = { ...selectedScopes.value }
+  const scopesSnapshot = scopesFor(presetId)
   if (!applyPanelPreset(presetId, scopesSnapshot))
     return
   const preset = APPEARANCE_PRESETS[presetId]
@@ -969,7 +986,7 @@ function retryLoadCloudConfig() {
                   class="preset-swatch"
                   :style="{
                     backgroundColor: preset.swatch.canvas,
-                    backgroundImage: `url(${preset.wallpaper.backgroundImageSrc})`,
+                    backgroundImage: preset.id === 'clear-glass' ? 'linear-gradient(150deg,#0c2854,#2c99cb 29%,#8af5ff 31%,#0d6d93 37%,#082541 64%,#15bec3)' : `url(${preset.wallpaper.backgroundImageSrc})`,
                     backgroundSize: 'cover',
                     backgroundPosition: 'center',
                   }"
@@ -996,6 +1013,14 @@ function retryLoadCloudConfig() {
                   <span class="font-semibold text-xs truncate">{{ $t(preset.nameKey) }}</span>
                 </div>
 
+                <NCheckbox
+                  v-if="preset.id === 'clear-glass' && (selectedScopes.cardStyle || selectedScopes.iconStyle)"
+                  :checked="useClearWallpaper" size="small" :disabled="!isEditable"
+                  data-testid="clear-use-wallpaper"
+                  @update:checked="setClearWallpaper"
+                >
+                  {{ $t('apps.baseSettings.presets.clearGlass.wallpaper') }}
+                </NCheckbox>
                 <div class="grid grid-cols-2 gap-1.5 mt-1.5">
                   <NButton
                     size="tiny"

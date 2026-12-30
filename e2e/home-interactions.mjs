@@ -140,11 +140,11 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
     if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('systemMonitor'))
       data = { list: ['cpu', 'memory', 'disk'].map(monitorType => ({ monitorType, extendParam: { path: '/' } })) }
     if (url.pathname === '/api/system/monitor/getCpuState')
-      data = { usages: [27] }
+      data = { usages: [scope === 'clear' ? 100 : 27] }
     if (url.pathname === '/api/system/monitor/getMemonyState')
-      data = { total: 32 * 2 ** 30, used: 13 * 2 ** 30, usedPercent: 41 }
+      data = { total: 32 * 2 ** 30, used: 13 * 2 ** 30, usedPercent: scope === 'clear' ? 75 : 41 }
     if (url.pathname === '/api/system/monitor/getDiskStateByPath')
-      data = { mountpoint: '/', free: 392 * 2 ** 30, used: 120 * 2 ** 30, usedPercent: 23 }
+      data = { mountpoint: scope === 'clear' ? '/mount/long-volume-name-for-testing-with-no-breaks' : '/', free: 392 * 2 ** 30, used: 120 * 2 ** 30, usedPercent: scope === 'clear' ? 90 : 23 }
     if (url.pathname === '/api/system/komari/overview') {
       assert.equal(guest, false)
       const nodes = [{
@@ -202,6 +202,10 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
         url: i ? `https://app-${i}.test/` : sampleLink.href,
         lanUrl: (scope === 'guest' || i === 1) ? '' : i === 2 ? 'https://app-2.test/' : i ? `https://node-${i}.test/` : 'https://office-a.example.test/internalpath?key=lanquery#lanhash',
       }))
+      if (scope === 'clear') {
+        items[0].icon.backgroundColor = 'transparent'
+        items[1].icon.backgroundColor = '#ffffff'
+      }
       if (checkHints) {
         items[0].title = '示例卡片名称'.repeat(12)
         items[0].description = '长描述'.repeat(30)
@@ -1211,8 +1215,145 @@ async function permissions(scope) {
   console.log('visibility', scope, allowed ? 'authorized list preserved' : 'inconsistent list rejected', 'PASS')
 }
 
+async function clearGlass(width, height) {
+  const fixture = await setup(width, height, 'clear', {
+    large: width <= 375,
+    panel: {
+      cardSurface: 'clear-glass', backgroundImageSrc: '/assets/wallpapers/tahoe-daylight.svg',
+      wallpaperTone: 'light', backgroundMaskNumber: 0.8, backgroundBlur: 0, iconBadgeStyle: 'default',
+    },
+  })
+  const { page, context } = fixture
+  const cdp = await context.newCDPSession(page)
+  await page.locator('[data-meter=cpu] .clear-usage').filter({ hasText: '100%' }).waitFor()
+  for (const kind of ['memory', 'disk']) {
+    const trigger = page.locator(`[data-meter=${kind}] .clear-usage`)
+    const detail = page.locator('.clear-capacity')
+    const before = await trigger.boundingBox()
+    const originalCard = await page.locator(cards).first().boundingBox()
+    if (width <= 390)
+      await trigger.tap()
+    else
+      await trigger.press('Enter')
+    await detail.waitFor()
+    assert.match(await detail.innerText(), kind === 'memory' ? /13.0 GB/ : /long-volume-name/)
+    assert.ok(await detail.evaluate((box) => {
+      const fits = node => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
+      const tool = document.querySelector('.fixed-element').getBoundingClientRect()
+      const avoidTools = (node) => {
+        const r = node.getBoundingClientRect()
+        return r.bottom <= tool.top || r.right <= tool.left
+      }
+      const button = document.querySelector('.clear-usage[aria-expanded=true]')
+      return fits(box) && [...box.querySelectorAll('span')].every(fits)
+        && [...document.querySelectorAll('.system-monitor .item-card-info, .clear-capacity')].every(avoidTools)
+        && box.getBoundingClientRect().top > button.getBoundingClientRect().bottom
+    }))
+    await page.keyboard.press('Escape')
+    await detail.waitFor({ state: 'hidden' })
+    assert.deepEqual(await trigger.boundingBox(), before)
+    assert.deepEqual(await page.locator(cards).first().boundingBox(), originalCard)
+  }
+  // Opening capacity details must not swallow the next app tap.
+  await page.locator('[data-meter=disk] .clear-usage').click()
+  const firstCard = page.locator(cards).first()
+  if (width <= 390)
+    await firstCard.tap()
+  else
+    await firstCard.click()
+  await page.locator('.clear-capacity').waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => window.attempts.length), 1)
+  const maps = page.locator('.sun-main filter[id^=leon-lens-]')
+  await maps.first().waitFor({ state: 'attached' })
+  assert.ok(await maps.count() <= 12)
+  await page.locator(pill).click()
+  await page.locator('.komari-anchor dialog').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator(input).fill('Twin')
+  assert.equal(await page.locator(cards).count(), 1)
+  await page.locator(input).fill('')
+  await byId(page, 'network-switch').click()
+  await byId(page, 'network-mode-lan').click()
+  await page.mouse.move(0, 0)
+  for (const [name, value] of [['prefers-reduced-transparency', 'reduce'], ['prefers-contrast', 'more']]) {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name, value }] })
+    await page.locator('.leon-clear-solid').waitFor()
+    await page.locator(input).focus()
+    await page.locator('.search-box-btn-engine').click()
+    await page.locator('.leon-search-popover').waitFor()
+    await page.waitForTimeout(250)
+    assert.equal(await maps.count(), 0)
+    const ratios = await page.evaluate(() => {
+      function luminance(rgb) {
+        const values = rgb.match(/[0-9.]+/g).map(Number).map(x => x / 255)
+        return values.slice(0, 3).reduce((l, v, i) => l + [0.2126, 0.7152, 0.0722][i]
+          * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), 0)
+      }
+      function contrast(ink, background) {
+        const a = luminance(ink)
+        const b = luminance(background)
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+      }
+      const ratios = []
+      for (const [selector, foreground] of [
+        ['.search-container', 'input'], ['.leon-search-popover', '.engine-title'],
+        ['.leon-floating-dock', '.leon-control-btn'], ['.app-icon-info', '.app-icon-info-text-box-title'],
+        ['.app-icon-info', '.n-avatar'], ['.item-card-info', '.clear-usage'], ['.item-card-info', '.n-progress-graph-line-fill'],
+      ]) {
+        for (const node of document.querySelectorAll(selector)) {
+          const target = node.querySelector(foreground)
+          if (!target)
+            continue
+          const background = getComputedStyle(node).backgroundColor
+          const style = getComputedStyle(target)
+          ratios.push([foreground, contrast(foreground.includes('line-fill') ? style.backgroundColor : style.color, background)])
+          if (foreground === 'input')
+            ratios.push(['placeholder', contrast(getComputedStyle(target, '::placeholder').color, background)])
+        }
+      }
+      return ratios
+    })
+    assert.ok(ratios.length >= 25)
+    for (const [selector, ratio] of ratios)
+      assert.ok(ratio >= (selector.includes('line-fill') ? 3 : 4.5), `${width} ${name} ${selector}: ${ratio}`)
+    await page.locator('.search-box-btn-engine').click()
+    await page.locator(input).blur()
+    await shot(page, `clear-${width}-${name}`)
+  }
+  for (const scheme of ['light', 'dark']) {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [
+      { name: 'forced-colors', value: 'active' },
+      { name: 'prefers-color-scheme', value: scheme },
+    ] })
+    await page.locator('.leon-clear-solid').waitFor()
+    await page.waitForFunction(() => {
+      const rails = [...document.querySelectorAll('.system-monitor .n-progress-graph-line-rail')]
+      return rails.length === 3 && rails.every((rail) => {
+        const track = getComputedStyle(rail)
+        const fill = getComputedStyle(rail.querySelector('.n-progress-graph-line-fill'))
+        return track.outlineStyle === 'solid' && track.backgroundColor !== fill.backgroundColor
+          && track.outlineColor === fill.backgroundColor && parseFloat(fill.width) > 0
+      })
+    })
+    await shot(page, `clear-${width}-forced-${scheme}`)
+  }
+  await cdp.send('Emulation.setEmulatedMedia', { features: [] })
+  await maps.first().waitFor({ state: 'attached' })
+  await context.addInitScript(() => { window.SVGFEDisplacementMapElement = undefined })
+  await page.reload()
+  await page.locator('.leon-clear-solid').waitFor()
+  assert.equal(await maps.count(), 0)
+  await close(fixture)
+  console.log(width, 'Clear optics, capacity, search, VPS, network, contrast and solid fallback PASS')
+}
+
 try {
   console.log('Chromium', browser.version())
+  await clearGlass(1440, 900)
+  await clearGlass(390, 844)
+  await clearGlass(360, 800)
+  await clearGlass(360, 740)
+  await clearGlass(375, 667)
   await cardHints(469)
   await cardHints(390)
   await moduleClearance(469, 390)

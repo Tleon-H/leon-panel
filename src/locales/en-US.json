@@ -150,6 +150,11 @@
         "previewBannerTip": "Exiting preview restores your previous appearance without saving.",
         "selectAtLeastOne": "Select at least one item to apply",
         "applied": "Applied \"{name}\" ({scopes})",
+        "clearGlass": {
+          "name": "A Clear",
+          "desc": "Lightly refracting edges and full-color icons. Keep your wallpaper or choose the matching day and night pair.",
+          "wallpaper": "Use wallpaper"
+        },
         "tahoeDaylight": {
           "name": "Tahoe Daylight",
           "desc": "Luminous pearl-ice fluid ribbons, crystal-clear optical glass, and diagonal specular rims"
@@ -617,6 +622,7 @@
       "wed": "Wednesday"
     },
     "searchBox": {
+      "searchApps": "Search apps",
       "empty": "No matching items",
       "engineAdd": "Add",
       "engineCancel": "Cancel",
@@ -647,6 +653,10 @@
       "openWithNewOpen": "Open in a new window"
     },
     "systemMonitor": {
+      "clearUsed": "Used",
+      "clearFree": "Free",
+      "clearMemory": "RAM",
+      "clearStorage": "Disk",
       "cpuState": "CPU status",
       "diskMountPoint": "Mount point",
       "diskState": "Disk status",
