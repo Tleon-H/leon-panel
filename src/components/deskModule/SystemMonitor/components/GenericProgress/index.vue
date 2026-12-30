@@ -63,7 +63,6 @@ const resolvedProgressColor = computed(() => {
           <button
             v-if="meter"
             class="clear-usage"
-            :class="{ wide: Math.round(percentage) === 100 }"
             type="button"
             :aria-expanded="showCapacity"
             :aria-description="`${infoCardLeftText} ${infoCardRightText}`"

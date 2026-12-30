@@ -45,6 +45,8 @@ async function run(name, fn, count = 1, read = '') {
     panel: { ...panel, backgroundImageSrc: '/custom-wall.svg', cardSurface: 'ocean-glass' },
     config: originalStudio(count), read, fail: '', requests, held: Promise.withResolvers(), foreignWrites: 0,
   }
+  if (name.startsWith('scope-session-'))
+    Object.assign(state.panel, { iconStyle: 1, iconTextInfoHideDescription: false, iconMonochrome: true })
   page.on('pageerror', error => errors.push(error.name))
   await context.addInitScript((user) => {
     const put = (key, data) => localStorage.setItem(key, JSON.stringify({ data, expire: null }))
@@ -286,7 +288,10 @@ try {
     const original = structuredClone(state.panel)
     const lenses = page.locator('.sun-main filter[id^=leon-lens-]')
     await open('外观与布局', 'themes')
+    assert.equal(await id('preset-scope-iconStyle').getAttribute('aria-checked'), 'false')
     await id('preset-preview-clear-glass').click()
+    assert.equal(await id('preview-scope-iconStyle').getAttribute('aria-checked'), 'false')
+    await id('preview-scope-iconStyle').click()
     await lenses.first().waitFor({ state: 'attached' })
     assert.match(await page.locator('.wallpaper').evaluate(node => node.style.background), /custom-wall/)
     await id('preview-switch-midnight-prism').click()
@@ -295,11 +300,17 @@ try {
     assert.deepEqual(state.panel, original)
     assert.equal(requests.length, 0)
     await open('外观与布局', 'themes')
+    assert.equal(await id('preset-scope-iconStyle').getAttribute('aria-checked'), 'false')
     await id('clear-use-wallpaper').click()
+    await id('preset-preview-clear-glass').click()
+    await id('preview-back-settings').click()
+    await id('appearance-themes').click()
+    assert.equal(await id('clear-use-wallpaper').getAttribute('aria-checked'), 'true')
     await Promise.all([
       page.waitForResponse(res => res.url().includes('/userConfig/') && res.request().method() === 'POST'),
       id('preset-apply-clear-glass').click(),
     ])
+    assert.ok(requests.at(-1).panelFields.every(field => !field.startsWith('icon')))
     assert.equal(state.panel.cardSurface, 'clear-glass')
     assert.equal(state.panel.backgroundImageSrc, '/assets/wallpapers/clear-light.webp')
     assert.equal(state.panel.layoutMode, original.layoutMode)
@@ -312,6 +323,57 @@ try {
     await id('home-open-settings').waitFor()
     assert.equal(await page.locator('.leon-clear').count(), 0)
   })
+  for (const scenario of ['icons', 'sorting', 'wallpaper-off']) {
+    await run(`scope-session-${scenario}`, async ({ page, id, requests, open, state }) => {
+      const checked = name => id(name).getAttribute('aria-checked')
+      const sort = page.locator('.item-list .group-buttons [aria-pressed]').first()
+      if (scenario === 'sorting')
+        await sort.click()
+      await open('外观与布局', 'themes')
+      if (scenario !== 'icons')
+        await id('clear-use-wallpaper').click()
+      await id('preset-preview-clear-glass').click()
+      await id('appearance-themes').waitFor({ state: 'detached' })
+      if (scenario === 'sorting') {
+        await id('preview-cancel').click()
+        assert.equal(await sort.getAttribute('aria-pressed'), 'true')
+        await sort.click()
+      }
+      else {
+        if (scenario === 'icons') {
+          await id('preview-scope-iconStyle').click()
+        }
+        else {
+          await id('preview-switch-midnight-prism').click()
+          await id('preview-scope-wallpaper').click()
+        }
+        await id('preview-back-settings').click()
+        await id('appearance-themes').click()
+        if (scenario === 'icons') {
+          assert.equal(await checked('preset-scope-iconStyle'), 'true')
+          await id('preset-scope-iconStyle').click()
+        }
+        else {
+          assert.equal(await checked('preset-scope-wallpaper'), 'false')
+          assert.equal(await checked('clear-use-wallpaper'), 'false')
+        }
+        await page.locator('.n-modal button[aria-label="关闭"]').first().click()
+        await id('appearance-themes').waitFor({ state: 'detached' })
+      }
+      await open('外观与布局', 'themes')
+      assert.equal(await checked('preset-scope-iconStyle'), 'false')
+      assert.equal(await checked('clear-use-wallpaper'), 'false')
+      assert.deepEqual(requests, [])
+      await Promise.all([
+        page.waitForResponse(res => res.url().endsWith('/userConfig/set')),
+        id('preset-apply-clear-glass').click(),
+      ])
+      assert.equal(requests.length, 1)
+      assert.ok(requests[0].panelFields.every(key => key.startsWith('card')))
+      assert.equal(state.panel.iconStyle, 1)
+      assert.equal(state.panel.backgroundImageSrc, '/custom-wall.svg')
+    })
+  }
   await run('preview-apply', async ({ id, requests, open, state, noSuccess }) => {
     await open('外观与布局', 'themes')
     await id('preset-preview-tahoe-daylight').click()

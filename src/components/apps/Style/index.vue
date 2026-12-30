@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NAlert,
   NButton,
@@ -219,7 +219,7 @@ const selectedScopes = ref<AppearancePresetScopes>({
   ...(panelState.previewScopes ?? DEFAULT_APPEARANCE_SCOPES),
 })
 
-const useClearWallpaper = ref(false)
+const useClearWallpaper = inject('clearWallpaper', ref(false))
 watch(() => selectedScopes.value.wallpaper, (checked) => {
   if (!checked)
     useClearWallpaper.value = false

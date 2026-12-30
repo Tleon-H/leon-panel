@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { useMediaQuery } from '@vueuse/core'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { VueDraggable } from 'vue-draggable-plus'
 import type { DropdownOption } from 'naive-ui'
 import { NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSkeleton, NSpin, useDialog, useMessage } from 'naive-ui'
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { AppIcon } from './components'
 import ClearGlass from './components/ClearGlass.vue'
 import './clear.css'
@@ -137,6 +137,44 @@ const insetMobileHeader = useMediaQuery(computed(() => {
   const extra = Math.max(0, (activePanelConfig.value.marginTop ?? 0) - 6)
   return `(max-width: 640px) and (max-height: calc(380px + ${extra}vw))`
 }))
+// Measure in scroll content coordinates. Opening the engine list or wrapping
+// a long site name can reach the fixed controls even on a tall viewport.
+// Scrolling itself must never reflow the header or the grids below it.
+const headerRef = ref<HTMLElement>()
+const toolsRef = ref<HTMLElement>()
+const insetHeading = ref(false)
+const insetSearch = ref(false)
+function measureHeader() {
+  const header = headerRef.value
+  const tools = toolsRef.value
+  const scroll = scrollContainerRef.value
+  if (!header || !tools || !scroll || desktopEditMode.value || panelState.isPreviewingAppearance)
+    return
+  const bar = tools.getBoundingClientRect()
+  const box = header.getBoundingClientRect()
+  const besideTools = box.right > bar.left
+  const top = bar.top - scroll.scrollTop
+  insetHeading.value = besideTools && (header.firstElementChild?.getBoundingClientRect().bottom ?? 0) > top
+  insetSearch.value = besideTools && (box.bottom > top || (header.querySelector('.komari-anchor .pill')?.getBoundingClientRect().bottom ?? 0) > top)
+}
+let headerObserver: ResizeObserver | undefined
+let headerFrame = 0
+function observeHeader() {
+  measureHeader()
+  if (!window.ResizeObserver)
+    return
+  headerObserver = new ResizeObserver(() => {
+    cancelAnimationFrame(headerFrame)
+    headerFrame = requestAnimationFrame(measureHeader)
+  })
+  for (const node of [headerRef.value, toolsRef.value, scrollContainerRef.value]) {
+    if (node)
+      headerObserver.observe(node)
+  }
+}
+useEventListener('resize', measureHeader)
+watch([() => activePanelConfig.value.marginTop, desktopEditMode, () => panelState.isPreviewingAppearance], measureHeader, { flush: 'post' })
+
 const { solid, unavailable } = provideClearGlass()
 const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value, solid.value))
 const clearGlass = computed(() => isClearGlass(homepageTheme.value.cardSurface))
@@ -238,14 +276,20 @@ function previewScopeSummary(scopes: AppearancePresetScopes): string {
 }
 
 const applyingPreview = ref(false)
+// The settings modal is unmounted during preview. Keep the Clear-only
+// wallpaper opt-in for this session, separate from the general scope.
+const clearWallpaper = ref(false)
+provide('clearWallpaper', clearWallpaper)
 function handlePreviewSwitch(presetId: AppearancePresetId) {
   const scopes = { ...activePreviewScopes.value }
   if (presetId === 'clear-glass' && (scopes.cardStyle || scopes.iconStyle))
-    scopes.wallpaper = false
+    scopes.wallpaper = clearWallpaper.value
   panelState.startAppearancePreview(presetId, scopes)
 }
 
 function handlePreviewScopeChange(scopeKey: keyof AppearancePresetScopes, checked: boolean) {
+  if (scopeKey === 'wallpaper' && (!checked || panelState.previewPresetId === 'clear-glass'))
+    clearWallpaper.value = checked
   panelState.updateAppearancePreviewScopes({ [scopeKey]: checked })
 }
 
@@ -257,7 +301,7 @@ function handlePreviewCancel() {
 }
 
 function handlePreviewBackToSettings() {
-  panelState.cancelAppearancePreview()
+  panelState.cancelAppearancePreview(true)
   settingModalShow.value = true
 }
 
@@ -297,14 +341,15 @@ async function handlePreviewApply() {
 }
 
 function handlePreviewKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && panelState.isPreviewingAppearance) {
+  if (event.key !== 'Escape' || event.isComposing || document.querySelector('dialog[open]'))
+    return
+  if (panelState.isPreviewingAppearance) {
     event.preventDefault()
     handlePreviewCancel()
     return
   }
   if (
-    event.key === 'Escape'
-    && desktopEditMode.value
+    desktopEditMode.value
     && !editItemInfoShow.value
     && !groupModalShow.value
     && !settingModalShow.value
@@ -763,8 +808,14 @@ function getDropdownMenuOptions() {
   }, ...options]
 }
 
+// Preview hides the modal without ending this session. On a real close,
+// discard both opt-ins even if a sort draft prevents refreshing the list.
 watch(settingModalShow, (visible) => {
-  if (visible || items.value.some(group => group.sortStatus))
+  if (visible)
+    return
+  panelState.cancelAppearancePreview()
+  clearWallpaper.value = false
+  if (items.value.some(group => group.sortStatus))
     return
   getList()
 })
@@ -798,6 +849,7 @@ watch(() => homeListIdentity(authStore.token), (identity, previous) => {
 onMounted(() => {
   if (!session.current())
     return
+  observeHeader()
   window.addEventListener('keydown', handlePreviewKeydown)
   confirmHomeAuth()
   getList()
@@ -812,6 +864,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelAnimationFrame(headerFrame)
+  headerObserver?.disconnect()
   jiggleObserver?.disconnect()
   window.removeEventListener('keydown', handlePreviewKeydown)
   panelState.cancelAppearancePreview()
@@ -943,6 +997,9 @@ function reorderCards(group: ItemGroup, next: ItemCard[]) {
     group.items = mergeVisibleOrder(group.items, visibleCards(group), next)
 }
 
+// Sortable compares the two cross-list insertion zones with strict < and >.
+// A tiny overlap includes an exact, whole-pixel slot midpoint in a drop.
+const crossGroupThreshold = 1.000001
 // Sortable captures the source group at pointerdown, before a long press
 // enters edit mode. Check permissions at the time of the actual transfer.
 const cardDragGroup = {
@@ -960,6 +1017,8 @@ function observeJiggle(el: HTMLElement, { value, oldValue }: { value: boolean; o
     el.removeAttribute('data-jiggle')
     return
   }
+  if (!window.IntersectionObserver)
+    return
   jiggleObserver ??= new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries)
       target.toggleAttribute('data-jiggle', isIntersecting && target.classList.contains('leon-edit-card-shell'))
@@ -1001,8 +1060,22 @@ function filterDrag(event: Event, _item: HTMLElement, sortable: { el: HTMLElemen
   return false
 }
 
+// Sortable rechecks a stationary pointer after a swap. Keep the source
+// grid's space until drop so the next group cannot jump under the finger.
+let dragSource: HTMLElement | undefined
+function releaseDragSource() {
+  dragSource?.style.removeProperty('--leon-drag-source-height')
+  dragSource?.classList.remove('leon-drag-source')
+  dragSource = undefined
+}
+
 function handleDragStart({ from }: { from: HTMLElement }) {
   suppressGestureClick()
+  if (desktopEditMode.value && from.matches('.icon-info-box, .icon-small-box')) {
+    dragSource = from
+    from.style.setProperty('--leon-drag-source-height', `${from.getBoundingClientRect().height}px`)
+    from.classList.add('leon-drag-source')
+  }
   if (!from.querySelector(':scope > .sortable-fallback'))
     return
   const listener = fallbackListeners.get(from)
@@ -1050,6 +1123,7 @@ function cancelDesktopEditMode() {
   if (!desktopEditMode.value || desktopEditSaving.value)
     return
   holdingCard.value = false
+  releaseDragSource()
   // Escape can arrive before touchend. Destroy the active Sortable instance
   // and its pointer copy before restoring the snapshot in that case.
   if (scrollContainerRef.value?.querySelector('.leon-card-region .sortable-fallback'))
@@ -1128,6 +1202,7 @@ function toggleDesktopEditMode() {
 }
 
 function handleDesktopItemsDragEnd() {
+  releaseDragSource()
   if (desktopEditMode.value && !searchActive.value)
     syncGroupOwnership(items.value)
 }
@@ -1297,7 +1372,6 @@ function handleDraftItemSave(draft: Panel.Info) {
       {
         'leon-clear': clearGlass,
         'leon-clear-solid': clearGlass && solid,
-        'clear-wide-meters': clearGlass && (activePanelConfig.marginTop ?? 0) <= 10 && !studioStore.config.widgets.some(widget => widget.enabled),
         'leon-clear-light-card': clearGlass && homepageTheme.isLightCard,
         'leon-flat-geometric': homepageTheme.card.isFlatGeometric,
         'leon-precision-surface': homepageTheme.card.isPrecisionSurface,
@@ -1437,11 +1511,11 @@ function handleDraftItemSave(draft: Panel.Info) {
         }"
       >
         <!-- 头 -->
-        <div class="mx-[auto] w-[80%] leon-home-header" :class="{ 'is-inset': insetMobileHeader }">
+        <div ref="headerRef" class="mx-[auto] w-[80%] leon-home-header" :class="{ 'is-inset': insetMobileHeader || insetSearch, 'inset-heading': insetHeading }">
           <div class="flex mx-[auto] items-center justify-center gap-3 leon-chrome-text">
             <div class="logo flex items-center gap-2.5">
               <img
-                v-if="homepageTheme.card.isFlatGeometric || homepageTheme.card.isPrecisionSurface || homepageTheme.card.isLiquidGlass"
+                v-if="homepageTheme.card.isFlatGeometric || homepageTheme.card.isPrecisionSurface || homepageTheme.card.isLiquidGlass || clearGlass"
                 :src="brandLogoSvg"
                 alt="Leon Panel"
                 class="leon-header-emblem"
@@ -1675,6 +1749,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :scroll-sensitivity="holdingCard ? 0 : 30"
                       class="icon-info-box"
                       :group="cardDragGroup"
+                      :inverted-swap-threshold="crossGroupThreshold"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       :filter="filterDrag"
@@ -1768,6 +1843,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :scroll-sensitivity="holdingCard ? 0 : 30"
                       class="icon-small-box"
                       :group="cardDragGroup"
+                      :inverted-swap-threshold="crossGroupThreshold"
                       ghost-class="leon-drag-ghost"
                       chosen-class="leon-drag-chosen"
                       :filter="filterDrag"
@@ -1987,7 +2063,7 @@ function handleDraftItemSave(draft: Panel.Info) {
     </nav>
 
     <!-- 长按松开后再切换到编辑布局，避免拖动中的卡片移位。 -->
-    <div v-show="!panelState.isPreviewingAppearance" class="fixed-element leon-floating-dock">
+    <div v-show="!panelState.isPreviewingAppearance" ref="toolsRef" class="fixed-element leon-floating-dock">
       <span class="lp-glass-rim" aria-hidden="true" />
       <NButtonGroup :vertical="!desktopEditMode || holdingCard">
         <NetworkButton
@@ -2191,7 +2267,8 @@ html {
   text-shadow: 2px 2px 5px rgb(0, 0, 0);
 }
 
-.sun-main.leon-glass-surface {
+.sun-main.leon-glass-surface,
+.sun-main.leon-clear {
   --tools-width: 62px; /* 48px button plus glass rim and padding */
 }
 
@@ -2218,6 +2295,12 @@ html {
   }
 }
 
+.leon-home-header .logo {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sun-main:not(.leon-preview-active) .leon-home-header.inset-heading > .leon-chrome-text,
 .sun-main:not(.leon-preview-active) .leon-home-header.is-inset > :is(.flex-col, .komari-anchor) {
   padding-right: var(--tools-inset);
 }
@@ -2263,6 +2346,11 @@ html {
 .lp-home-scroll,
 .lp-scroll-edge-home {
   grid-area: 1 / 1;
+}
+
+.leon-drag-source {
+  min-height: var(--leon-drag-source-height);
+  align-content: start;
 }
 
 .icon-info-box {

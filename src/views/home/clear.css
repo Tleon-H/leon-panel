@@ -2,20 +2,12 @@
    the page, group, menus or text, and no JS access to wallpaper pixels. */
 .sun-main.leon-clear[data-card-surface] {
   --step: var(--lp-text-step, 0px);
-  --tools-width: 56px;
-  --tools-right: calc(clamp(10px, 2.85vw, 41px) + env(safe-area-inset-right));
   --clear-shadow: 0 6px 16px #00061945, 0 2px 4px #00041340;
   --clear-edge: #f4fcff2d;
   --clear-bevel: inset 0 1px 1px #fff1, inset 0 -1px 1px #fff1, inset 0 -4px 6px #c6eaff12;
-  --clear-size: 55px;
-  --clear-pad: 23px;
-  --clear-gap: 20px;
   --clear-radius: var(--leon-card-radius);
   --clear-meter-radius: max(0px, calc(var(--leon-card-radius) - 2px));
-  --clear-bar: 5.5px;
   --clear-rail: linear-gradient(#aeeaff43, #b6eaff36, #c3edff3c);
-  --clear-ink: #f6faff;
-  --clear-tool-height: 52px;
   --clear-warning: #ffdf8a;
   --clear-critical: #ffafbe;
   --clear-cpu: #56e0f6;
@@ -28,7 +20,6 @@
   --clear-edge: #fff7;
   --clear-bevel: inset 0 1px 1px #fff4, inset 0 -1px 1px #fff3, inset 0 -3px 5px #327eb313;
   --clear-rail: linear-gradient(#00225252,#002b5736,#092c4930);
-  --clear-ink: #0c2944;
   --clear-warning: #703100;
   --clear-critical: #8c0735;
   --clear-cpu: #006981;
@@ -49,115 +40,16 @@
 .leon-clear.sun-main :is(.leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
   box-shadow: var(--leon-card-shadow), var(--clear-bevel);
 }
-.leon-clear.sun-main :is(.search-container, .komari-anchor .pill, .leon-floating-dock, .leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
-  -webkit-backdrop-filter: blur(1px) saturate(105%) !important;
-  backdrop-filter: var(--clear-lens, blur(1px)) blur(var(--leon-card-blur)) !important;
-}
-.leon-clear .leon-floating-dock .lp-glass-rim,
-.leon-clear .search-container .lp-glass-rim,
-.leon-clear .leon-group-rule,
-.leon-clear .leon-group-count,
-.leon-clear .clock-meta,
-.sun-main.leon-clear .leon-search-kbd { display: none; }
-.leon-clear .leon-home-header > .leon-chrome-text { gap: 24px; line-height: 52px; }
-.leon-clear .leon-home-header .logo > span {
-  font-size: calc(40px + var(--step));
-  font-weight: 600;
-  line-height: inherit;
-  letter-spacing: -.02em;
-  overflow-wrap: anywhere;
-}
-.leon-clear .leon-home-header .clock-time {
-  font: 340 calc(41px + var(--step))/1 var(--leon-font-sans);
-  vertical-align: middle;
-  white-space: nowrap;
-}
-.leon-clear .leon-header-sep { height: 35px; margin: 0; opacity: .38; }
-.sun-main.leon-clear .leon-home-header > .flex-col { width: 100%; max-width: 648px; margin-top: 26px; }
-.sun-main.leon-clear .search-container {
-  position: relative;
-  height: calc(58px + 2 * var(--step));
-  flex-wrap: nowrap;
-}
-.sun-main.leon-clear .search-container.focused { outline: 2px solid var(--leon-accent-color); outline-offset: 3px; }
-.leon-clear .clear-search-label {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  pointer-events: none;
-  font-size: calc(17px + var(--step));
-  font-weight: 500;
-}
-.leon-clear .clear-search-label .svg-icon { font-size: 1.26em; }
-.leon-clear .search-container:has(.clear-search-label):not(:focus-within) button { display: none; }
-.leon-clear .search-container:has(.clear-search-label):not(:focus-within) input::placeholder { opacity: 0; }
-.leon-clear .search-container:focus-within .clear-search-label { display: none; }
-.leon-clear .search-container input { font-size: calc(17px + var(--step)); }
-.leon-clear .leon-search-popover { background: var(--clear-menu-bg) !important; }
 
-.leon-clear.sun-main .komari-anchor { height: auto; }
-.leon-clear.sun-main .komari-anchor .pill {
-  position: relative;
-  top: 0;
-  margin-top: 21px;
-  padding: 4px 16px;
-  min-height: calc(40px + var(--step));
-  height: auto;
-  min-width: min(164px, 100%);
-  flex-wrap: wrap;
-  justify-content: center;
-  font-size: calc(14px + var(--step));
-  line-height: 1.4;
-}
-.leon-clear .komari-anchor .pill.restore { min-width: 0; }
-.leon-clear .komari-anchor .pill { text-shadow: 0 1px 3px var(--clear-menu-bg); }
+/* Keep Clear optical only. Home owns track sizing, spacing, text scaling
+   and the shared gutter for apps, widgets, capacity details and monitors. */
+.sun-main.leon-clear .search-container.focused { outline: 2px solid var(--leon-accent-color); outline-offset: 3px; }
+.leon-clear .leon-search-popover { background: var(--clear-menu-bg) !important; }
+.leon-clear .komari-anchor .pill { position: relative; text-shadow: 0 1px 3px var(--clear-menu-bg); }
 .leon-clear .pill .online { color: #55f6bd; box-shadow: 0 0 6px #04feae9a; }
 .leon-clear.leon-tone-light .pill .online { color: #009f67; }
-
-.leon-clear:not(.leon-layout-compact) .leon-section { margin-top: 44px; }
-.sun-main.leon-clear:not(.leon-layout-compact) .item-list.leon-section { margin-top: 46px; }
-.sun-main.leon-clear .leon-group-header { min-height: 30px; margin-bottom: 15px; }
-.sun-main.leon-clear .leon-group-header .group-title {
-  font-size: calc(21px + var(--step));
-  line-height: 1.35;
-  font-weight: 580;
-  letter-spacing: .03em;
-}
-.leon-clear .leon-hover-actions { margin-left: auto; }
-.sun-main.leon-clear:not(.leon-layout-compact) .item-list .icon-info-box {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(225px + 7 * var(--step))), 1fr));
-  gap: var(--clear-gap);
-}
-.sun-main.leon-clear .app-icon-info {
-  min-height: calc(110px + 2 * var(--step));
-  align-items: center;
-  padding: 8px calc(var(--clear-pad) - 6px) 8px var(--clear-pad);
-}
-.sun-main.leon-clear.leon-layout-compact .app-icon-info { min-height: calc(74px + 2 * var(--step)); padding: 6px 9px; }
-.leon-clear .app-icon-info-icon,
-.leon-clear .app-icon-info-icon > div,
-.leon-clear .app-icon-info-icon .leon-icon-badge {
-  width: var(--clear-size);
-  height: var(--clear-size);
-}
-.leon-clear .app-icon-info-icon { margin-right: 17px; }
 .leon-clear .leon-icon-badge-fullbleed { filter: drop-shadow(0 3px 3px #00163336); }
-.leon-clear .app-icon-info > .flex-1 { padding-right: 3px; }
-.sun-main.leon-clear .app-icon-info-text-box-title {
-  font-size: calc(17.5px + var(--step));
-  font-weight: 560;
-  letter-spacing: .016em;
-}
-.leon-clear .clear-link { flex: none; font-size: 17px; opacity: .54; color: var(--clear-ink); pointer-events: none; }
-.leon-clear.leon-layout-compact .clear-link { display: none; }
 
-/* A real, independently sized meter for each configured monitor. */
-.sun-main.leon-clear .system-monitor .icon-info-box {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 252px), 1fr)) !important;
-  gap: var(--clear-gap) !important;
-}
 .leon-clear [data-meter=cpu] { --clear-progress: var(--clear-cpu); }
 .leon-clear [data-meter=memory] { --clear-progress: var(--clear-ram); }
 .leon-clear [data-meter=disk] { --clear-progress: var(--clear-disk); }
@@ -165,33 +57,22 @@
 .leon-clear-light-card [data-meter=cpu] { --clear-fill: #006178; }
 .leon-clear-light-card [data-meter=memory] { --clear-fill: #0c56b4; }
 .leon-clear-light-card [data-meter=disk] { --clear-fill: #00614f; }
-.leon-clear [data-meter] .item-card-info {
-  position: relative;
-  align-items: center;
-  min-height: calc(98px + 2 * var(--step));
-  padding: 16px var(--clear-pad) 20px;
-}
-.leon-clear [data-meter] .item-card-info > .shrink-0 {
-  position: absolute;
-  width: 22px;
-  height: 22px;
-  top: calc(21px + var(--step));
-}
-.leon-clear [data-meter] .leon-monitor-ink.svg-icon { color: var(--clear-progress) !important; font-size: 23px; }
-.leon-clear [data-meter] .item-card-info > .flex-1 { padding: 0; }
-.leon-clear [data-meter] .leon-monitor-progress { gap: 17px; }
-.leon-clear [data-meter] .leon-monitor-progress-header { align-items: center; line-height: 1.28; }
+.leon-clear [data-meter] .leon-monitor-ink.svg-icon { color: var(--clear-progress) !important; }
+.leon-clear [data-meter] .leon-monitor-progress-header { align-items: center; }
 .leon-clear [data-meter] .leon-monitor-progress-label {
-  font-size: calc(16px + var(--step));
-  padding-left: 32px;
-  font-weight: 510;
+  font-size: calc(12px + var(--step));
 }
 .leon-clear [data-meter] .leon-monitor-progress-value {
-  font: 550 calc(20px + var(--step))/1.25 var(--leon-font-sans);
-  max-width: 100%;
+  font: 550 calc(14px + var(--step))/1.25 var(--leon-font-sans);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.leon-clear .clear-usage { border-radius: 4px; cursor: help; }
+.leon-clear .clear-usage {
+  min-width: 32px;
+  min-height: 28px;
+  border-radius: 4px;
+  cursor: pointer;
+}
 .leon-clear .clear-usage:focus-visible { outline: 2px solid currentColor; }
 /* Expanded details stay in the grid flow. The text is independent of the
    no-wrap percentage, and each amount and unit travel together. */
@@ -212,9 +93,7 @@
 .leon-clear .clear-amount { display: grid; gap: 1px; min-width: 0; }
 .leon-clear .clear-amount small { font-size: inherit; opacity: .88; }
 .leon-clear .clear-amount span { white-space: nowrap; }
-@media (min-width: 641px) and (max-width: 900px) {
-  .leon-clear .clear-capacity { margin-inline: -8px; justify-content: center; text-align: center; }
-}
+.leon-clear .leon-monitor-progress > .clear-capacity { margin-bottom: 10px; }
 .leon-clear .clear-capacity-row > .clear-capacity {
   margin-top: 9px;
   padding: 10px 14px;
@@ -225,11 +104,9 @@
 }
 .leon-clear .clear-capacity-row .clear-amount { display: flex; flex-wrap: wrap; gap: 0 5px; }
 .leon-clear [data-meter] .n-progress-graph-line-rail {
-  height: var(--clear-bar) !important;
   background-image: var(--clear-rail);
   box-shadow: inset 0 1px 1px #00183222, inset 0 -1px #fff2;
 }
-.leon-clear [data-meter] .n-progress-graph-line-fill { height: 100% !important; }
 
 /* The UA would otherwise flatten both progress layers to Canvas. Limit
    the opt-out to the graph itself and use the user's system palette. */
@@ -245,13 +122,7 @@
   }
 }
 
-.sun-main.leon-clear .fixed-element.leon-floating-dock {
-  padding: 5px 3px;
-  bottom: calc(75px + env(safe-area-inset-bottom));
-}
 .sun-main.leon-clear .leon-floating-dock .leon-control-btn.n-button {
-  height: var(--clear-tool-height);
-  width: calc(var(--tools-width) - 8px);
   border: 0 !important;
   border-radius: 999px !important;
   --n-border: none !important;
@@ -262,77 +133,12 @@
 }
 .leon-clear .leon-floating-dock .leon-control-btn:not(.is-active) { background: transparent !important; }
 .leon-clear .leon-floating-dock .leon-control-btn:hover:not(.is-active) { background: #88bbd829 !important; }
-.leon-clear .leon-floating-dock .leon-control-btn .svg-icon { font-size: 22px; }
-.sun-main.leon-clear .home-back-top.leon-floating-dock { padding: 0 3px; }
-.sun-main.leon-clear.leon-desktop-edit-active:not(.leon-card-hold) .fixed-element { bottom: auto; }
-
-@media (max-width: 900px) {
-  .sun-main.leon-clear .system-monitor .icon-info-box {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-    gap: 9px !important;
-  }
-  .leon-clear [data-meter] .item-card-info { min-height: calc(94px + 3 * var(--step)); padding: 11px clamp(7px, 3.55vw, 14px); }
-  .leon-clear [data-meter] .item-card-info > .shrink-0 { width: 17px; height: 17px; top: calc(12px + var(--step)); }
-  .leon-clear [data-meter] .leon-monitor-ink.svg-icon { font-size: 17px; }
-  .leon-clear [data-meter] .leon-monitor-progress { gap: 8px; }
-  .leon-clear [data-meter] .leon-monitor-progress-header { flex-direction: column; align-items: flex-start; gap: 8px; }
-  .leon-clear [data-meter] .leon-monitor-progress-label { font-size: calc(14px + var(--step)); padding-left: 24px; }
-  .leon-clear [data-meter] .leon-monitor-progress-value {
-    font-size: min(calc(23px + var(--step)), 7vw);
-    letter-spacing: -.02em;
-  }
-  .leon-clear [data-meter] .leon-monitor-progress-value:has(.clear-usage.wide) { font-size: min(calc(22px + var(--step)), 6vw); }
-}
 
 @media (max-width: 640px) {
   .sun-main.leon-clear[data-card-surface] {
-    --tools-width: 52px;
-    --tools-right: calc(10px + env(safe-area-inset-right));
-    --clear-tool-height: 46px;
-    --clear-size: 46px;
-    --clear-pad: 14px;
-    --clear-gap: 14px;
-    --clear-bar: 4.35px;
     --clear-radius: max(0px, calc(var(--leon-card-radius) - 3px));
     --clear-meter-radius: max(0px, calc(var(--leon-card-radius) - 6px));
   }
-  .sun-main.leon-clear .leon-home-content { padding-top: 15px; padding-inline: 13px; }
-  .sun-main.leon-clear .leon-home-header { padding-inline: 5px; }
-  .sun-main.leon-clear .leon-home-header > .leon-chrome-text { gap: 15px; line-height: 34px; }
-  .sun-main.leon-clear .leon-home-header .logo span { font-size: calc(27px + var(--step)); }
-  .sun-main.leon-clear .clock-time { font-size: calc(28px + var(--step)); }
-  .sun-main.leon-clear .leon-header-sep { height: 23px; }
-  .sun-main.leon-clear .leon-home-header > .flex-col { margin-top: 19px; }
-  .sun-main.leon-clear .search-container { height: calc(48px + 2 * var(--step)); }
-  .leon-clear .clear-search-label { font-size: calc(16px + var(--step)); }
-  .sun-main.leon-clear .komari-anchor .pill {
-    margin-top: 15px;
-    min-width: min(146px, 100%);
-    min-height: calc(34px + var(--step));
-    padding: 3px 12px;
-    font-size: calc(13px + var(--step));
-  }
-  .sun-main.leon-clear:not(.leon-layout-compact) .item-list.leon-section,
-  .sun-main.leon-clear:not(.leon-layout-compact) .leon-section { margin-top: 28px; }
-  .sun-main.leon-clear .leon-group-header { min-height: 26px; margin-bottom: 8px; }
-  .sun-main.leon-clear .item-list .leon-group-header { margin-bottom: 7px; }
-  .sun-main.leon-clear .leon-group-header .group-title { font-size: calc(18.5px + var(--step)); }
-  .sun-main.leon-clear .app-icon-info { min-height: calc(74px + 2 * var(--step)); }
-  .sun-main.leon-clear .app-icon-info-text-box-title { font-size: calc(17px + var(--step)); }
-  .leon-clear .app-icon-info-icon { margin-right: 16px; }
-  .leon-clear .clear-link { margin-right: 6px; }
-  .sun-main.leon-clear .fixed-element.leon-floating-dock { bottom: calc(50px + env(safe-area-inset-bottom)); }
-  .sun-main.leon-clear .home-back-top .leon-control-btn.n-button { height: 34px; }
-}
-
-@media (max-width: 640px) and (min-height: 640px) {
-  .sun-main.leon-clear.clear-wide-meters:not(.leon-preview-active) .leon-home-content .leon-home-modules {
-    margin-right: var(--side-gap, var(--module-margin));
-  }
-  .sun-main.leon-clear.clear-wide-meters:not(.leon-preview-active) :is(.leon-card-region, .clear-capacity-row) {
-    padding-right: max(0px, var(--tools-inset));
-  }
-  .sun-main.leon-clear:not(.leon-desktop-edit-active) .leon-hover-actions:not(.is-open):not(:focus-within) { opacity: 0; }
 }
 
 .sun-main.leon-clear.leon-clear-solid :is(.search-container, .komari-anchor .pill, .leon-floating-dock, .leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
@@ -349,13 +155,4 @@
 .sun-main.leon-clear-solid .leon-floating-dock .leon-control-btn.is-active {
   background: var(--leon-control-text) !important;
   color: var(--leon-control-bg) !important;
-}
-
-@media (min-width: 440px) and (max-width: 640px) {
-  .sun-main.leon-clear:not(.leon-layout-compact) .item-list .icon-info-box {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(166px + 3 * var(--step))), 1fr));
-  }
-  .leon-clear .clear-link { display: none; }
-  .leon-clear .app-icon-info-icon { margin-right: 9px; }
-  .sun-main.leon-clear .app-icon-info-text-box-title { font-size: calc(16px + var(--step)); }
 }
