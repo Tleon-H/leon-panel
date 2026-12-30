@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   APPEARANCE_PRESETS,
   APPEARANCE_PRESET_IDS,
+  DEFAULT_APPEARANCE_SCOPES,
   LEGACY_DEFAULT_CARD_BG,
   PRESET_COUNTERPART_MAP,
   applyAppearancePreset,
@@ -282,7 +283,7 @@ test('all three presets meet WCAG readability contrast on canvas and card surfac
   }
 
   // Bauhaus Grid flat geometric invariants: 0px sharp corners, 0px blur, 1.5px border, bauhaus badge, optional monochrome icons
-  const bauhaus = applyAppearancePreset(legacyConfig(), 'bauhaus-grid')
+  const bauhaus = applyAppearancePreset(legacyConfig(), 'bauhaus-grid', { iconStyle: true })
   assert.equal(bauhaus.cardBorderRadius, 0)
   assert.equal(bauhaus.cardBlur, 0)
   assert.equal(bauhaus.iconBadgeStyle, 'bauhaus')
@@ -1299,7 +1300,7 @@ test('rapid consecutive saves serialize in order, skip superseded writes, and ac
 })
 
 test('theme pack JSON export/import preserves non-appearance settings, supports layoutMode, and rejects unsafe inputs', () => {
-  const bauhaus = applyAppearancePreset(legacyConfig(), 'bauhaus-grid')
+  const bauhaus = applyAppearancePreset(legacyConfig(), 'bauhaus-grid', { iconStyle: true })
   const withDock = normalizePanelAppearance({ ...bauhaus, layoutMode: 'dock', iconMonochrome: true })
   const exported = exportThemePackJson(withDock, 'My Bauhaus Pack')
 
@@ -2032,6 +2033,81 @@ test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity opt
   assert.match(source('src/views/home/index.vue'), /lp-glass-toolbar/)
   assert.match(source('src/views/home/index.vue'), /lp-glass-segmented/)
   assert.match(source('src/components/apps/Style/index.vue'), /lp-glass-toolbar-nested/)
+})
+
+test('theme defaults leave global icons alone, including when switching back from Clear', () => {
+  const icons = {
+    iconStyle: 1,
+    iconBadgeStyle: 'outline' as const,
+    iconTextColor: '#d9faff',
+    iconTextInfoHideDescription: false,
+    iconTextIconHideTitle: true,
+    iconMonochrome: true,
+  }
+  const original = { ...legacyConfig(), ...icons }
+  for (const id of APPEARANCE_PRESET_IDS) {
+    const next = applyAppearancePreset(original, id)
+    const fields = presetFields(id, DEFAULT_APPEARANCE_SCOPES)
+    for (const key of Object.keys(icons) as (keyof typeof icons)[]) {
+      assert.equal(next[key], icons[key], `${id} ${key}`)
+      assert.equal(fields.includes(key), false)
+    }
+    const reset = applyAppearancePreset(original, id, { iconStyle: true })
+    for (const [key, value] of Object.entries(APPEARANCE_PRESETS[id].iconStyle))
+      assert.equal(reset[key as keyof typeof icons], value)
+  }
+})
+
+test('Clear preview cancellation, save and reload preserve icons unless explicitly selected', async () => {
+  const original = { ...createDefaultTestConfig(), iconMonochrome: true, iconTextIconHideTitle: true }
+  let stored: AppearancePanelConfig = { ...original }
+  const fields: string[][] = []
+  const controller = createPanelCloudController<AppearancePanelConfig>({
+    getToken: () => 'demo',
+    getUserId: () => 1,
+    createDefaultConfig: createDefaultTestConfig,
+    fetchCloudConfig: async () => ({ code: 0, data: { panel: stored } }),
+    pushCloudConfig: async (panel, _current, change) => {
+      fields.push(change.panelFields)
+      stored = { ...stored, ...panel }
+      return { code: 0, data: { panel: stored } }
+    },
+  })
+  await controller.loadFromCloud()
+  controller.startPreview('clear-glass')
+  assert.deepEqual(controller.state.previewScopes, { wallpaper: false, cardStyle: true, iconStyle: false })
+  controller.updatePreviewScopes({ iconStyle: true })
+  controller.cancelPreview()
+  assert.deepEqual(stored, original)
+  assert.equal(controller.state.previewScopes?.iconStyle, false)
+  controller.startPreview('clear-glass')
+  assert.ok((await controller.savePreview('clear-glass')).ok)
+  assert.deepEqual(fields[0].sort(), Object.keys(APPEARANCE_PRESETS['clear-glass'].cardStyle).sort())
+  await controller.loadFromCloud()
+  assert.equal(controller.state.panelConfig.iconStyle, 1)
+  assert.equal(controller.state.panelConfig.iconTextIconHideTitle, true)
+  assert.equal(controller.state.panelConfig.iconMonochrome, true)
+  controller.startPreview('clear-glass', { cardStyle: false, iconStyle: true })
+  assert.ok((await controller.savePreview('clear-glass')).ok)
+  assert.deepEqual(fields[1].sort(), Object.keys(APPEARANCE_PRESETS['clear-glass'].iconStyle).sort())
+  assert.equal(stored.iconStyle, 0)
+  assert.equal(stored.iconTextInfoHideDescription, true)
+  assert.equal(controller.state.previewScopes?.iconStyle, false)
+})
+
+test('Clear inherits legacy card defaults and preserves explicit color-picker alpha values', () => {
+  const config = applyAppearancePreset(legacyConfig(), 'clear-glass')
+  for (const backgroundColor of ['', LEGACY_DEFAULT_CARD_BG, 'transparent'])
+    assert.equal(resolveCardAppearance(config, { backgroundColor }).hasCustomBackground, false)
+  for (const backgroundColor of ['#00000000', 'rgba(0,0,0,0)', '#aaccee88', '#18765f']) {
+    const app = resolveCardAppearance(config, { backgroundColor })
+    const monitor = resolveMonitorCardAppearance(config, { backgroundColor })
+    assert.equal(app.hasCustomBackground, true)
+    assert.equal(app.backgroundColor, backgroundColor)
+    assert.equal(app.backdropFilter, 'none')
+    assert.equal(monitor.usesThemeSurface, false)
+    assert.equal(monitor.effectiveBackgroundColor, backgroundColor)
+  }
 })
 
 test('Clear keeps an existing photo and geometry unless its matching wallpaper is selected', () => {

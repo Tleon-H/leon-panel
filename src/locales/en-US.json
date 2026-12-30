@@ -136,7 +136,7 @@
       "iconMonochromeTip": "Render site favicons in high-contrast flat monochrome and restore color on hover",
       "presets": {
         "title": "Homepage Appearance Presets",
-        "hint": "Select what to change. The checkmark shows the card material. Group overrides stay in place.",
+        "hint": "Select Icon style to replace the global view, title and description visibility, colors and badges. Group overrides stay in place.",
         "scopeLabel": "Apply to",
         "scopeWallpaper": "Wallpaper",
         "scopeCardStyle": "Card style",
@@ -152,7 +152,7 @@
         "applied": "Applied \"{name}\" ({scopes})",
         "clearGlass": {
           "name": "A Clear",
-          "desc": "Lightly refracting edges and full-color icons. Keep your wallpaper or choose the matching day and night pair.",
+          "desc": "Lightly refracting edges. Keep your wallpaper or choose the matching day and night pair.",
           "wallpaper": "Use wallpaper"
         },
         "tahoeDaylight": {

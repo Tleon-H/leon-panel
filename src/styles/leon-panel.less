@@ -1721,6 +1721,11 @@
   position: relative;
 }
 
+// Keep the touch target attached while Vue updates a local SVG on long press.
+.leon-card-item .item-icon svg {
+  pointer-events: none;
+}
+
 .leon-card-item,
 .leon-group-drag-handle {
   -webkit-tap-highlight-color: transparent;
@@ -1806,6 +1811,14 @@
 .leon-group-drag-ghost {
   opacity: 0 !important;
   pointer-events: none;
+}
+
+// Sortable moves the hidden source markup before Vue renders the target
+// style. A detail description wrapped into a small slot can double its row
+// height. Keep the icon as a spacer and leave the pointer copy untouched.
+.icon-small-box > .leon-drag-ghost:not(.is-small) .app-icon-info-text-box,
+.icon-info-box > .leon-drag-ghost.is-small .app-icon-small-title {
+  display: none !important;
 }
 
 .leon-drag-chosen,
@@ -2159,13 +2172,17 @@
 }
 
 /* Shared Glass Container for Group Header Toolbars */
-[data-leon-surface-kind='liquid-glass'] .leon-group-header .lp-glass-toolbar {
+[data-leon-surface-kind='liquid-glass'] .leon-group-header .lp-glass-toolbar,
+.leon-clear .leon-group-header .lp-glass-toolbar {
   gap: 6px;
   padding: 3px 4px;
+  border: 1px solid var(--lp-glass-toolbar-border);
   border-radius: 999px;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-group-header .lp-glass-toolbar {
   background-color: var(--lp-glass-toolbar-bg);
   background-image: var(--lp-glass-contrast-scrim);
-  border: 1px solid var(--lp-glass-toolbar-border);
   box-shadow: var(--lp-glass-toolbar-shadow);
   backdrop-filter: blur(12px) saturate(180%);
   -webkit-backdrop-filter: blur(12px) saturate(180%);
@@ -2236,12 +2253,17 @@
   box-shadow: var(--lp-glass-popover-shadow);
 }
 
-/* Shared Floating Action Dock & Bottom Quick Dock */
+/* Both glass styles reserve the same toolbar rim. Keep the backdrop and
+   shadow separate so Clear can sample the wallpaper through its lens. */
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock,
+.leon-clear .leon-floating-dock {
+  padding: 6px;
+}
+
 [data-leon-surface-kind='liquid-glass'] .leon-floating-dock {
   position: relative;
   overflow: hidden;
   border-radius: 999px;
-  padding: 6px;
   background-color: var(--leon-control-bg, var(--lp-glass-toolbar-bg));
   background-image: var(--lp-glass-contrast-scrim);
   border: 1px solid var(--leon-control-border, var(--lp-glass-toolbar-border));
@@ -2252,7 +2274,8 @@
     inset 0 -1px 2px var(--lp-glass-bevel-bottom);
 }
 
-[data-leon-surface-kind='liquid-glass'] .leon-floating-dock .n-button-group {
+[data-leon-surface-kind='liquid-glass'] .leon-floating-dock .n-button-group,
+.leon-clear .leon-floating-dock .n-button-group {
   gap: 6px;
 }
 
@@ -2287,13 +2310,17 @@
   box-shadow: var(--lp-prominent-shadow) !important;
 }
 
+[data-leon-surface-kind='liquid-glass'] .leon-dock-bar,
+.leon-clear .leon-dock-bar {
+  padding: 8px 14px;
+  border: 1px solid var(--leon-control-border, var(--lp-glass-toolbar-border));
+}
+
 [data-leon-surface-kind='liquid-glass'] .leon-dock-bar {
   border-radius: 38px;
-  padding: 8px 14px;
   overflow: hidden;
   background-color: var(--lp-glass-dock-bg, var(--lp-glass-bg));
   background-image: var(--lp-glass-contrast-scrim);
-  border: 1px solid var(--leon-control-border, var(--lp-glass-toolbar-border));
   backdrop-filter: blur(16px) saturate(185%) brightness(1.04);
   -webkit-backdrop-filter: blur(16px) saturate(185%) brightness(1.04);
   box-shadow:
@@ -2302,13 +2329,18 @@
     inset 0 -1px 2px var(--lp-glass-bevel-bottom);
 }
 
-[data-leon-surface-kind='liquid-glass'] .leon-dock-track {
+[data-leon-surface-kind='liquid-glass'] .leon-dock-track,
+.leon-clear .leon-dock-track {
   gap: 10px;
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-dock-label,
+.leon-clear .leon-dock-label {
+  padding: 3px 9px;
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-dock-label {
   border-radius: 999px;
-  padding: 3px 9px;
   background: var(--lp-prominent-bg);
   color: var(--lp-prominent-fg);
 }
@@ -2345,16 +2377,22 @@
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-edit-mode-actions,
-[data-leon-surface-kind='liquid-glass'] .leon-preview-bar-actions {
+.leon-clear .leon-edit-mode-actions,
+[data-leon-surface-kind='liquid-glass'] .leon-preview-bar-actions,
+.leon-clear .leon-preview-bar-actions {
   gap: 8px;
 }
 
-[data-leon-surface-kind='liquid-glass'] .leon-preview-bar-presets.lp-glass-segmented {
+[data-leon-surface-kind='liquid-glass'] .leon-preview-bar-presets.lp-glass-segmented,
+.leon-clear .leon-preview-bar-presets.lp-glass-segmented {
   padding: 4px;
   gap: 6px;
+  border: 1px solid var(--lp-separator-nonopaque);
+}
+
+[data-leon-surface-kind='liquid-glass'] .leon-preview-bar-presets.lp-glass-segmented {
   border-radius: 999px;
   background: var(--lp-fill-quaternary);
-  border: 1px solid var(--lp-separator-nonopaque);
 }
 
 [data-leon-surface-kind='liquid-glass'] .leon-preview-pill {
@@ -2408,6 +2446,12 @@
 [data-leon-surface-kind='liquid-glass'] .n-button--primary-type.n-button--disabled {
   filter: saturate(0.45);
   opacity: 0.52;
+}
+
+/* The settings shell is teleported outside .sun-main. Preserve its border
+   box without applying the regular glass backdrop to Clear. */
+:is([data-leon-surface='clear-glass'], [data-leon-surface='clear-glass-dark']) .n-card.n-modal {
+  border: 1px solid var(--leon-ui-border) !important;
 }
 
 /* Outer Modal & Popover Shells (Strict Anti-Glass-Nesting Inside) */
@@ -2606,8 +2650,11 @@
     grid-template-columns: repeat(auto-fill, minmax(~"min(100%, calc(75px + 5 * var(--lp-text-step)))", 1fr));
   }
 
-  .leon-group-header {
+  .system-monitor .leon-group-header {
     flex-wrap: wrap;
+  }
+
+  .leon-group-header {
     row-gap: 0.6em;
     margin-bottom: calc(16px + var(--lp-text-step));
   }

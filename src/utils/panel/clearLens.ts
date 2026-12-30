@@ -4,6 +4,42 @@ export type LensKind = 'card' | 'meter' | 'pill' | 'search' | 'tools'
 // goes into this texture. The browser composites the live backdrop itself.
 export const LENS_SCALE = 44
 
+// CSS.supports only checks the syntax. Keep CSS glass active even while
+// waiting for a texture, and when a browser ignores the SVG filter entirely.
+export function canUseLens() {
+  return Boolean(window.IntersectionObserver && window.ResizeObserver && window.MutationObserver
+    && window.SVGFEDisplacementMapElement && window.SVGFEImageElement
+    && window.CSS?.supports?.('backdrop-filter', 'url(#lens)')
+    && window.CSS.supports('selector(:has(> span))'))
+}
+
+export async function loadLens(width: number, height: number, radius: number, kind: LensKind, phone: boolean) {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx)
+      return
+    const pixels = ctx.createImageData(width, height)
+    fillLens(pixels.data, width, height, radius, kind, phone)
+    ctx.putImageData(pixels, 0, 0)
+    const url = canvas.toDataURL()
+    if (!url.startsWith('data:image/png;base64,'))
+      return
+    // A document policy can block data: images without firing feImage.onerror.
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    if (image.naturalWidth === width && image.naturalHeight === height)
+      return url
+  }
+  catch {
+    // The canvas, encoder or image decoder may be unavailable.
+    return undefined
+  }
+}
+
 export function fillLens(data: Uint8ClampedArray, width: number, height: number, radius: number, kind: LensKind, phone: boolean) {
   const hw = width / 2
   const hh = height / 2

@@ -40,7 +40,28 @@ const builtinIcons: Record<string, string> = {
 const moduleConfigName = 'deskModuleSearchBox'
 const moduleConfig = useModuleConfig()
 const authStore = useAuthStore()
+const searchSelectListShow = ref(false)
+const engineButton = ref<HTMLButtonElement>()
 const searchInput = ref<HTMLInputElement | null>(null)
+// The input can be disabled during editing while the engine menu remains
+// usable. Dismiss it before the window shortcuts cancel a draft or preview.
+watch(searchSelectListShow, (open, _, onCleanup) => {
+  if (!open)
+    return
+  function dismiss(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing)
+      return
+    if (document.querySelector('[role="dialog"], dialog[open], .leon-card-hold, .leon-drag-source, .sortable-fallback, .leon-group-drag-chosen'))
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    searchSelectListShow.value = false
+    engineButton.value?.focus()
+  }
+  document.addEventListener('keydown', dismiss)
+  onCleanup(() => document.removeEventListener('keydown', dismiss))
+})
+
 function focusSearch(event: KeyboardEvent) {
   if (props.disabled)
     return
@@ -65,7 +86,6 @@ const isFocused = ref(false)
 const localOnly = ref(false)
 const addressQuery = computed(() => looksLikeAddress(searchTerm.value))
 const hasLocalMatch = computed(() => props.localSearchEnabled && props.matchCount > 0)
-const searchSelectListShow = ref(false)
 const config = ref<SearchConfig>(normalizeSearchConfig(null))
 const draftTitle = ref('')
 const draftUrl = ref('')
@@ -172,6 +192,8 @@ function handleConfirm() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && searchSelectListShow.value)
+    return
   const decision = decideSearchKey({
     key: event.key,
     isComposing: event.isComposing,
@@ -281,10 +303,8 @@ onMounted(() => {
   <div class="search-box w-full">
     <div class="search-container flex rounded-2xl items-center justify-center w-full" :style="{ backgroundColor: background, color: textColor }" :class="{ focused: isFocused }">
       <span class="lp-glass-rim" aria-hidden="true" />
-      <span v-if="clearGlass && localSearchEnabled && !isFocused && !searchTerm && !searchSelectListShow" class="clear-search-label" aria-hidden="true">
-        <SvgIcon icon="lucide:search" />{{ $t('deskModule.searchBox.searchApps') }}
-      </span>
       <button
+        ref="engineButton"
         type="button"
         class="search-box-btn-engine flex items-center justify-center gap-1"
         :class="canEdit ? 'cursor-pointer' : 'cursor-default'"

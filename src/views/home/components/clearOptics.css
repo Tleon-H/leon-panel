@@ -1,0 +1,67 @@
+/* A static rim and a single ordinary backdrop blur are the base material.
+   Preserve the surface's own fill, readable text backing and hover layers. */
+.sun-main.leon-clear .search-container {
+  position: relative;
+}
+
+.sun-main.leon-clear:not(.leon-clear-solid) :is(.search-container, .komari-anchor .pill, .leon-floating-dock, .leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed, .leon-edit-card-shell *) {
+  --clear-frost: blur(max(1.25px, var(--leon-card-blur, 0px))) saturate(112%);
+  --clear-bevel: inset 1px 1px 0 #ffffff7a, inset -1px -1px 0 #ccefff52, inset 0 -4px 7px #85c5f223;
+  background-image:
+    radial-gradient(ellipse 70% 105% at 0 0, #fff3, transparent 68%),
+    radial-gradient(ellipse 68% 92% at 100% 100%, #bceaff2e, transparent 70%),
+    linear-gradient(145deg, #ffffff0f, transparent 44%, #468cc410 72%, #ffffff14);
+  isolation: isolate;
+  -webkit-backdrop-filter: var(--clear-frost) !important;
+  backdrop-filter: var(--clear-frost) !important;
+}
+
+/* The search box, cards, pill and floating tools are positioning contexts.
+   Keep both samples behind their contents, separate from hover pseudo-elements.
+   A filtered parent would isolate the children from the actual wallpaper. */
+.sun-main.leon-clear:not(.leon-clear-solid) :is(.search-container, .komari-anchor .pill, .leon-floating-dock, .leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed, .leon-clear-scrolling *):has(> .leon-clear-optics) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* On sustained slow scroll, reuse the host blur and keep the maps ready. */
+.leon-clear-scrolling .leon-clear-optics {
+  display: none;
+}
+
+.leon-clear-optics {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.leon-clear:not(.leon-clear-solid) :not(.leon-card-custom-bg, .leon-small-tile-fullbleed, .leon-edit-card-shell *) > .leon-clear-optics::before,
+.leon-clear:not(.leon-clear-solid) :not(.leon-card-custom-bg, .leon-small-tile-fullbleed, .leon-edit-card-shell *) > .leon-clear-optics::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+/* A browser may parse the URL but silently skip the entire filter chain. */
+.leon-clear-optics::before {
+  backdrop-filter: var(--clear-lens);
+}
+
+.leon-clear-optics::after {
+  backdrop-filter: var(--clear-frost);
+}
+
+.sun-main.leon-clear[data-card-surface] .leon-edit-card-shell :is(.leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Opaque material keeps an inset edge. Forced colors uses the UA palette. */
+@media (forced-colors: none) {
+  .sun-main.leon-clear.leon-clear-solid[data-card-surface] :is(.search-container, .komari-anchor .pill, .leon-floating-dock, .leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed, .leon-edit-card-shell *) {
+    box-shadow: inset 0 1px #ffffff70, inset 0 -2px #0b315730, 0 2px 4px #00183526;
+  }
+}

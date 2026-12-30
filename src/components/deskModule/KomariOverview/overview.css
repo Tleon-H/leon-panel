@@ -5,7 +5,11 @@
   position: relative;
   display: flex;
   justify-content: center;
-  height: 0;
+  /* Reserve just the extra rows when status flags need to wrap. */
+  --pill-height: 30px;
+  --pill-top: 10px;
+  --reserve: 0px;
+  min-height: var(--reserve);
   color: var(--leon-ui-text);
   font-variant-numeric: tabular-nums;
 }
@@ -24,14 +28,17 @@ button:focus-visible, a:focus-visible, .rows:focus-visible {
 }
 
 .pill {
-  position: absolute;
-  top: 10px;
+  align-self: flex-start;
+  margin-top: var(--pill-top);
+  margin-bottom: calc(var(--reserve) - var(--pill-top) - var(--pill-height));
+  justify-content: center;
+  flex-wrap: wrap;
   z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   max-width: 100%;
-  height: 30px;
+  min-height: var(--pill-height);
   padding: 0 12px;
   border: 1px solid var(--leon-ui-border);
   border-radius: 99px;
@@ -113,14 +120,13 @@ small { display: none; color: var(--leon-ui-text-muted); font-size: 12px; }
 
 /* Reserve only the shortfall before async data arrives. The first section
    already provides 24px in compact mode or 28px on mobile. */
-.leon-layout-compact .komari-anchor { height: 10px; }
-.leon-layout-compact .pill { top: 3px; height: 28px; }
+.leon-layout-compact .komari-anchor { --reserve: 10px; --pill-top: 3px; --pill-height: 28px; }
 
 @media (max-width: 640px) {
-  .komari-anchor { height: 6px; }
+  .komari-anchor { --reserve: 6px; --pill-top: 3px; --pill-height: 28px; }
   .short { display: inline; }
   .long { display: none; }
-  .pill { top: 3px; height: 28px; gap: 5px; padding-inline: 9px; font-size: 12px; }
+  .pill { gap: 5px; padding-inline: 9px; font-size: 12px; }
   .flag { padding-left: 5px; }
 }
 

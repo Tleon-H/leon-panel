@@ -100,8 +100,8 @@ export const usePanelState = defineStore('panel', {
       return controllerFor(this.$state).updatePreviewScopes(scopes)
     },
 
-    cancelAppearancePreview() {
-      controllerFor(this.$state).cancelPreview()
+    cancelAppearancePreview(keepScopes = false) {
+      controllerFor(this.$state).cancelPreview(keepScopes)
     },
 
     applyAppearancePreset(presetId: Panel.AppearancePresetId, scopes?: Partial<Panel.AppearancePresetScopes>): boolean {

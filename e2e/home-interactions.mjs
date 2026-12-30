@@ -63,7 +63,12 @@ function multiGroups(iconStyle) {
 }
 
 async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false, panel = {}, reduceMotion = false } = {}) {
-  const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : null
+  const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : ['hold', 'engine-escape'].includes(scope) ? multiGroups(0) : null
+  if (scope === 'hold') {
+    groups[1].iconStyle = 1
+    groups[1].items.push({ ...groups[1].items[0], id: 504, title: 'Choice C' })
+    groups[0].items[0].icon = { itemType: 3, text: 'lucide:folder-open' }
+  }
   const checkHints = scope === 'card-hints'
   const guest = scope === 'guest' || scope === 'public'
   const unavailable = scope === 'mixed' || scope === 'unavailable'
@@ -120,7 +125,7 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
     }
     // Even explicit external searches in this scenario are only window.open
     // calls to a fictitious engine, recorded by the stub above.
-    if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('deskModuleSearchBox')) {
+    if (scope !== 'clear' && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('deskModuleSearchBox')) {
       data = {
         newWindowOpen: scope === 'search-controls',
         currentId: 'custom-safe',
@@ -185,8 +190,16 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
       const group = groups.find(group => group.id === saved.itemIconGroupId)
       group.items = saved.sortItems.map(({ id }) => group.items.find(item => item.id === id))
     }
-    if (groups && url.pathname === '/api/panel/itemIconGroup/saveDesktopLayout')
-      state.layouts.push(request.postDataJSON())
+    if (groups && url.pathname === '/api/panel/itemIconGroup/saveDesktopLayout') {
+      const saved = request.postDataJSON()
+      state.layouts.push(saved)
+      if (scope === 'engine-escape')
+        groups.sort((a, b) => saved.groups.findIndex(g => g.id === a.id) - saved.groups.findIndex(g => g.id === b.id))
+      if (scope === 'hold') {
+        for (const group of groups)
+          group.items = saved.groups.find(g => g.id === group.id).items.map(item => ({ ...item, userId: user.id, itemIconGroupId: group.id }))
+      }
+    }
     if (url.pathname === '/api/panel/itemIcon/getListByGroupId')
       data = { list: [{ id: 90, itemIconGroupId: 1, userId: 99, title: 'Foreign', url: 'https://foreign.example.test/', openMethod: 2 }] }
 
@@ -1215,6 +1228,181 @@ async function permissions(scope) {
   console.log('visibility', scope, allowed ? 'authorized list preserved' : 'inconsistent list rejected', 'PASS')
 }
 
+// Compare the same layout in both materials. Keep the baseline responsive.
+async function clearGeometry(width, height, layoutMode, large = false) {
+  const boxes = []
+  for (const cardSurface of ['midnight-prism', 'clear-glass']) {
+    const fixture = await setup(width, height, 'geometry', {
+      large, widgets: layoutMode === 'compact', panel: { cardSurface, layoutMode, marginTop: 6 },
+    })
+    const { page } = fixture
+    await page.locator(pill).waitFor()
+    await page.locator('.item-card-info').first().waitFor()
+    if (layoutMode === 'compact')
+      await page.locator('.leon-widget-card').first().waitFor()
+    await frame(page)
+    boxes.push(await page.evaluate(() => {
+      const selectors = [
+        '.leon-home-header', '.logo', '.clock', '.search-container', '.komari-anchor .pill',
+        '.leon-widget-card', '.item-list .leon-group-header', '.group-buttons', '.item-list .icon-info-box',
+        '.app-icon-info', '.app-icon-info-icon', '.app-icon-info-text-box-title', '.app-icon-info-text-box-description',
+        '.system-monitor .icon-info-box', '.item-card-info', '.fixed-element', '.leon-control-btn', '.leon-dock-bar',
+      ]
+      return selectors.map((selector) => {
+        const el = document.querySelector(selector)
+        if (!el)
+          return null
+        const { x, y, width, height } = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return [selector, x, y, width, height, style.fontSize, style.gap, style.gridTemplateColumns]
+      })
+    }))
+    await close(fixture)
+  }
+  assert.deepEqual(boxes[1], boxes[0])
+}
+
+async function engineEscape() {
+  const fixture = await setup(1440, 900, 'engine-escape', {
+    panel: { cardSurface: 'clear-glass', searchBoxSearchIcon: true },
+  })
+  const { page, state } = fixture
+  const trigger = page.locator('.search-box-btn-engine')
+  const menu = page.locator('.leon-search-popover')
+  const ids = () => page.locator('.item-list').evaluateAll(nodes => nodes.map(el => el.dataset.groupId))
+  const dismiss = async () => {
+    await trigger.press('Enter')
+    await menu.waitFor()
+    await menu.locator('.engine-pick').first().focus()
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'detached' })
+    await assertFocus(trigger)
+    assert.equal(state.layouts.length, 0)
+  }
+  await dismiss()
+  await byId(page, 'home-open-settings').click()
+  await byId(page, 'appearance-themes').click()
+  await byId(page, 'preset-preview-clear-glass').click()
+  await byId(page, 'appearance-themes').waitFor({ state: 'detached' })
+  await dismiss()
+  assert.ok(await byId(page, 'appearance-preview-bar').isVisible())
+  await page.keyboard.press('Escape')
+  await byId(page, 'appearance-preview-bar').waitFor({ state: 'detached' })
+
+  await byId(page, 'home-toggle-edit-mode').click()
+  await byId(page, 'desktop-edit-group-down').first().press('Enter')
+  await frame(page)
+  assert.deepEqual(await ids(), ['87', '41'])
+  await dismiss()
+  assert.ok(await byId(page, 'desktop-edit-bar').isVisible())
+  assert.deepEqual(await ids(), ['87', '41'])
+  await Promise.all([
+    page.waitForResponse(origin + '/api/panel/itemIconGroup/saveDesktopLayout'),
+    byId(page, 'desktop-edit-save').press('Enter'),
+  ])
+  assert.equal(state.layouts.length, 1)
+  assert.deepEqual(state.layouts[0].groups.map(g => g.id), [87, 41])
+  await page.reload()
+  await page.locator('.item-list').first().waitFor()
+  assert.deepEqual(await ids(), ['87', '41'])
+  await close(fixture)
+}
+
+async function clearEngineMenu(width, height, long = false) {
+  const fixture = await setup(width, height, 'clear', {
+    large: long,
+    panel: {
+      cardSurface: 'clear-glass', layoutMode: 'dock', marginTop: 6, clockShowSecond: long,
+      logoText: long ? 'Leon Panel · 常用服务与媒体中心 / verylongunbrokenidentifier20261230' : 'Leon Panel',
+    },
+  })
+  const { page } = fixture
+  await page.locator(pill).waitFor()
+  await page.locator('.clear-usage').first().waitFor()
+  const trigger = page.locator('.search-box-btn-engine')
+  await page.locator(input).focus()
+  await trigger.click()
+  await page.locator('.leon-search-popover').waitFor()
+  await frame(page)
+  const down = page.locator('.engine-row').nth(1).locator('.engine-icon-btn').nth(1)
+  const titles = page.locator('.engine-title')
+  const original = await titles.allTextContents()
+  const [response] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/api/system/moduleConfig/save'),
+    down.click(),
+  ])
+  assert.equal((await response.json()).code, 0)
+  await frame(page)
+  assert.equal((await titles.allTextContents())[2], original[1])
+  for (const y of [0, 180, 500]) {
+    await page.locator('.lp-home-scroll').evaluate((el, top) => { el.scrollTop = top }, y)
+    await frame(page)
+    assert.ok(await page.evaluate(() => {
+      const tools = [...document.querySelectorAll('.fixed-element,.home-back-top')].map(n => n.getBoundingClientRect())
+      return [...document.querySelectorAll('.search-container,.leon-search-popover,.komari-anchor .pill,.item-card-info,.app-icon-info')].every((el) => {
+        const r = el.getBoundingClientRect()
+        return tools.every(t => r.right <= t.left || r.bottom <= t.top || r.top >= t.bottom)
+      })
+    }))
+  }
+  await page.keyboard.press('Escape')
+  await page.locator('.leon-search-popover').waitFor({ state: 'detached' })
+  await assertFocus(trigger)
+  await close(fixture)
+}
+
+async function holdAcrossGroups(width, large = true) {
+  const fixture = await setup(width, 844, 'hold', { large, panel: { cardSurface: 'clear-glass', marginTop: 6 } })
+  const { page, context, state } = fixture
+  const client = await context.newCDPSession(page)
+  await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const slots = () => page.locator('.leon-card-item:not(.sortable-fallback)').evaluateAll(nodes => nodes.map((el) => {
+    const r = el.getBoundingClientRect()
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), title: el.ariaLabel }
+  }))
+  const touch = (type, point) => client.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [{ x: point.x, y: point.y, id: 1 }] : [] })
+  const targetGrid = page.locator('[data-group-id="87"] .icon-small-box')
+  const target = page.locator('[data-group-id="87"] [aria-label="North"]')
+  for (const save of [false, true]) {
+    const initial = await slots()
+    const [from, , to] = initial
+    const slot = await targetGrid.locator(cards).first().boundingBox()
+    await touch('touchStart', from)
+    await page.locator('.leon-card-hold').waitFor()
+    await frame(page)
+    assert.deepEqual(await slots(), initial)
+    await touch('touchMove', { x: from.x + 20, y: from.y })
+    await page.locator('.sortable-fallback').waitFor()
+    await page.waitForTimeout(110)
+    const drop = save ? to : { x: Math.round(slot.x) + 5, y: to.y }
+    await touch('touchMove', drop)
+    await page.waitForTimeout(410)
+    const placeholder = await targetGrid.locator('.leon-drag-ghost').boundingBox()
+    assert.ok(placeholder.height <= slot.height + 1)
+    await touch('touchEnd')
+    await page.locator('.sortable-fallback').waitFor({ state: 'detached' })
+    await target.waitFor()
+    assert.equal(await page.locator('.leon-drag-source').count(), 0)
+    if (!save) {
+      assert.equal(await targetGrid.locator(cards).first().getAttribute('aria-label'), 'North')
+      await page.keyboard.press('Escape')
+      await byId(page, 'desktop-edit-bar').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => [...document.querySelectorAll('.leon-card-item')].every(el => getComputedStyle(el).transform === 'none'))
+      assert.deepEqual(await slots(), initial)
+      assert.equal(state.layouts.length, 0)
+    }
+  }
+  await Promise.all([
+    page.waitForResponse(origin + '/api/panel/itemIconGroup/saveDesktopLayout'),
+    byId(page, 'desktop-edit-save').press('Enter'),
+  ])
+  assert.equal(state.layouts.length, 1)
+  assert.ok(state.layouts[0].groups[1].items.some(i => i.id === 101))
+  await page.reload()
+  await target.waitFor()
+  await close(fixture)
+}
+
 async function clearGlass(width, height) {
   const fixture = await setup(width, height, 'clear', {
     large: width <= 375,
@@ -1339,16 +1527,69 @@ async function clearGlass(width, height) {
   }
   await cdp.send('Emulation.setEmulatedMedia', { features: [] })
   await maps.first().waitFor({ state: 'attached' })
+  const card = page.locator('.app-icon-info:not(.leon-card-custom-bg)').first()
+  await card.scrollIntoViewIfNeeded()
+  await card.locator(':scope > .leon-clear-optics').waitFor({ state: 'attached' })
+  const optics = await card.evaluate((host) => {
+    const layer = host.querySelector(':scope > .leon-clear-optics')
+    return {
+      host: getComputedStyle(host).backdropFilter,
+      before: getComputedStyle(layer, '::before').backdropFilter,
+      after: getComputedStyle(layer, '::after').backdropFilter,
+      pointer: getComputedStyle(layer).pointerEvents,
+    }
+  })
+  assert.equal(optics.host, 'none')
+  assert.match(optics.before, /url\(.*#leon-lens-card-/)
+  assert.doesNotMatch(optics.before, /blur\(/)
+  assert.equal(optics.after.match(/blur\(/g)?.length, 1)
+  assert.equal(optics.pointer, 'none')
+  assert.equal(await page.locator('.leon-card-custom-bg > .leon-clear-optics').count(), 0)
+  await byId(page, 'home-toggle-edit-mode').click()
+  await byId(page, 'desktop-edit-bar').waitFor()
+  await card.locator('.leon-clear-optics').waitFor({ state: 'detached' })
+  assert.equal(await card.evaluate(el => getComputedStyle(el).backdropFilter), 'none')
+  await byId(page, 'desktop-edit-cancel').click()
+  await card.scrollIntoViewIfNeeded()
+  await card.locator('.leon-clear-optics').waitFor({ state: 'attached' })
+
+  // SVG unavailable: one ordinary blur, with no empty optical layer.
   await context.addInitScript(() => { window.SVGFEDisplacementMapElement = undefined })
   await page.reload()
-  await page.locator('.leon-clear-solid').waitFor()
+  await page.locator('.leon-clear:not(.leon-clear-solid)').waitFor()
+  await card.waitFor()
   assert.equal(await maps.count(), 0)
+  assert.equal(await page.locator('.leon-clear-optics').count(), 0)
+  assert.equal(await card.evaluate(el => getComputedStyle(el).backdropFilter.match(/blur\(/g)?.length), 1)
+
+  await context.addInitScript(() => {
+    const supports = CSS.supports.bind(CSS)
+    CSS.supports = (...args) => !args[0].includes('backdrop-filter') && supports(...args)
+  })
+  await page.reload()
+  await page.locator('.leon-clear-solid').waitFor()
+  await card.waitFor()
+  assert.equal(await maps.count(), 0)
+  assert.equal(await page.locator('.leon-clear-optics').count(), 0)
+  assert.equal(await card.evaluate(el => getComputedStyle(el).backdropFilter), 'none')
   await close(fixture)
   console.log(width, 'Clear optics, capacity, search, VPS, network, contrast and solid fallback PASS')
 }
 
 try {
   console.log('Chromium', browser.version())
+  await engineEscape()
+  console.log('Engine Escape, preview, edit draft, keyboard save and reload PASS')
+  await clearGeometry(1440, 900, 'standard')
+  await clearGeometry(390, 844, 'compact', true)
+  await clearGeometry(469, 844, 'dock')
+  for (const [width, height] of [[390, 844], [469, 844], [360, 380], [360, 381]])
+    await clearEngineMenu(width, height)
+  await clearEngineMenu(360, 381, true)
+  await holdAcrossGroups(390, false)
+  for (const width of [360, 390, 469])
+    await holdAcrossGroups(width)
+  console.log('Clear geometry, search list and mixed group drag, cancel, save and reload PASS')
   await clearGlass(1440, 900)
   await clearGlass(390, 844)
   await clearGlass(360, 800)

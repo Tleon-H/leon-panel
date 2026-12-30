@@ -152,7 +152,8 @@ export const LEGACY_DEFAULT_CARD_BG = '#2a2a2a6b'
 export const DEFAULT_APPEARANCE_SCOPES: AppearancePresetScopes = {
   wallpaper: true,
   cardStyle: true,
-  iconStyle: true,
+  // Includes view mode, label visibility and personal badge settings.
+  iconStyle: false,
 }
 
 export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
@@ -930,9 +931,9 @@ export function isLegacyDefaultCardBackground(color?: string | null): boolean {
   return normalized === '' || normalized === LEGACY_DEFAULT_CARD_BG
 }
 
-export function normalizeScopes(scopes?: Partial<AppearancePresetScopes> | null): AppearancePresetScopes {
+export function normalizeScopes(scopes?: Partial<AppearancePresetScopes> | null, presetId?: AppearancePresetId): AppearancePresetScopes {
   return {
-    wallpaper: scopes?.wallpaper ?? DEFAULT_APPEARANCE_SCOPES.wallpaper,
+    wallpaper: scopes?.wallpaper ?? (isClearGlass(presetId) ? false : DEFAULT_APPEARANCE_SCOPES.wallpaper),
     cardStyle: scopes?.cardStyle ?? DEFAULT_APPEARANCE_SCOPES.cardStyle,
     iconStyle: scopes?.iconStyle ?? DEFAULT_APPEARANCE_SCOPES.iconStyle,
   }
@@ -1125,9 +1126,7 @@ export function applyAppearancePreset<T extends AppearancePanelConfig>(
   presetId: AppearancePresetId,
   rawScopes?: Partial<AppearancePresetScopes>,
 ): T {
-  const scopes = normalizeScopes(rawScopes)
-  if (isClearGlass(presetId) && rawScopes?.wallpaper === undefined)
-    scopes.wallpaper = false
+  const scopes = normalizeScopes(rawScopes, presetId)
   const preset = APPEARANCE_PRESETS[presetId]
   const next: T = { ...current }
 
@@ -2309,7 +2308,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     // layout edit. Keep that draft in memory for a separate explicit save.
     const stylesOnly = !preset && draftJson === styleDraft?.json
     const undo = stylesOnly ? styleDraft?.undo : undefined
-    const explicit = preset ? presetFields(preset, normalizeScopes(scopes ?? s.previewScopes)) : [...pendingFields]
+    const explicit = preset ? presetFields(preset, normalizeScopes(scopes ?? s.previewScopes, preset)) : [...pendingFields]
     let next = s.panelConfig
     if (preset)
       next = applyAppearancePreset(next, preset, scopes ?? s.previewScopes)
@@ -2430,7 +2429,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
       if (preset || (fresh && serializePanelConfig(fresh) !== draftJson))
         s.panelConfig = fresh ?? snapshot
       if (preset)
-        s.previewPresetId = null
+        cancelPreview()
       deps.onRecordState?.(saved)
       return stylesOnly ? { ok: true, stylesOnly } : { ok: true }
     })
@@ -2445,7 +2444,7 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     const s = target()
     previewGeneration++
     s.previewPresetId = presetId
-    s.previewScopes = normalizeScopes(scopes ?? s.previewScopes)
+    s.previewScopes = normalizeScopes(scopes, presetId)
     return true
   }
 
@@ -2460,19 +2459,22 @@ export function createPanelCloudController<TConfig extends AppearancePanelConfig
     return true
   }
 
-  function cancelPreview() {
-    target().previewPresetId = null
+  function cancelPreview(keepScopes = false) {
+    const s = target()
+    s.previewPresetId = null
+    if (!keepScopes)
+      s.previewScopes = { ...DEFAULT_APPEARANCE_SCOPES }
   }
 
   function applyPreset(presetId: AppearancePresetId, scopes?: Partial<AppearancePresetScopes>): boolean {
     if (!canEdit())
       return false
     const s = target()
-    const effectiveScopes = normalizeScopes(scopes ?? s.previewScopes)
+    const effectiveScopes = normalizeScopes(scopes ?? (s.previewPresetId === presetId ? s.previewScopes : undefined), presetId)
     notePanelFields(presetFields(presetId, effectiveScopes))
     const next = applyAppearancePreset(s.panelConfig, presetId, effectiveScopes)
     s.panelConfig = next
-    s.previewPresetId = null
+    cancelPreview()
     return true
   }
 

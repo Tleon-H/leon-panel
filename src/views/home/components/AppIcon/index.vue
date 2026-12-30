@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NEllipsis } from 'naive-ui'
-import { ItemIcon, SvgIcon } from '@/components/common'
+import { ItemIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { useSolidGlass } from '@/hooks/useClearGlass'
 import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { resolveIconImageFit } from '@/utils/icon/localIcons'
 import {
-  isClearGlass,
   resolveCardAppearance,
   resolveCardIconInk,
   resolveHomepageThemeVars,
@@ -151,7 +150,6 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           </div>
         </div>
       </div>
-      <SvgIcon v-if="itemInfo && isClearGlass(homepageTheme.cardSurface)" icon="lucide:arrow-up-right" class="clear-link" :style="{ color: cardAppearance.textColor }" aria-hidden="true" />
     </div>
 
     <!-- 极简(小)图标（APP） -->

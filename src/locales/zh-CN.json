@@ -136,7 +136,7 @@
       "iconMonochromeTip": "将网站自有图标统一为高对比黑白扁平风格，悬停时恢复原色",
       "presets": {
         "title": "首页外观预设",
-        "hint": "只勾选想换的项目。勾号表示当前卡片材质，分组样式不变。",
+        "hint": "勾选“图标样式”会套用预设的全局图标模式、标题与描述显隐、颜色和徽章。分组单独设置不变。",
         "scopeLabel": "应用范围",
         "scopeWallpaper": "壁纸",
         "scopeCardStyle": "卡片样式",
@@ -152,7 +152,7 @@
         "applied": "已应用「{name}」所选外观（{scopes}）",
         "clearGlass": {
           "name": "A 清透",
-          "desc": "薄透弧边与彩色图标，保留当前壁纸或选用随明暗切换的配套壁纸",
+          "desc": "薄透弧边，保留当前壁纸或选用随明暗切换的配套壁纸",
           "wallpaper": "换配套壁纸"
         },
         "tahoeDaylight": {
