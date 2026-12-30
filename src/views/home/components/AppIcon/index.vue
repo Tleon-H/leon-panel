@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NEllipsis } from 'naive-ui'
-import { ItemIcon } from '@/components/common'
+import { ItemIcon, SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
+import { useSolidGlass } from '@/hooks/useClearGlass'
 import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
 import { resolveIconImageFit } from '@/utils/icon/localIcons'
 import {
+  isClearGlass,
   resolveCardAppearance,
   resolveCardIconInk,
   resolveHomepageThemeVars,
@@ -35,14 +37,15 @@ const jiggleDelay = computed(() => props.sorting ? `-${Math.abs((props.itemInfo?
 
 const panelState = usePanelState()
 const { colorMode } = useThemeMode()
+const solid = useSolidGlass()
 
 const effectiveConfig = computed(() => ({
   ...panelState.activePanelConfig,
   iconTextColor: props.iconTextColor ?? panelState.activePanelConfig.iconTextColor,
 }))
 
-const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value, colorMode.value))
-const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon, colorMode.value))
+const homepageTheme = computed(() => resolveHomepageThemeVars(effectiveConfig.value, colorMode.value, solid.value))
+const cardAppearance = computed(() => resolveCardAppearance(effectiveConfig.value, props.itemInfo?.icon, colorMode.value, solid.value))
 const infoIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, false))
 const smallIconInk = computed(() => resolveCardIconInk(homepageTheme.value, cardAppearance.value, true, props.forceBackground))
 
@@ -148,6 +151,7 @@ const isBauhausBadge = computed(() => !cardAppearance.value.hasCustomBackground 
           </div>
         </div>
       </div>
+      <SvgIcon v-if="itemInfo && isClearGlass(homepageTheme.cardSurface)" icon="lucide:arrow-up-right" class="clear-link" :style="{ color: cardAppearance.textColor }" aria-hidden="true" />
     </div>
 
     <!-- 极简(小)图标（APP） -->

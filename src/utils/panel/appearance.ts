@@ -1,4 +1,6 @@
 export type AppearancePresetId =
+  | 'clear-glass'
+  | 'clear-glass-dark'
   | 'tahoe-daylight'
   | 'midnight-prism'
   | 'obsidian-slate'
@@ -154,6 +156,8 @@ export const DEFAULT_APPEARANCE_SCOPES: AppearancePresetScopes = {
 }
 
 export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
+  'clear-glass',
+  'clear-glass-dark',
   'tahoe-daylight',
   'midnight-prism',
   'obsidian-slate',
@@ -169,6 +173,8 @@ export const APPEARANCE_PRESET_IDS: readonly AppearancePresetId[] = [
 ]
 
 export const PRESET_COUNTERPART_MAP: Record<AppearancePresetId, AppearancePresetId> = {
+  'clear-glass': 'clear-glass-dark',
+  'clear-glass-dark': 'clear-glass',
   'tahoe-daylight': 'midnight-prism',
   'midnight-prism': 'tahoe-daylight',
   'obsidian-slate': 'alabaster-paper',
@@ -183,7 +189,74 @@ export const PRESET_COUNTERPART_MAP: Record<AppearancePresetId, AppearancePreset
   'midnight-graphite': 'mist-paper',
 }
 
+// One picker entry. Both palettes participate in the normal built-in wallpaper
+// lookup, so switching mode never rewrites the saved photo or theme pack.
+export const VISIBLE_PRESET_IDS = APPEARANCE_PRESET_IDS.filter(id => id !== 'clear-glass-dark')
+
+export function isClearGlass(surface?: CardSurfacePresetId | null): boolean {
+  return surface === 'clear-glass' || surface === 'clear-glass-dark'
+}
+
+function clearPreset(tone: WallpaperTone): AppearancePresetDefinition {
+  const day = tone === 'light'
+  const id = day ? 'clear-glass' : 'clear-glass-dark'
+  const card = day ? 'rgba(255, 255, 255, 0.026)' : 'rgba(200, 235, 255, 0.033)'
+  const border = day ? 'rgba(255, 255, 255, 0.42)' : 'rgba(242, 250, 255, 0.18)'
+  const text = day ? '#0c2944' : '#f6faff'
+  const accent = day ? '#0d5dbf' : '#56e0f6'
+  return {
+    id,
+    nameKey: 'apps.baseSettings.presets.clearGlass.name',
+    descKey: 'apps.baseSettings.presets.clearGlass.desc',
+    swatch: { canvas: day ? '#b3dcff' : '#09284b', card, border, text, accent },
+    wallpaper: {
+      backgroundImageSrc: `/assets/wallpapers/clear-${tone}.webp`,
+      backgroundBlur: 0,
+      backgroundMaskNumber: 0,
+      wallpaperTone: tone,
+    },
+    cardStyle: {
+      cardSurface: id,
+      cardBackgroundColor: card,
+      cardBorderColor: border,
+      cardBlur: 0,
+      cardBorderRadius: 22,
+      cardAccentColor: accent,
+    },
+    iconStyle: {
+      iconStyle: 0,
+      iconBadgeStyle: 'default',
+      iconTextColor: '#ffffff',
+      iconTextInfoHideDescription: true,
+      iconTextIconHideTitle: false,
+      iconMonochrome: false,
+    },
+  }
+}
+
+function clearSurface(preset: AppearancePresetDefinition): CardSurfaceTokens {
+  const { id, swatch, cardStyle } = preset
+  const day = preset.wallpaper.wallpaperTone === 'light'
+  return {
+    surface: id,
+    backgroundColor: swatch.card,
+    borderColor: swatch.border,
+    borderWidth: '1px',
+    blur: cardStyle.cardBlur,
+    borderRadius: cardStyle.cardBorderRadius,
+    accentColor: swatch.accent,
+    shadow: day ? '0 7px 18px #1b639322' : '0 7px 18px #00061933',
+    hoverShadow: day ? '0 9px 22px #1b639331' : '0 9px 22px #00061952',
+    hoverBorderColor: 'rgba(255, 255, 255, 0.68)',
+    defaultTextColor: swatch.text,
+    secondaryTextColor: day ? '#17324b' : '#e2e8f0',
+    isLightCard: day,
+  }
+}
+
 export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefinition> = {
+  'clear-glass': clearPreset('light'),
+  'clear-glass-dark': clearPreset('dark'),
   'tahoe-daylight': {
     id: 'tahoe-daylight',
     nameKey: 'apps.baseSettings.presets.tahoeDaylight.name',
@@ -592,6 +665,8 @@ export const APPEARANCE_PRESETS: Record<AppearancePresetId, AppearancePresetDefi
 }
 
 const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
+  'clear-glass': clearSurface(APPEARANCE_PRESETS['clear-glass']),
+  'clear-glass-dark': clearSurface(APPEARANCE_PRESETS['clear-glass-dark']),
   'tahoe-daylight': {
     surface: 'tahoe-daylight',
     backgroundColor: 'rgba(255, 255, 255, 0.24)',
@@ -800,18 +875,7 @@ const SURFACE_DEFAULTS: Record<CardSurfacePresetId, CardSurfaceTokens> = {
 }
 
 export function isAppearancePresetId(value: unknown): value is AppearancePresetId {
-  return value === 'tahoe-daylight'
-    || value === 'midnight-prism'
-    || value === 'obsidian-slate'
-    || value === 'alabaster-paper'
-    || value === 'bauhaus-grid'
-    || value === 'swiss-paper'
-    || value === 'mono-ink'
-    || value === 'blueprint-slate'
-    || value === 'nordic-stone'
-    || value === 'ocean-glass'
-    || value === 'mist-paper'
-    || value === 'midnight-graphite'
+  return typeof value === 'string' && (APPEARANCE_PRESET_IDS as readonly string[]).includes(value)
 }
 
 export function isLiquidGlassSurface(surface?: CardSurfacePresetId | null, blur?: number): boolean {
@@ -1062,6 +1126,8 @@ export function applyAppearancePreset<T extends AppearancePanelConfig>(
   rawScopes?: Partial<AppearancePresetScopes>,
 ): T {
   const scopes = normalizeScopes(rawScopes)
+  if (isClearGlass(presetId) && rawScopes?.wallpaper === undefined)
+    scopes.wallpaper = false
   const preset = APPEARANCE_PRESETS[presetId]
   const next: T = { ...current }
 
@@ -1306,6 +1372,8 @@ function resolveCanvasFallbackForSurface(
     ? wallpaperPresetId
     : paletteSurface
 
+  if (isClearGlass(refSurface))
+    return isLightCanvas ? '#c6e7ff' : '#072040'
   if (isLightCanvas) {
     if (refSurface === 'tahoe-daylight')
       return '#e3effc'
@@ -1337,10 +1405,12 @@ function resolveCanvasFallbackForSurface(
 export function resolveHomepageThemeVars(
   rawConfig: AppearancePanelConfig,
   colorMode?: ThemeColorMode,
+  solidGlass = false,
 ): HomepageThemeResolution {
   const config = normalizePanelAppearance(rawConfig)
   const surface = config.cardSurface ?? 'default'
   const base = SURFACE_DEFAULTS[surface]
+  const clear = isClearGlass(surface)
   const rawBgSrc = config.backgroundImageSrc?.trim() ?? ''
   const rawMaskNumber = clampNumber(config.backgroundMaskNumber, 0, 1, 0)
   const builtinWallpaperId = findBuiltinWallpaperPresetId(rawBgSrc)
@@ -1369,7 +1439,7 @@ export function resolveHomepageThemeVars(
     else if (!rawBgSrc) {
       isLightCanvas = colorMode === 'light'
     }
-    else if (colorMode === 'dark') {
+    else if (colorMode === 'dark' && !clear) {
       isLightCanvas = false
       if (configuredTone === 'light') {
         // Account for pure white wallpaper and the translucent group-count badge above it.
@@ -1409,10 +1479,17 @@ export function resolveHomepageThemeVars(
   const borderRadius = config.cardBorderRadius ?? base.borderRadius
   const accentColor = config.cardAccentColor || base.accentColor
 
-  const backgroundColor = colorMode
+  const configuredBackground = colorMode
     ? adaptCardColorForMode(config.cardBackgroundColor, base.backgroundColor, modeBase.backgroundColor, colorMode, canvasFallback)
     : (config.cardBackgroundColor || base.backgroundColor)
 
+  // Resolve the final fill before calculating any ink, badges or rails.
+  // A light wallpaper under a strong user mask can actually be dark.
+  const opaqueGlass = (color: string) => isLightColor(color, wallpaperBackdrop) ? '#f3faff' : '#112c45'
+  const glassControl = solidGlass ? opaqueGlass(modeBase.backgroundColor) : modeBase.backgroundColor
+  const backgroundColor = (clear && solidGlass && (parseCssColor(configuredBackground)?.a ?? 1) < 1)
+    ? opaqueGlass(configuredBackground)
+    : configuredBackground
   const rawBorder = config.cardBorderColor?.trim()
   let borderColor: string
   if (colorMode && (!rawBorder || areCssColorsEqual(rawBorder, base.borderColor))) {
@@ -1472,29 +1549,31 @@ export function resolveHomepageThemeVars(
   const chromeTextShadow = useChromeShadow ? '0 2px 16px rgba(0, 0, 0, 0.55)' : 'none'
   const smallTitleShadow = useChromeShadow ? '0 1px 3px rgba(0, 0, 0, 0.88)' : 'none'
 
-  const searchSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
-    ? '#ffffff'
-    : effectivePaletteSurface === 'tahoe-daylight'
-      ? 'rgba(255, 255, 255, 0.26)'
-      : effectivePaletteSurface === 'midnight-prism'
-        ? 'rgba(26, 26, 26, 0.30)'
-        : effectivePaletteSurface === 'obsidian-slate'
-          ? '#14171f'
-          : effectivePaletteSurface === 'mono-ink'
-            ? '#121215'
-            : effectivePaletteSurface === 'blueprint-slate'
-              ? '#11192b'
-              : isLightCard
-                ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.94)')
-                : effectivePaletteSurface === 'ocean-glass'
-                  ? 'rgba(15, 42, 74, 0.62)'
-                  : effectivePaletteSurface === 'midnight-graphite'
-                    ? 'rgba(17, 21, 28, 0.90)'
-                    : isLightCanvas
-                      ? 'rgba(255, 252, 246, 0.90)'
-                      : LEGACY_DEFAULT_CARD_BG
+  const searchSurface = clear
+    ? glassControl
+    : (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
+        ? '#ffffff'
+        : effectivePaletteSurface === 'tahoe-daylight'
+          ? 'rgba(255, 255, 255, 0.26)'
+          : effectivePaletteSurface === 'midnight-prism'
+            ? 'rgba(26, 26, 26, 0.30)'
+            : effectivePaletteSurface === 'obsidian-slate'
+              ? '#14171f'
+              : effectivePaletteSurface === 'mono-ink'
+                ? '#121215'
+                : effectivePaletteSurface === 'blueprint-slate'
+                  ? '#11192b'
+                  : isLightCard
+                    ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.94)')
+                    : effectivePaletteSurface === 'ocean-glass'
+                      ? 'rgba(15, 42, 74, 0.62)'
+                      : effectivePaletteSurface === 'midnight-graphite'
+                        ? 'rgba(17, 21, 28, 0.90)'
+                        : isLightCanvas
+                          ? 'rgba(255, 252, 246, 0.90)'
+                          : LEGACY_DEFAULT_CARD_BG
 
-  const searchIsLight = isLightColor(searchSurface, canvasFallback)
+  const searchIsLight = isLightColor(searchSurface, clear ? wallpaperBackdrop : canvasFallback)
   const searchTextColor = searchIsLight ? '#0f172a' : '#f8fafc'
   const searchBorderColor = effectivePaletteSurface === 'tahoe-daylight'
     ? 'rgba(255, 255, 255, 0.68)'
@@ -1528,26 +1607,28 @@ export function resolveHomepageThemeVars(
     ?? searchSurface
 
   const useLightControl = isLightCanvas || (colorMode === 'light' && isLightCard)
-  const controlSurface = (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
-    ? '#ffffff'
-    : effectivePaletteSurface === 'tahoe-daylight'
-      ? 'rgba(255, 255, 255, 0.28)'
-      : effectivePaletteSurface === 'midnight-prism'
-        ? 'rgba(26, 26, 26, 0.32)'
-        : effectivePaletteSurface === 'obsidian-slate'
-          ? '#14171f'
-          : effectivePaletteSurface === 'mono-ink'
-            ? '#121215'
-            : effectivePaletteSurface === 'blueprint-slate'
-              ? '#11192b'
-              : useLightControl
-                ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.92)')
-                : effectivePaletteSurface === 'ocean-glass'
-                  ? 'rgba(15, 42, 74, 0.72)'
-                  : effectivePaletteSurface === 'midnight-graphite'
-                    ? 'rgba(17, 21, 28, 0.88)'
-                    : LEGACY_DEFAULT_CARD_BG
-  const controlIsLight = isLightColor(controlSurface, canvasFallback)
+  const controlSurface = clear
+    ? glassControl
+    : (effectivePaletteSurface === 'alabaster-paper' || effectivePaletteSurface === 'bauhaus-grid' || effectivePaletteSurface === 'swiss-paper' || effectivePaletteSurface === 'nordic-stone')
+        ? '#ffffff'
+        : effectivePaletteSurface === 'tahoe-daylight'
+          ? 'rgba(255, 255, 255, 0.28)'
+          : effectivePaletteSurface === 'midnight-prism'
+            ? 'rgba(26, 26, 26, 0.32)'
+            : effectivePaletteSurface === 'obsidian-slate'
+              ? '#14171f'
+              : effectivePaletteSurface === 'mono-ink'
+                ? '#121215'
+                : effectivePaletteSurface === 'blueprint-slate'
+                  ? '#11192b'
+                  : useLightControl
+                    ? (effectivePaletteSurface === 'default' ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.92)')
+                    : effectivePaletteSurface === 'ocean-glass'
+                      ? 'rgba(15, 42, 74, 0.72)'
+                      : effectivePaletteSurface === 'midnight-graphite'
+                        ? 'rgba(17, 21, 28, 0.88)'
+                        : LEGACY_DEFAULT_CARD_BG
+  const controlIsLight = isLightColor(controlSurface, clear ? wallpaperBackdrop : canvasFallback)
   const controlTextColor = controlIsLight ? '#09090b' : '#f8fafc'
   const controlBackground = resolveTextBackground(controlTextColor, compositeBackgroundRange(controlSurface, wallpaperRange))
     ?? controlSurface
@@ -1620,6 +1701,7 @@ export function resolveHomepageThemeVars(
     '--leon-accent-color': card.accentColor,
     '--leon-icon-badge-bg': iconBadgeBackground,
     '--leon-icon-badge-border': iconBadgeBorder,
+    ...(clear && { '--clear-menu-bg': opaqueGlass(searchSurface) }),
     '--leon-search-bg': searchBackground,
     '--leon-search-text': searchTextColor,
     '--leon-search-border': searchBorderColor,
@@ -1762,8 +1844,9 @@ export function resolveMonitorCardAppearance(
   rawConfig: AppearancePanelConfig,
   extendParam?: MonitorCardExtendParam | null,
   colorMode?: ThemeColorMode,
+  solidGlass = false,
 ): ResolvedMonitorCardAppearance {
-  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode, solidGlass)
   const usesThemeSurface = isLegacyDefaultCardBackground(extendParam?.backgroundColor)
   const effectiveBackgroundColor = usesThemeSurface
     ? theme.card.backgroundColor
@@ -1807,9 +1890,11 @@ export function resolveCardAppearance(
   rawConfig: AppearancePanelConfig,
   itemIcon?: { backgroundColor?: string } | null,
   colorMode?: ThemeColorMode,
+  solidGlass = false,
 ): ResolvedCardAppearance {
-  const theme = resolveHomepageThemeVars(rawConfig, colorMode)
+  const theme = resolveHomepageThemeVars(rawConfig, colorMode, solidGlass)
   const hasCustomBackground = !isLegacyDefaultCardBackground(itemIcon?.backgroundColor)
+    && !(isClearGlass(theme.cardSurface) && itemIcon?.backgroundColor?.trim().toLowerCase() === 'transparent')
   const backgroundColor = hasCustomBackground
     ? (itemIcon?.backgroundColor as string)
     : theme.card.backgroundColor

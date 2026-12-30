@@ -40,6 +40,7 @@ import {
   serializePanelConfig,
   shouldAutoSavePanelConfig,
 } from './appearance.ts'
+import { fillLens } from './clearLens.ts'
 import type { AppearancePanelConfig, PanelCloudResponse } from './appearance.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -365,6 +366,14 @@ test('panel storage ownership check isolates styles across accounts and guest mo
 test('preset wallpapers are local distributable assets with no external image links', () => {
   for (const id of APPEARANCE_PRESET_IDS) {
     const src = APPEARANCE_PRESETS[id].wallpaper.backgroundImageSrc
+    if (id === 'clear-glass' || id === 'clear-glass-dark') {
+      assert.match(src, /^\/assets\/wallpapers\/clear-(dark|light)\.webp$/)
+      for (const variant of ['', '-phone', '-long']) {
+        const data = readFileSync(join(root, 'public', src.replace('.webp', `${variant}.webp`)))
+        assert.equal(data.toString('ascii', 8, 12), 'WEBP')
+      }
+      continue
+    }
     assert.match(src, /^\/assets\/wallpapers\/[a-z-]+\.svg$/)
     const filePath = join(root, 'public', src)
     assert.equal(existsSync(filePath), true, `missing wallpaper asset ${filePath}`)
@@ -1450,7 +1459,7 @@ test('built-in dark and light colorMode cleanly adapts light and dark presets wi
 
   // Switching to Dark Mode while on any light preset must turn canvas, wallpaper, cards, search, and controls dark
   for (const id of lightPresetIds) {
-    const cfg = applyAppearancePreset(legacyConfig(), id)
+    const cfg = applyAppearancePreset(legacyConfig(), id, { wallpaper: true })
     const darkResolved = resolveHomepageThemeVars(cfg, 'dark')
     const counterpart = APPEARANCE_PRESETS[PRESET_COUNTERPART_MAP[id]]
 
@@ -1472,7 +1481,7 @@ test('built-in dark and light colorMode cleanly adapts light and dark presets wi
 
   // Switching to Light Mode while on any dark preset (including default obsidian-slate) must turn homepage light
   for (const id of darkPresetIds) {
-    const cfg = applyAppearancePreset(legacyConfig(), id)
+    const cfg = applyAppearancePreset(legacyConfig(), id, { wallpaper: true })
     const lightResolved = resolveHomepageThemeVars(cfg, 'light')
     const counterpart = APPEARANCE_PRESETS[PRESET_COUNTERPART_MAP[id]]
 
@@ -1936,16 +1945,16 @@ test('home, AppIcon, SystemMonitor, and Style sandbox wire useThemeMode into the
   const style = source('src/components/apps/Style/index.vue')
 
   assert.match(home, /useThemeMode\(/)
-  assert.match(home, /resolveHomepageThemeVars\(activePanelConfig\.value,\s*colorMode\.value\)/)
-  assert.match(home, /homepageTheme\.wallpaperSrc/)
+  assert.match(home, /resolveHomepageThemeVars\(activePanelConfig\.value,\s*colorMode\.value, solid\.value\)/)
+  assert.match(home, /homepageTheme\.value\.wallpaperSrc/)
   assert.match(home, /homepageTheme\.wallpaperMaskColor/)
   assert.match(appIcon, /useThemeMode\(/)
-  assert.match(appIcon, /resolveCardAppearance\(effectiveConfig\.value,\s*props\.itemInfo\?\.icon,\s*colorMode\.value\)/)
+  assert.match(appIcon, /resolveCardAppearance\(effectiveConfig\.value,\s*props\.itemInfo\?\.icon,\s*colorMode\.value, solid\.value\)/)
   assert.match(appIcon, /resolveSmallTitleColor\(effectiveConfig\.value,\s*colorMode\.value\)/)
   assert.match(monitor, /useThemeMode\(/)
   assert.match(monitor, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
   assert.match(monitorItem, /useThemeMode\(/)
-  assert.match(monitorItem, /resolveMonitorCardAppearance\(panelState\.activePanelConfig,\s*props\.extendParam,\s*colorMode\.value\)/)
+  assert.match(monitorItem, /resolveMonitorCardAppearance\(panelState\.activePanelConfig,\s*props\.extendParam,\s*colorMode\.value, solid\.value\)/)
   assert.match(style, /useThemeMode\(/)
   assert.match(style, /resolveHomepageThemeVars\(panelState\.activePanelConfig,\s*colorMode\.value\)/)
   assert.match(style, /activeHomepageTheme\.value\.wallpaperSrc/)
@@ -2023,4 +2032,76 @@ test('Tahoe Daylight and Midnight Prism Liquid Glass presets use low-opacity opt
   assert.match(source('src/views/home/index.vue'), /lp-glass-toolbar/)
   assert.match(source('src/views/home/index.vue'), /lp-glass-segmented/)
   assert.match(source('src/components/apps/Style/index.vue'), /lp-glass-toolbar-nested/)
+})
+
+test('Clear keeps an existing photo and geometry unless its matching wallpaper is selected', () => {
+  const original = legacyConfig()
+  const clear = applyAppearancePreset(original, 'clear-glass')
+  assert.equal(clear.backgroundImageSrc, original.backgroundImageSrc)
+  assert.equal(clear.backgroundMaskNumber, original.backgroundMaskNumber)
+  assert.equal(clear.backgroundBlur, original.backgroundBlur)
+  assert.equal(clear.logoText, original.logoText)
+  assert.equal(clear.marginTop, original.marginTop)
+  assert.equal(clear.cardBorderRadius, 22)
+  assert.equal(clear.cardBlur, 0)
+  assert.ok(resolveHomepageThemeVars(clear, 'light').wallpaperRange)
+  assert.equal(resolveCardAppearance(clear, { backgroundColor: '#18a058' }).backgroundColor, '#18a058')
+
+  const pair = applyAppearancePreset(clear, 'clear-glass', { wallpaper: true })
+  for (const mode of ['light', 'dark'] as const) {
+    const resolved = resolveHomepageThemeVars(pair, mode)
+    assert.equal(resolved.wallpaperSrc, `/assets/wallpapers/clear-${mode}.webp`)
+    assert.equal(resolved.wallpaperRange, undefined)
+    assert.equal(resolved.wallpaperMaskColor, 'rgba(0,0,0,0)')
+  }
+  const restored = applyThemePackJson(original, exportThemePackJson(pair))
+  assert.ok(restored.ok)
+  assert.equal(restored.config.cardSurface, 'clear-glass')
+  assert.equal(restored.config.backgroundImageSrc, pair.backgroundImageSrc)
+})
+
+test('Clear displacement points inward at each edge and decays towards the center', () => {
+  for (const kind of ['card', 'meter', 'pill', 'search', 'tools'] as const) {
+    const data = new Uint8ClampedArray(200 * 80 * 4)
+    fillLens(data, 200, 80, 20, kind, false)
+    const channel = (x: number, y: number, c = 0) => data[4 * (200 * y + x) + c]
+    assert.ok(channel(0, 40) > channel(12, 40))
+    assert.ok(channel(199, 40) < channel(187, 40))
+    assert.ok(channel(100, 0, 1) > channel(100, 12, 1))
+    assert.ok(channel(100, 79, 1) < channel(100, 67, 1))
+    assert.ok(Math.abs(channel(100, 40) - 128) <= 1)
+    assert.equal(channel(100, 40, 2), 0)
+    assert.ok(channel(100, 0, 2) > channel(100, 79, 2))
+  }
+})
+
+test('solid Clear computes ink per final surface, separately from the wallpaper', () => {
+  const initial = applyAppearancePreset(legacyConfig(), 'clear-glass')
+  for (const mode of ['light', 'dark'] as const) {
+    for (const mask of [0, 0.8]) {
+      for (const tone of ['light', 'dark'] as const) {
+        const config = { ...initial, backgroundMaskNumber: mask, wallpaperTone: tone }
+        const theme = resolveHomepageThemeVars(config, mode, true)
+        const card = resolveCardAppearance(config, null, mode, true)
+        const meter = resolveMonitorCardAppearance(config, null, mode, true)
+        for (const [ink, surface] of [
+          [theme.searchTextColor, theme.searchBackground],
+          [theme.searchTextColor, theme.cssVars['--clear-menu-bg']],
+          [theme.cssVars['--leon-search-placeholder'], theme.searchBackground],
+          [theme.controlTextColor, theme.controlBackground],
+          [card.textColor, card.backgroundColor],
+          [card.secondaryTextColor, card.backgroundColor],
+          [meter.textColor, meter.effectiveBackgroundColor],
+          [resolveCardIconInk(theme, card, false).color, card.backgroundColor],
+        ])
+          assert.ok(contrastRatio(ink, surface) >= 4.5, `${mode} / ${mask} / ${tone}: ${ink} on ${surface}`)
+
+        for (const color of ['#ffffff', '#2d5794']) {
+          const custom = resolveCardAppearance(config, { backgroundColor: color }, mode, true)
+          assert.equal(custom.backgroundColor, color)
+          assert.ok(contrastRatio(custom.textColor, color) >= 4.5)
+        }
+      }
+    }
+  }
 })

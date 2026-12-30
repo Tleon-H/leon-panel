@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, provide } from 'vue'
 import { MonitorType } from '../typings'
 import type { CardStyle } from '../typings'
 import GenericMonitorCard from '../components/GenericMonitorCard/index.vue'
@@ -8,9 +8,10 @@ import Memory from './Memory.vue'
 import Disk from './Disk.vue'
 import { SvgIcon } from '@/components/common'
 import { PanelPanelConfigStyleEnum } from '@/enums'
+import { useSolidGlass } from '@/hooks/useClearGlass'
 import { useThemeMode } from '@/hooks/useTheme'
 import { usePanelState } from '@/store'
-import { resolveMonitorCardAppearance } from '@/utils/panel/appearance'
+import { isClearGlass, resolveMonitorCardAppearance } from '@/utils/panel/appearance'
 
 interface Prop {
   extendParam?: any
@@ -24,13 +25,22 @@ interface Prop {
 const props = withDefaults(defineProps<Prop>(), {})
 const panelState = usePanelState()
 const { colorMode } = useThemeMode()
+const solid = useSolidGlass()
 const monitorAppearance = computed(() =>
-  resolveMonitorCardAppearance(panelState.activePanelConfig, props.extendParam, colorMode.value),
+  resolveMonitorCardAppearance(panelState.activePanelConfig, props.extendParam, colorMode.value, solid.value),
 )
 
 const effectiveTextColor = computed(() => monitorAppearance.value.textColor)
-const effectiveProgressColor = computed(() => monitorAppearance.value.progressColor)
-const effectiveRailColor = computed(() => monitorAppearance.value.railColor)
+const clearMeter = computed(() => props.cardTypeStyle === PanelPanelConfigStyleEnum.info && isClearGlass(panelState.activePanelConfig.cardSurface) && monitorAppearance.value.usesThemeSurface)
+provide('clearMeter', computed(() => clearMeter.value ? props.monitorType : ''))
+// The narrow detail row renders outside the meter and its inherited ink protection.
+provide('clearDetailBackground', computed(() => monitorAppearance.value.textBackground))
+const effectiveProgressColor = computed(() => (clearMeter.value && (!props.extendParam?.progressColor || /^#(?:fff|ffffff)$/i.test(props.extendParam.progressColor)))
+  ? 'var(--clear-fill, var(--clear-progress))'
+  : monitorAppearance.value.progressColor)
+const effectiveRailColor = computed(() => (clearMeter.value && (!props.extendParam?.progressRailColor || String(props.extendParam.progressRailColor).toLowerCase() === '#cfcfcfa8'))
+  ? 'transparent'
+  : monitorAppearance.value.railColor)
 
 const iconText = computed(() => {
   switch (props.monitorType) {
@@ -47,7 +57,7 @@ const refreshInterval = 5000
 </script>
 
 <template>
-  <div class="w-full" :style="{ '--leon-monitor-text-bg': monitorAppearance.textBackground }">
+  <div class="w-full" :data-meter="clearMeter ? monitorType : undefined" :style="{ '--leon-monitor-text-bg': monitorAppearance.textBackground }">
     <GenericMonitorCard
       :icon-text-icon-hide-title="false"
       :card-type-style="cardTypeStyle"

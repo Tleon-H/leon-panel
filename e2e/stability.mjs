@@ -162,7 +162,7 @@ try {
       assert.equal(await id('appearance-' + section).getAttribute('aria-pressed'), 'true')
       assert.equal(await id('layout-mode-select').count(), section === 'common' ? 1 : 0)
       assert.equal(await id('modular-font-rounded-ui').count(), section === 'effects' ? 1 : 0)
-      assert.equal(await page.locator('[data-testid^=preset-apply-]').count(), section === 'themes' ? 12 : 0)
+      assert.equal(await page.locator('[data-testid^=preset-apply-]').count(), section === 'themes' ? 13 : 0)
     }
     for (const size of ['standard', 'larger', 'large']) {
       await id('text-size-' + size).press('Space')
@@ -281,6 +281,36 @@ try {
     await page.close()
     await wait(600)
     assert.equal(requests.length, 0)
+  })
+  await run('clear-glass', async ({ page, id, requests, open, state }) => {
+    const original = structuredClone(state.panel)
+    const lenses = page.locator('.sun-main filter[id^=leon-lens-]')
+    await open('外观与布局', 'themes')
+    await id('preset-preview-clear-glass').click()
+    await lenses.first().waitFor({ state: 'attached' })
+    assert.match(await page.locator('.wallpaper').evaluate(node => node.style.background), /custom-wall/)
+    await id('preview-switch-midnight-prism').click()
+    assert.equal(await lenses.count(), 0)
+    await id('preview-cancel').click()
+    assert.deepEqual(state.panel, original)
+    assert.equal(requests.length, 0)
+    await open('外观与布局', 'themes')
+    await id('clear-use-wallpaper').click()
+    await Promise.all([
+      page.waitForResponse(res => res.url().includes('/userConfig/') && res.request().method() === 'POST'),
+      id('preset-apply-clear-glass').click(),
+    ])
+    assert.equal(state.panel.cardSurface, 'clear-glass')
+    assert.equal(state.panel.backgroundImageSrc, '/assets/wallpapers/clear-light.webp')
+    assert.equal(state.panel.layoutMode, original.layoutMode)
+    await id('style-undo-btn').click()
+    await wait(700)
+    assert.equal(state.panel.cardSurface, original.cardSurface)
+    assert.equal(state.panel.backgroundImageSrc, original.backgroundImageSrc)
+    assert.equal(await lenses.count(), 0)
+    await page.reload()
+    await id('home-open-settings').waitFor()
+    assert.equal(await page.locator('.leon-clear').count(), 0)
   })
   await run('preview-apply', async ({ id, requests, open, state, noSuccess }) => {
     await open('外观与布局', 'themes')

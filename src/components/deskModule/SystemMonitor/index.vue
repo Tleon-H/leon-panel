@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, provide, ref } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { VueDraggable } from 'vue-draggable-plus'
 import { NButton, NDropdown, useDialog, useMessage } from 'naive-ui'
 import AppIconSystemMonitor from './AppIconSystemMonitor/index.vue'
@@ -11,7 +12,7 @@ import { usePanelState } from '@/store'
 import { PanelPanelConfigStyleEnum } from '@/enums'
 import { SvgIcon } from '@/components/common'
 import { t } from '@/locales'
-import { resolveHomepageThemeVars, resolveSmallTitleColor, resolveTextBackground } from '@/utils/panel/appearance'
+import { isClearGlass, resolveHomepageThemeVars, resolveSmallTitleColor, resolveTextBackground } from '@/utils/panel/appearance'
 
 interface MonitorGroup extends Panel.ItemIconGroup {
   sortStatus?: boolean
@@ -28,6 +29,12 @@ const { colorMode } = useThemeMode()
 const homepageTheme = computed(() => resolveHomepageThemeVars(panelState.activePanelConfig, colorMode.value))
 const monitorSmallTitleColor = computed(() => resolveSmallTitleColor(panelState.activePanelConfig, colorMode.value))
 const monitorSmallTitleBackground = computed(() => resolveTextBackground(monitorSmallTitleColor.value, homepageTheme.value.wallpaperRange))
+
+// A narrow meter can grow into the fixed toolbar. Keep its trigger in the
+// grid and let the details use the same responsive gutter as the apps.
+const narrow = useMediaQuery('(max-width: 640px)')
+const capacityRow = ref<HTMLElement>()
+provide('clearCapacityRow', capacityRow)
 
 const dialog = useDialog()
 const ms = useMessage()
@@ -226,6 +233,7 @@ function handleRightMenuSelect(key: string | number) {
             />
           </div>
         </VueDraggable>
+        <div v-if="narrow && isClearGlass(homepageTheme.cardSurface)" ref="capacityRow" class="clear-capacity-row" />
       </template>
 
       <!-- APP图标宫型盒子 -->
