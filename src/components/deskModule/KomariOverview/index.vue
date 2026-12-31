@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, watch } from 'vue'
 import { messages } from './messages'
 import { rate, safeOrigin, summary } from './summary'
 import { useOverview } from './useOverview'
+import { usePanelMotion } from './usePanelMotion'
 import { useAppStore, useAuthStore } from '@/store'
 
 const app = useAppStore()
@@ -11,14 +12,38 @@ const text = computed(() => messages[app.language] || messages['zh-CN'])
 const { enabled, hidden, overview, expanded, toggle } = useOverview()
 const counts = computed(() => summary(overview.value?.nodes ?? []))
 const origin = computed(() => safeOrigin(overview.value?.url ?? ''))
-const dialog = ref<HTMLDialogElement>()
+const { clear, reduced, morphing, trigger, bounds, dialog, close } = usePanelMotion(expanded)
 const metrics = ['cpu', 'memory', 'disk'] as const
 
-async function open() {
+async function togglePanel() {
+  if (clear.value) {
+    if (expanded.value) {
+      close()
+    }
+    else {
+      trigger.value?.focus({ preventScroll: true })
+      expanded.value = true
+    }
+    return
+  }
   expanded.value = true
   await nextTick()
   dialog.value?.showModal()
 }
+
+let focusAfterToggle = false
+function toggleVisibility() {
+  focusAfterToggle = clear.value
+  toggle()
+}
+
+watch(trigger, (button) => {
+  if (!button || !focusAfterToggle)
+    return
+  focusAfterToggle = false
+  if (document.activeElement === document.body)
+    button.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 function format(value: string | null, withTime = false) {
   if (!value)
@@ -37,14 +62,14 @@ function state(online: boolean | null) {
 </script>
 
 <template>
-  <div v-if="auth.userInfo?.role === 1" class="komari-anchor">
-    <button v-if="enabled && hidden" type="button" class="pill restore" :aria-label="text.show" :title="text.show" @click="toggle">
+  <div v-if="auth.userInfo?.role === 1" class="komari-anchor" :class="{ 'is-morphing': morphing, 'is-static': clear && reduced }">
+    <button v-if="enabled && hidden" ref="trigger" type="button" class="pill restore" :aria-label="text.show" :title="text.show" @click="toggleVisibility">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <path d="M2 12Q12 -4 22 12Q12 28 2 12Z" />
         <circle cx="12" cy="12" r="3" />
       </svg>
     </button>
-    <button v-else-if="overview" type="button" class="pill" aria-haspopup="dialog" :aria-expanded="expanded" @click="open">
+    <button v-else-if="overview" ref="trigger" type="button" class="pill" aria-haspopup="dialog" :aria-expanded="expanded" @click="togglePanel">
       <i class="dot" :class="overview.unavailable || !counts.total ? 'unknown' : counts.issues ? 'offline' : 'online'" />
       <strong>VPS</strong>
       <span v-if="overview.unavailable">{{ text.unknown }}</span>
@@ -64,12 +89,23 @@ function state(online: boolean | null) {
       </svg>
     </button>
 
-    <dialog v-if="expanded && overview" ref="dialog" role="dialog" :aria-label="text.title" @close="expanded = false" @click.self="dialog?.close()">
+    <span v-if="morphing && overview" ref="bounds" class="panel-bounds" aria-hidden="true" />
+    <dialog
+      v-if="(expanded || morphing) && overview"
+      ref="dialog"
+      :open="(morphing && expanded) || undefined"
+      :inert="expanded ? undefined : ''"
+      :aria-hidden="expanded ? undefined : true"
+      :role="expanded ? 'dialog' : undefined"
+      :aria-label="text.title"
+      @close="expanded = false"
+      @click.self="close()"
+    >
       <section>
         <header>
           <h2>{{ text.title }}</h2>
           <a v-if="origin" :href="origin" rel="noopener noreferrer" target="_blank">{{ text.link }} ↗</a>
-          <button type="button" class="close" :aria-label="text.close" @click="dialog?.close()">
+          <button type="button" class="close" :aria-label="text.close" @click="close()">
             ×
           </button>
         </header>
@@ -111,7 +147,7 @@ function state(online: boolean | null) {
         </div>
         <footer>
           <span>{{ text.updated }} {{ format(overview.updated, true) }}</span>
-          <button type="button" @click="toggle">
+          <button type="button" @click="toggleVisibility">
             {{ text.hide }}
           </button>
         </footer>
@@ -121,3 +157,5 @@ function state(online: boolean | null) {
 </template>
 
 <style scoped src="./overview.css"></style>
+
+<style scoped src="./motion.css"></style>
