@@ -156,3 +156,80 @@
   background: var(--leon-control-text) !important;
   color: var(--leon-control-bg) !important;
 }
+
+/* Keep the grid slot stationary. Its contents and badges move together,
+   while Sortable sees the underlying slot even during a reversal. */
+.leon-clear[data-clear-drag] .leon-card-item > * { pointer-events: none; }
+.leon-clear[data-clear-drag] .leon-card-edit-ctl,
+.leon-clear.leon-card-hold .leon-card-edit-ctl { visibility: hidden; }
+.leon-clear .leon-card-item[data-clear-motion] { z-index: 2; }
+.leon-clear .leon-card-item[data-clear-motion=lift] { z-index: 8; }
+:is([data-leon-hover-fx=none] .leon-clear .leon-card-item, .leon-clear .leon-edit-card-shell)[data-clear-motion] > .app-icon,
+.leon-clear :is(.search-container, .leon-floating-dock .leon-control-btn)[data-clear-motion] {
+  transform-origin: var(--motion-origin);
+  transform: var(--motion-pose);
+  transition: none;
+}
+.leon-clear .leon-card-item[data-clear-motion] > .leon-card-edit-ctl {
+  transform: var(--motion-offset);
+}
+[data-leon-hover-fx=none] .leon-clear .leon-card-item[data-clear-motion] :is(.leon-themed-card, .leon-themed-small-tile),
+.leon-clear .leon-floating-dock .leon-control-btn[data-clear-motion] {
+  scale: none !important;
+}
+.leon-clear .leon-card-item.sortable-fallback {
+  opacity: 1 !important;
+  transform: var(--motion-drag, none) !important;
+  transition: none !important;
+  outline: none;
+}
+.leon-clear .leon-card-item.leon-drag-ghost { transition: none !important; }
+.sun-main.leon-clear:not(.leon-clear-solid) .leon-card-item[data-clear-motion=lift] :is(.leon-themed-card, .leon-themed-small-tile) {
+  box-shadow: var(--motion-shadow, var(--leon-card-shadow)), var(--clear-bevel) !important;
+}
+.sun-main.leon-clear:not(.leon-clear-solid)[data-card-surface] .leon-card-item[data-clear-motion=lift] :is(.leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
+  --motion-tint: rgb(6 29 54 / calc(.63 * var(--motion-height)));
+  background-image: linear-gradient(var(--motion-tint), var(--motion-tint));
+  -webkit-backdrop-filter: blur(9px) saturate(112%) !important;
+  backdrop-filter: blur(9px) saturate(112%) !important;
+}
+.sun-main.leon-clear.leon-clear-light-card:not(.leon-clear-solid)[data-card-surface] .leon-card-item[data-clear-motion=lift] :is(.leon-themed-card, .leon-themed-small-tile):not(.leon-card-custom-bg, .leon-small-tile-fullbleed) {
+  --motion-tint: rgb(237 248 255 / calc(.72 * var(--motion-height)));
+}
+
+/* A local wash of light behind the foreground. Studio hover effects keep
+   their own pseudo-elements until the card enters layout editing. */
+.leon-clear:not(.leon-clear-solid) :is(.search-container, .leon-floating-dock .leon-control-btn)[data-clear-motion],
+.leon-clear:not(.leon-clear-solid) .leon-card-item[data-clear-motion] :is(.leon-themed-card, .leon-themed-small-tile) {
+  isolation: isolate;
+}
+.leon-clear:not(.leon-clear-solid) :is(.search-container, .leon-floating-dock .leon-control-btn)[data-clear-motion]::before,
+:is([data-leon-hover-fx=none] .leon-clear, .leon-clear.leon-desktop-edit-active):not(.leon-clear-solid) .leon-card-item[data-clear-motion] :is(.leon-themed-card, .leon-themed-small-tile)::before {
+  content: "" !important;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  /* Editing suppresses all legacy hover pseudo-elements, including opacity. */
+  opacity: var(--motion-hot) !important;
+  transition: none !important;
+  background:
+    radial-gradient(84px 59px at var(--motion-light), #e5fbff30, transparent),
+    radial-gradient(60px 14px at var(--motion-rim), #88faff2d, transparent),
+    radial-gradient(56px 3px at var(--motion-rim), #fff, #8ff6ffcf 38%, #a4bbff60 68%, transparent);
+}
+
+.leon-clear-solid .leon-card-item:is([data-clear-motion=press], [data-clear-motion=lift]) > .app-icon,
+.leon-clear-solid :is(.search-container, .leon-floating-dock .leon-control-btn)[data-clear-motion=press] {
+  outline: 2px solid var(--leon-control-text);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+@media (prefers-reduced-motion: reduce) {
+  .leon-clear .leon-card-item :is(.leon-themed-card, .leon-themed-small-tile, .item-icon) {
+    transform: none !important;
+    transition: none !important;
+    scale: none !important;
+  }
+}

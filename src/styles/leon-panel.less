@@ -978,7 +978,9 @@
   box-shadow: none !important;
 }
 
-.leon-fx-reduce-motion :where(:not(.sortable-fallback)),
+// Static Clear uses transforms to centre its dialog content and align the
+// trigger with the safe gutter. Its JS already snaps to either endpoint.
+.leon-fx-reduce-motion :where(:not(.sortable-fallback, .komari-anchor.is-static, .komari-anchor.is-static *)),
 .leon-fx-reduce-motion *::before,
 .leon-fx-reduce-motion *::after {
   transition-duration: 0.01ms !important;

@@ -1,0 +1,229 @@
+/* Clear expands in the header's flow. The other themes keep their native
+   modal. Match the home gutter, including on short screens and in preview. */
+.leon-clear .komari-anchor {
+  --gutter: var(--tools-inset);
+  --ok: #63ffca;
+  --warn: #ffe39b;
+  --alert: #ffb6c1;
+  --separator: #d7f3ff38;
+  --tint: #061d368a;
+  --track: #7ceaff;
+}
+
+.leon-clear.leon-tone-light .komari-anchor {
+  --ok: #00573f;
+  --warn: #693000;
+  --alert: #91002d;
+  --separator: #12385133;
+  --tint: #e8f7ff80;
+  --track: #00648d;
+}
+
+.leon-clear.leon-preview-active .komari-anchor { --gutter: 0px; }
+.leon-clear .komari-anchor .pill {
+  font-size: calc(13px + var(--step));
+  touch-action: manipulation;
+}
+
+.leon-clear .leon-home-header:not(.is-inset) .komari-anchor .pill {
+  max-width: calc(100% - var(--gutter));
+  flex-shrink: 0;
+}
+
+/* Short labels stay centred. When a wrapped trigger reaches the tools,
+   the end spacer keeps its full gutter from the first frame onward. */
+.leon-clear .leon-home-header:not(.is-inset) .komari-anchor::before,
+.leon-clear .leon-home-header:not(.is-inset) .komari-anchor::after {
+  content: "";
+  flex: 1 1 0;
+}
+.leon-clear .leon-home-header:not(.is-inset) .komari-anchor::after { min-width: var(--gutter); }
+
+.leon-clear .komari-anchor .flag { border-color: var(--separator); }
+.leon-clear .komari-anchor .unknown { color: inherit; }
+.leon-clear .komari-anchor .pill svg { display: block; }
+
+.leon-clear .komari-anchor:not(.is-static) .pill:active {
+  scale: .96;
+}
+
+.leon-clear .komari-anchor.is-morphing {
+  --travel: calc(var(--expansion) * (var(--panel-shift) - var(--start-shift)));
+  --shift: calc(var(--start-shift) + var(--travel));
+  --growth: calc(var(--expansion) * (var(--body-height) + 18px));
+  padding-bottom: var(--growth);
+}
+
+/* When Home has already inset both the search box and the trigger, the
+   dialog's static flex position is already centred in the safe area. */
+.leon-clear .leon-home-header.is-inset .komari-anchor.is-morphing { --shift: 0px; --travel: 0px; }
+
+.leon-clear .panel-bounds {
+  position: absolute;
+  inset: 0 var(--gutter) auto 0;
+  width: min(920px, 100% - var(--gutter));
+  margin-inline: auto;
+  pointer-events: none;
+}
+
+/* Keep the same button and its focus ring. Its glass now belongs to the
+   dialog, so ClearGlass never builds a new displacement map per frame. */
+.sun-main.leon-clear .komari-anchor.is-morphing .pill {
+  transform: translate(var(--travel), calc(8px * var(--expansion)));
+  background: none !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.leon-clear .komari-anchor.is-morphing .pill :deep(.leon-clear-optics) { display: none; }
+.leon-clear .is-morphing .pill svg { transform: rotate(calc(var(--expansion) * 180deg)); }
+
+.leon-clear .is-morphing dialog {
+  position: absolute;
+  inset: var(--pill-top) auto auto;
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  overflow: clip;
+  width: calc(var(--origin-width) + var(--expansion) * (var(--panel-width) - var(--origin-width)));
+  height: calc(var(--origin-height) + var(--growth));
+  border-radius: calc(var(--origin-height) / 2 * (1 - var(--expansion)) + 25px * var(--expansion));
+  transform: translateX(var(--shift));
+  color: var(--leon-control-text);
+  background: var(--leon-control-bg);
+  box-shadow: var(--clear-shadow), var(--clear-bevel), inset 0 0 0 1px var(--clear-edge);
+  -webkit-backdrop-filter: blur(4px) saturate(125%);
+  backdrop-filter: blur(4px) saturate(125%);
+}
+
+.leon-clear .is-morphing dialog::before,
+.leon-clear .is-morphing dialog::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.leon-clear .is-morphing dialog::before {
+  background: linear-gradient(145deg, #ffffff1c, transparent 40%, #90e8ff0d), var(--tint);
+  background-color: color-mix(in srgb, var(--clear-menu-bg) 52%, transparent);
+  opacity: var(--expansion);
+}
+
+.leon-clear .is-morphing dialog::after {
+  background:
+    radial-gradient(90px 30px at calc(8% + 36% * var(--expansion)) 0, #dcffff80, transparent),
+    radial-gradient(135px 48px at 98% 100%, #b6edff33, transparent);
+  box-shadow: inset 1px 1px 1px #fff9, inset -1px -1px 1px #e3ffff61, inset 0 -3px 7px #85c5f223;
+}
+
+.leon-clear .is-morphing section {
+  position: absolute;
+  top: calc(var(--origin-height) + 14px);
+  left: 50%;
+  width: var(--panel-width);
+  max-height: clamp(290px, 44vh, 360px);
+  max-height: clamp(290px, 44dvh, 360px);
+  transform: translate(-50%, var(--drift));
+  opacity: var(--reveal);
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  font-size: calc(13px + var(--step));
+}
+
+.leon-clear .is-morphing :is(header, footer) {
+  gap: 10px;
+  padding: 7px 18px;
+  color: inherit;
+  font-size: calc(12px + var(--step));
+  border-color: var(--separator);
+}
+
+.leon-clear .is-morphing :is(a, footer button) {
+  color: inherit;
+  font-size: calc(13px + var(--step));
+}
+
+.leon-clear .is-morphing footer button { flex: none; min-height: 30px; }
+.leon-clear .is-morphing .close { flex: none; background: var(--separator); }
+.leon-clear .is-morphing h2 { font-size: calc(15px + var(--step)); }
+.leon-clear .is-morphing .rows { font-size: inherit; min-height: 85px; }
+.leon-clear .is-morphing .row { border-color: var(--separator); padding-block: 8px; }
+.leon-clear .is-morphing .labels {
+  background: var(--clear-menu-bg);
+  color: inherit;
+  font-size: calc(12px + var(--step));
+}
+.leon-clear .is-morphing .track { background: var(--separator); }
+.leon-clear .is-morphing .track > div { background: var(--track); }
+.leon-clear .is-morphing .identity strong { font-size: calc(14px + var(--step)); }
+.leon-clear .is-morphing :is(small, .identity span, .traffic, .date, .date span) {
+  font-size: calc(12px + var(--step));
+}
+.leon-clear .is-morphing small { color: inherit; }
+.leon-clear .is-morphing :focus-visible { outline-color: currentColor; }
+
+@container (min-width: 860px) {
+  .leon-clear .is-morphing header {
+    position: absolute;
+    bottom: 100%;
+    width: 100%;
+    padding-block: 5px;
+  }
+}
+
+@container (max-width: 760px) {
+  .leon-clear .is-morphing .row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: start;
+    padding: 12px;
+    gap: 8px;
+  }
+  .leon-clear .is-morphing .labels { display: none; }
+  .leon-clear .is-morphing .identity {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    grid-column: 1 / -1;
+  }
+  .leon-clear .is-morphing .identity span { flex: none; }
+  .leon-clear .is-morphing .traffic { grid-column: span 2; }
+  .leon-clear .is-morphing small { display: block; }
+}
+
+@container (max-width: 420px) {
+  .leon-clear .is-morphing :is(header, footer) { padding-inline: 12px; }
+  .leon-clear .is-morphing .traffic { grid-column: 1 / -1; }
+  .leon-clear .is-morphing .traffic span { display: inline-block; margin-right: 6px; }
+  .leon-clear .is-morphing .date { grid-column: span 2; }
+}
+
+@media (max-width: 640px) {
+  .leon-clear .komari-anchor .pill { font-size: calc(12px + var(--step)); }
+}
+
+.leon-clear.leon-clear-solid .is-morphing dialog {
+  background: var(--clear-menu-bg);
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.leon-clear.leon-clear-solid .is-morphing dialog::before,
+.leon-clear.leon-clear-solid .is-morphing dialog::after { content: none; }
+
+@media (forced-colors: active) {
+  .leon-clear .is-morphing .track {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+  .leon-clear .is-morphing .track > div { background: CanvasText; }
+}

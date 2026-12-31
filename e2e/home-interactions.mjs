@@ -1,9 +1,10 @@
 // Run after the production build with Playwright on NODE_PATH.
 // CHROME_PATH and SHOT_DIR are optional. All page data is synthetic.
-// No server, persistent browser context, real panel, probe or navigation.
+// No server, shared profile, real panel, probe or navigation.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { resolve, sep } from 'node:path'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
@@ -15,10 +16,16 @@ if (SHOT_DIR)
 const origin = 'https://panel.example.test'
 const secondOrigin = 'https://other-panel.example.test'
 const sizes = [[360, 800], [390, 844], [768, 740], [1081, 890], [1440, 900]]
-const browser = await chromium.launch({
+const scratch = mkdtempSync(resolve(tmpdir(), 'home-interactions-'))
+const downloadsPath = resolve(scratch, 'downloads')
+mkdirSync(downloadsPath)
+const profile = await chromium.launchPersistentContext(resolve(scratch, 'profile'), {
   executablePath: CHROME_PATH,
+  downloadsPath,
+  acceptDownloads: false,
   args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
 })
+const browser = profile.browser()
 const input = '.search-container input'
 const cards = '.leon-card-item'
 const pill = '.komari-anchor .pill'
@@ -62,7 +69,7 @@ function multiGroups(iconStyle) {
   ]
 }
 
-async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false, panel = {}, reduceMotion = false } = {}) {
+async function setup(width, height, scope = 'owner', { glass = false, widgets = false, large = false, panel = {}, reduceMotion = false, theme = 'light', hover } = {}) {
   const groups = scope === 'filtered-groups' ? multiGroups(width === 390 ? 1 : 0) : ['hold', 'engine-escape'].includes(scope) ? multiGroups(0) : null
   if (scope === 'hold') {
     groups[1].iconStyle = 1
@@ -74,6 +81,7 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
   const unavailable = scope === 'mixed' || scope === 'unavailable'
   const user = { id: 7, role: guest ? 2 : 1, name: 'Example', username: 'fixture-user' }
   const context = await browser.newContext({
+    acceptDownloads: false,
     viewport: { width, height },
     isMobile: width <= 390,
     hasTouch: width <= 390,
@@ -82,7 +90,7 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
   })
   const page = await context.newPage()
   page.setDefaultTimeout(4500)
-  const state = { errors: [], blocked: [], policy: 'origin', reads: 0, gate: Promise.withResolvers() }
+  const state = { errors: [], blocked: [], policy: 'origin', reads: 0, gate: Promise.withResolvers(), nodeCount: scope === 'seam' ? 48 : 1 }
   state.reloads = []
   state.saves = []
   state.layouts = []
@@ -91,10 +99,10 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
   const ax = async () => (await cdp.send('Accessibility.getFullAXTree')).nodes
     .filter(node => !node.ignored && node.role.value === 'button')
     .map(node => node.name?.value)
-  await context.addInitScript(({ user, guest, large }) => {
+  await context.addInitScript(({ user, guest, large, theme }) => {
     if (!localStorage.getItem('appSetting')) {
       const save = (key, data) => localStorage.setItem(key, JSON.stringify({ data, expire: null }))
-      save('appSetting', { language: 'zh-CN', theme: 'light' })
+      save('appSetting', { language: 'zh-CN', theme })
       if (large)
         localStorage.setItem('appSetting.textSize', 'large')
       save('AUTH_TOKEN', { token: guest ? null : 'fixture-session', userInfo: user, visitMode: guest ? 1 : 0, remember: true })
@@ -105,7 +113,7 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
       window.attempts.push([new URL(url).hostname, target])
       return null
     }
-  }, { user, guest, large })
+  }, { user, guest, large, theme })
   await context.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -138,8 +146,8 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
         Object.assign(data.panel, { cardSurface: 'midnight-prism', marginTop: 6 })
       Object.assign(data.panel, panel)
     }
-    if (reduceMotion && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
-      data = { effects: { reduceMotion: true } }
+    if ((reduceMotion || hover) && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
+      data = { effects: { reduceMotion }, modular: { cardHoverEffect: hover } }
     if (widgets && url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('leonStudioConfig'))
       data = { widgets: ['todo', 'memo'].map(type => ({ id: type, type, title: type, enabled: true, colSpan: 1 })) }
     if (url.pathname === '/api/system/moduleConfig/getByName' && request.postData()?.includes('systemMonitor'))
@@ -166,6 +174,8 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
         expiry: '',
         autoRenew: false,
       }]
+      for (let i = 1; i < state.nodeCount; i++)
+        nodes.push({ ...nodes[0], name: `Node ${i + 1}`, online: i % 5 !== 0, expiry: i % 3 ? 'soon' : 'expired' })
       data = { accountId: user.id, overview: { nodes, url: 'https://example.test', updated: new Date().toISOString() } }
     }
     if (url.pathname === '/api/system/network/get') {
@@ -219,6 +229,14 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
         items[0].icon.backgroundColor = 'transparent'
         items[1].icon.backgroundColor = '#ffffff'
       }
+      if (scope === 'motion') {
+        for (const item of items)
+          delete item.icon.backgroundColor
+        items[1].icon = { itemType: 3, text: 'lucide:folder-open' }
+        items[2].title = '长标题'.repeat(25)
+        items[2].description = 'Long description '.repeat(18)
+        items[3].icon.backgroundColor = '#1c6785'
+      }
       if (checkHints) {
         items[0].title = '示例卡片名称'.repeat(12)
         items[0].description = '长描述'.repeat(30)
@@ -236,6 +254,10 @@ async function setup(width, height, scope = 'owner', { glass = false, widgets = 
   if (scope === 'owner') {
     await page.locator(pill).waitFor()
     await page.locator('.leon-monitor-progress-value').filter({ hasText: '13.0' }).waitFor()
+  }
+  if (scope === 'motion') {
+    await page.locator('.leon-clear .leon-card-item').first().waitFor()
+    await page.locator('[data-testid="home-toggle-edit-mode"]:enabled').waitFor()
   }
   await frame(page)
   return { context, page, state, ax, width, height }
@@ -1259,6 +1281,16 @@ async function clearGeometry(width, height, layoutMode, large = false) {
     }))
     await close(fixture)
   }
+  // The Clear trigger honours the site's text-size setting. Its label
+  // grows about the same centre without changing height or grid geometry.
+  if (large) {
+    const index = boxes[0].findIndex(box => box?.[0] === pill)
+    const [, x, y, width, height, font, ...rest] = boxes[0][index]
+    const [, cx, cy, cw, ch, cfont, ...crest] = boxes[1][index]
+    assert.ok(Math.abs(cx + cw / 2 - x - width / 2) < 0.1 && cw >= width)
+    assert.deepEqual([cy, ch, cfont, ...crest], [y, height, `${parseFloat(font) + 4}px`, ...rest])
+    boxes.forEach(list => list.splice(index, 1))
+  }
   assert.deepEqual(boxes[1], boxes[0])
 }
 
@@ -1400,6 +1432,416 @@ async function holdAcrossGroups(width, large = true) {
   assert.ok(state.layouts[0].groups[1].items.some(i => i.id === 101))
   await page.reload()
   await target.waitFor()
+  await close(fixture)
+}
+
+const realCards = '.leon-card-item:not(.sortable-fallback)'
+const cardOrder = page => page.locator(realCards).evaluateAll(nodes => nodes.map(el => el.ariaLabel))
+const point = (r, u = 0.74, v = 0.42) => [r.x + r.width * u, r.y + r.height * v]
+const motionPanel = { cardSurface: 'clear-glass', backgroundImageSrc: '/assets/wallpapers/clear-dark.webp', backgroundBlur: 0, backgroundMaskNumber: 0, marginX: 0 }
+
+async function assertTracking(page, x, y) {
+  const copy = page.locator('.leon-card-item.sortable-fallback')
+  const [actualX, actualY] = point(await copy.boundingBox())
+  assert.ok(Math.hypot(actualX - x, actualY - y) < 1, `Grab offset changed at ${x}, ${y}`)
+  assert.equal(await copy.evaluate(el => getComputedStyle(el).opacity), '1')
+  assert.equal(await page.locator('.leon-drag-ghost').evaluate(el => getComputedStyle(el).opacity), '0')
+}
+
+async function motionCancelPress() {
+  const fixture = await setup(1440, 900, 'motion', { theme: 'dark', panel: motionPanel })
+  const { page, context } = fixture
+  const original = await cardOrder(page)
+  const card = page.locator(realCards).nth(2)
+  const other = page.locator(realCards).nth(1)
+  const attempts = () => page.evaluate(() => window.attempts.splice(0))
+  const writes = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (/^\/api\/panel\/itemIcon(Group)?\/(?!get)/.test(path))
+      writes.push(path)
+  })
+  const cancelled = async () => {
+    await frame(page)
+    assert.deepEqual(await attempts(), [])
+    assert.deepEqual(await cardOrder(page), original)
+    assert.equal(await page.locator('[data-desktop-edit=true], .leon-card-hold, .sortable-fallback, .n-modal').count(), 0)
+    assert.deepEqual(writes, [])
+  }
+
+  // Release on the same element, on both sides of Sortable's choose delay.
+  // Include a chosen but unmoved card when Escape exits desktop editing.
+  for (const [before, after, mode] of [[190, 520], [355, 340], [80, 50], [625, 90], [150, 90, 'edit'], [120, 510, 'blur']]) {
+    if (mode === 'edit')
+      await byId(page, 'home-toggle-edit-mode').click()
+    await page.mouse.move(...point(await card.boundingBox()))
+    await page.mouse.down()
+    await page.waitForTimeout(before)
+    if (mode === 'blur')
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    else
+      await page.keyboard.press('Escape')
+    await page.waitForTimeout(after)
+    await page.mouse.up()
+    await cancelled()
+    await card.click()
+    await other.click()
+    await card.press('Enter')
+    assert.deepEqual(await attempts(), [['app-2.test', '_blank'], ['app-1.test', '_blank'], ['app-2.test', '_blank']])
+  }
+  await card.click({ button: 'right' })
+  await page.locator('.n-dropdown-menu').first().waitFor()
+  await page.keyboard.press('Escape')
+  await cancelled()
+
+  const client = await context.newCDPSession(page)
+  await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const [x, y] = point(await card.boundingBox())
+  for (const type of ['touchEnd', 'touchCancel']) {
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+    await page.waitForTimeout(120)
+    await page.keyboard.press('Escape')
+    await client.send('Input.dispatchTouchEvent', { type, touchPoints: [] })
+    await cancelled()
+    // A cancelled contact has no release click to consume. The first
+    // keyboard activation and the next independent tap must still work.
+    await card.press('Enter')
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    assert.deepEqual(await attempts(), [['app-2.test', '_blank'], ['app-2.test', '_blank']])
+  }
+  await close(fixture)
+}
+
+async function motionDesktop() {
+  const fixture = await setup(1440, 900, 'motion', { theme: 'dark', panel: motionPanel })
+  const { page, state } = fixture
+  const slots = page.locator(realCards)
+  const original = await cardOrder(page)
+  const first = await slots.first().boundingBox()
+  assert.ok(Math.abs(first.width - 220) < 3 && first.height === 70)
+  assert.equal((await slots.nth(4).boundingBox()).y, first.y)
+  assert.ok((await slots.nth(5).boundingBox()).y > first.y)
+  const bar = page.locator('.search-container')
+  const rest = await bar.boundingBox()
+  // A browser may deliver the focus event after sampling the next frame's
+  // timestamp. Simulate that zero-delta first step deterministically.
+  await page.locator(input).evaluate((el) => {
+    const request = window.requestAnimationFrame
+    const sampled = performance.now()
+    window.requestAnimationFrame = (callback) => {
+      window.requestAnimationFrame = request
+      return request.call(window, () => callback(sampled))
+    }
+    el.focus()
+  })
+  await page.waitForFunction(width => document.querySelector('.search-container').getBoundingClientRect().width > width * 1.01, rest.width)
+  await page.keyboard.press('Escape')
+  const network = byId(page, 'network-switch')
+  const tool = await network.boundingBox()
+  await page.mouse.move(...point(tool))
+  await page.mouse.down()
+  assert.ok((await network.boundingBox()).width < tool.width)
+  await page.mouse.up()
+  await page.locator('.network-popover').waitFor()
+  await page.keyboard.press('Escape')
+  await slots.nth(1).press('Enter')
+  assert.equal(await page.evaluate(() => window.attempts.length), 1)
+  await page.evaluate(() => {
+    const content = document.querySelector('.leon-home-content')
+    content.style.transform = 'scale(.83,.93)'
+    content.style.transformOrigin = 'top left'
+    content.style.zoom = '1.08'
+    document.querySelector('.leon-card-region').style.transform = 'scale(1.03)'
+  })
+  await frame(page)
+  const source = await slots.nth(2).boundingBox()
+  const left = await slots.nth(1).boundingBox()
+  const [x, y] = point(source)
+  const [tx, ty] = point(left)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  assert.equal(await slots.nth(2).getAttribute('data-clear-motion'), 'press')
+  assert.ok((await slots.nth(2).locator('.app-icon').boundingBox()).width < source.width)
+  assert.equal(await page.locator('[data-desktop-edit=true]').count(), 0)
+  await page.locator('.leon-card-hold').waitFor()
+  await page.waitForFunction(width => document.querySelector('[data-clear-motion=lift] .app-icon').getBoundingClientRect().width > width * 1.05, source.width)
+  await page.mouse.move(x - 21, y)
+  await assertTracking(page, x - 21, y)
+  assert.ok(await page.locator('.sortable-fallback .leon-themed-card').evaluate((el) => {
+    const light = getComputedStyle(el, '::before')
+    return Number(light.opacity) > 0.5 && light.backgroundImage.includes('radial-gradient')
+  }))
+  // Arc just above the first row while the grabbed card still overlaps it.
+  const edge = left.y - left.height * 0.16
+  await page.mouse.move(tx, edge)
+  await page.locator('[aria-label="Single"][data-clear-motion=move]').waitFor()
+  await assertTracking(page, tx, edge)
+  assert.equal((await cardOrder(page))[1], original[2])
+  await shot(page, 'clear-drag')
+  await page.mouse.move(x, y)
+  await page.waitForFunction(title => document.querySelectorAll('.leon-card-item')[2].ariaLabel === title, original[2])
+  await assertTracking(page, x, y)
+  await page.mouse.move(tx - 17, ty)
+  await page.waitForFunction(title => document.querySelectorAll('.leon-card-item')[1].ariaLabel === title, original[2])
+  await page.mouse.up()
+  const neighbour = await slots.nth(2).locator('.app-icon').boundingBox()
+  assert.ok(neighbour.x >= left.x - 2 && neighbour.x <= source.x + 2, 'Drop applied a second slot displacement')
+  assert.equal(await page.locator('.sortable-fallback').count(), 0)
+  // Catch the returning card immediately, before the spring reaches rest.
+  await page.mouse.down()
+  await page.mouse.move(tx + 9, ty)
+  await page.locator('.sortable-fallback').waitFor()
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await page.locator('.sortable-fallback, .leon-card-hold, [data-clear-drag]').waitFor({ state: 'detached' })
+  assert.deepEqual(await cardOrder(page), original)
+  assert.equal(state.layouts.length, 0)
+  await close(fixture)
+}
+
+async function motionReverseStop() {
+  const fixture = await setup(1440, 900, 'motion', { panel: motionPanel })
+  const { page } = fixture
+  const slots = page.locator(realCards)
+  const original = await cardOrder(page)
+  const [left, middle, source] = await Promise.all([0, 1, 2].map(i => slots.nth(i).boundingBox()))
+  const [x, y] = point(source)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.locator('.leon-card-hold').waitFor()
+  await page.mouse.move(x + 20, y)
+  await page.locator('.sortable-fallback').waitFor()
+  await page.mouse.move(...point(left))
+  await page.waitForFunction(title => document.querySelector('.leon-card-item').ariaLabel === title, original[2])
+  await page.waitForTimeout(100)
+  await page.mouse.move(...point(middle))
+  // Turn again during Sortable's suppression window, then keep still just
+  // outside the grid. The preview must settle before the button comes up.
+  await page.waitForFunction(title => document.querySelectorAll('.leon-card-item')[1].ariaLabel === title, original[2])
+  await page.mouse.move(source.x + source.width * 0.3, source.y - source.height * 0.04)
+  await page.waitForTimeout(270)
+  assert.deepEqual(await cardOrder(page), original)
+  await page.mouse.up()
+  assert.deepEqual(await cardOrder(page), original)
+  await byId(page, 'desktop-edit-cancel').click()
+  await close(fixture)
+}
+
+async function motionTheme() {
+  const fixture = await setup(1440, 900, 'motion', { panel: motionPanel, hover: 'tilt-3d' })
+  const { page } = fixture
+  const card = page.locator(realCards).nth(1)
+  await page.mouse.move(...point(await card.boundingBox()))
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[aria-label="Single"] .leon-themed-card')).transform !== 'none')
+  await page.mouse.down()
+  assert.equal(await card.locator('.app-icon').evaluate(el => getComputedStyle(el).transform), 'none')
+  await page.mouse.move(1, 1)
+  await page.mouse.up()
+  await byId(page, 'home-open-settings').click()
+  await byId(page, 'appearance-themes').click()
+  await byId(page, 'preset-preview-midnight-prism').click()
+  await page.locator('.sun-main:not(.leon-clear)').waitFor()
+  assert.equal(await page.locator('[data-clear-motion]').count(), 0)
+  await byId(page, 'preview-cancel').click()
+  await page.locator('.sun-main.leon-clear').waitFor()
+  await page.locator(input).focus()
+  await page.locator('.search-container[data-clear-motion]').waitFor()
+  await close(fixture)
+}
+
+async function motionTouch(reduceMotion) {
+  const fixture = await setup(390, 844, 'motion', { panel: motionPanel, reduceMotion })
+  const { page, context } = fixture
+  const client = await context.newCDPSession(page)
+  const touch = (type, x, y) => client.send('Input.dispatchTouchEvent', { type, touchPoints: x ? [{ x, y, id: 1 }] : [] })
+  const scroll = page.locator('.lp-home-scroll')
+  const original = await cardOrder(page)
+  const slots = page.locator(realCards)
+  const [sx, sy] = point(await slots.nth(1).boundingBox())
+  await touch('touchStart', sx, sy)
+  await touch('touchMove', sx, sy - 35)
+  await touch('touchMove', sx, sy - 85)
+  await touch('touchEnd')
+  await page.waitForFunction(() => document.querySelector('.lp-home-scroll').scrollTop > 0)
+  await page.waitForTimeout(580)
+  assert.equal(await page.locator('[data-desktop-edit=true]').count(), 0)
+  assert.deepEqual(await cardOrder(page), original)
+  await scroll.evaluate((el) => {
+    el.scrollTop = 280
+  })
+  await frame(page)
+  for (const action of ['touchCancel', 'short', 'touchEnd']) {
+    const [x, y] = point(await slots.nth(1).boundingBox())
+    const [tx, ty] = point(await slots.first().boundingBox())
+    await touch('touchStart', x, y)
+    await page.locator('[data-desktop-edit=true]').waitFor()
+    await frame(page)
+    await touch('touchMove', x + 21, y)
+    await frame(page)
+    await assertTracking(page, x + 21, y)
+    if (action !== 'short') {
+      await touch('touchMove', tx, ty)
+      await page.waitForFunction(title => document.querySelector('.leon-card-item').ariaLabel === title, original[1])
+      await assertTracking(page, tx, ty)
+    }
+    if (reduceMotion || action === 'touchEnd') {
+      assert.ok(await page.locator('.leon-card-item > .app-icon').evaluateAll(nodes => nodes.every(el =>
+        getComputedStyle(el).animationName === 'none' && getComputedStyle(el).transform === 'none')))
+    }
+    await touch(action === 'touchCancel' ? action : 'touchEnd')
+    await page.locator('.sortable-fallback').waitFor({ state: 'detached' })
+    if (action !== 'touchEnd') {
+      assert.deepEqual(await cardOrder(page), original)
+      await page.locator('.leon-card-item[data-clear-motion]').first().waitFor({ state: 'detached' })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await frame(page)
+    }
+  }
+  assert.deepEqual((await cardOrder(page)).slice(0, 2), [original[1], original[0]])
+  assert.equal(await page.locator('.n-modal').count(), 0)
+  await byId(page, 'desktop-edit-cancel').tap()
+  assert.deepEqual(await cardOrder(page), original)
+  await close(fixture)
+}
+
+async function motionOverview(width, height, theme, reduceMotion = false) {
+  const fixture = await setup(width, height, 'motion', { panel: motionPanel, theme, reduceMotion })
+  const { page, state } = fixture
+  const anchor = page.locator('.komari-anchor')
+  const trigger = page.locator(pill)
+  const search = page.locator('.search-container')
+  const panel = anchor.locator('dialog')
+  const expanded = () => page.waitForFunction(() => document.querySelector('.komari-anchor.is-morphing')?.style.getPropertyValue('--reveal') === '1')
+  await trigger.waitFor()
+  const original = await search.boundingBox()
+  const home = await page.locator(realCards).first().boundingBox()
+  await trigger.press('Enter')
+  if (!reduceMotion) {
+    await page.waitForFunction(() => {
+      const progress = Number(document.querySelector('.komari-anchor').style.getPropertyValue('--expansion'))
+      return progress > 0.15 && progress < 0.99
+    })
+    await page.keyboard.press('Enter')
+    await anchor.locator('dialog[inert]').waitFor({ state: 'attached' })
+    await page.keyboard.press('Enter')
+  }
+  await expanded()
+  assert.equal(await trigger.count(), 1)
+  assert.deepEqual(await search.boundingBox(), original)
+  const open = await panel.boundingBox()
+  const body = await panel.locator('section').boundingBox()
+  assert.ok(Math.abs(body.x - open.x) < 1 && Math.abs(body.width - open.width) < 1)
+  const tool = await page.locator('.fixed-element').boundingBox()
+  assert.ok(open.x >= 0 && open.x + open.width <= tool.x + 1)
+  assert.ok((await page.locator(realCards).first().boundingBox()).y > home.y)
+  await shot(page, `overview-${width}-${theme}`)
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
+  await assertFocus(trigger)
+  assert.deepEqual(await page.locator(realCards).first().boundingBox(), home)
+  assert.deepEqual(await search.boundingBox(), original)
+
+  if (!reduceMotion && width === 1440) {
+    // The second Escape during the closing spring belongs to the capsule.
+    for (const edit of [true, false]) {
+      if (edit) {
+        await byId(page, 'home-toggle-edit-mode').click()
+      }
+      else {
+        await byId(page, 'home-open-settings').click()
+        await byId(page, 'appearance-themes').click()
+        await byId(page, 'preset-preview-clear-glass').click()
+      }
+      const bar = byId(page, edit ? 'desktop-edit-bar' : 'appearance-preview-bar')
+      await bar.waitFor()
+      await trigger.press('Enter')
+      await expanded()
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'detached' })
+      assert.ok(await bar.isVisible())
+      await page.keyboard.press('Escape')
+      await bar.waitFor({ state: 'detached' })
+    }
+  }
+
+  if (width === 390) {
+    // Refresh the real component while it is open, then reload the local
+    // visibility preference with the same synthetic account.
+    await page.clock.install()
+    await page.reload()
+    await trigger.press('Enter')
+    await expanded()
+    state.nodeCount = 11
+    await page.clock.fastForward(21000)
+    await panel.locator('article').nth(10).waitFor({ state: 'attached' })
+    await frame(page)
+    assert.equal(await trigger.count(), 1)
+    assert.deepEqual(await search.boundingBox(), original)
+    assert.ok(await panel.locator('.rows').evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth))
+    await panel.locator('footer button').click()
+    await anchor.locator('.restore').waitFor()
+    await page.reload()
+    await anchor.locator('.restore').click()
+    await anchor.locator('.pill:not(.restore)').waitFor()
+    assert.equal(await page.evaluate(() => localStorage.getItem('leon.komari.hidden.7')), null)
+  }
+  await close(fixture)
+}
+
+async function motionClearance(width, height) {
+  const fixture = await setup(width, height, 'seam', {
+    large: true,
+    panel: { ...motionPanel, layoutMode: 'dock', clockShowSecond: true, logoText: '联合验收日常办公服务公共入口页面' },
+  })
+  const { page } = fixture
+  const button = page.locator(pill)
+  await button.locator('.flag').nth(2).waitFor()
+  await frame(page)
+  const initial = await button.boundingBox()
+  const tools = await page.locator('.fixed-element').boundingBox()
+  const boundary = Math.round(height + initial.y + initial.height - tools.y)
+  // Exercise both sides of the actual wrapping and tool threshold, including
+  // after a live resize. Track intermediate frames as well as the endpoints.
+  for (const h of [height, boundary - 2, boundary + 2]) {
+    await page.setViewportSize({ width, height: h })
+    await frame(page)
+    await frame(page)
+    const trace = await page.evaluate(async () => {
+      const trigger = document.querySelector('.komari-anchor .pill')
+      const anchor = trigger.parentElement
+      const search = document.querySelector('.search-container')
+      const rail = document.querySelector('.fixed-element')
+      const start = search.getBoundingClientRect()
+      let intrusion = 0
+      let jump = 0
+      let steps = 0
+      function sample() {
+        const r = search.getBoundingClientRect()
+        const bar = rail.getBoundingClientRect()
+        jump = Math.max(jump, Math.abs(r.width - start.width), Math.abs(r.x - start.x))
+        for (const node of anchor.querySelectorAll('.pill, dialog')) {
+          const b = node.getBoundingClientRect()
+          if (b.bottom > bar.top && b.top < bar.bottom)
+            intrusion = Math.max(intrusion, b.right - bar.left)
+        }
+        steps++
+      }
+      for (const duration of [160, 110, 780, 780]) {
+        trigger.click()
+        const until = performance.now() + duration
+        do {
+          await new Promise(resolve => requestAnimationFrame(resolve))
+          sample()
+        } while (performance.now() < until)
+      }
+      return { jump, intrusion, steps }
+    })
+    assert.ok(trace.steps > 10 && trace.intrusion < 0.1 && trace.jump < 0.1, JSON.stringify({ width, h, trace }))
+    await page.locator('.komari-anchor dialog').waitFor({ state: 'detached' })
+    assert.equal(await button.getAttribute('aria-expanded'), 'false')
+  }
   await close(fixture)
 }
 
@@ -1578,6 +2020,20 @@ async function clearGlass(width, height) {
 
 try {
   console.log('Chromium', browser.version())
+  await motionCancelPress()
+  console.log('Clear press cancellation, blur, missing release, next click, menu, keyboard and touch PASS')
+  await motionDesktop()
+  await motionReverseStop()
+  await motionTheme()
+  await motionTouch(false)
+  await motionTouch(true)
+  console.log('Clear press, scaling, reversal, re-grab, touch cancellation, scrolling and reduced motion PASS')
+  await motionOverview(1440, 900, 'dark')
+  await motionOverview(390, 844, 'light')
+  await motionOverview(360, 380, 'dark', true)
+  for (const [width, height] of [[390, 531], [360, 560], [469, 506], [390, 640]])
+    await motionClearance(width, height)
+  console.log('Clear VPS reversal, Escape isolation, grid clearance, node refresh and visibility reload PASS')
   await engineEscape()
   console.log('Engine Escape, preview, edit draft, keyboard save and reload PASS')
   await clearGeometry(1440, 900, 'standard')
@@ -1626,5 +2082,11 @@ try {
   console.log('PASS 5 viewports, 2 multi-group layouts, 2 interaction regressions and 6 owner/visibility cases, zero external requests')
 }
 finally {
-  await browser.close()
+  try {
+    await profile.close()
+    assert.deepEqual(readdirSync(downloadsPath), [])
+  }
+  finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }

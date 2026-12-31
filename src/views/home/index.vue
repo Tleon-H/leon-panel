@@ -6,6 +6,8 @@ import { NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, N
 import { computed, h, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { AppIcon } from './components'
 import ClearGlass from './components/ClearGlass.vue'
+import { createClearMotion } from './clearMotion'
+import type { CardDragEvent, GridSortable } from './clearMotion'
 import './clear.css'
 import KomariOverview from '@/components/deskModule/KomariOverview/index.vue'
 import { Clock, DesktopWidgets, SearchBox, SystemMonitor } from '@/components/deskModule'
@@ -131,6 +133,9 @@ const homeShowSearchEmpty = ref(false)
 
 const { colorMode } = useThemeMode()
 const activePanelConfig = computed(() => panelState.activePanelConfig)
+const { solid, unavailable } = provideClearGlass()
+const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value, solid.value))
+const clearGlass = computed(() => isClearGlass(homepageTheme.value.cardSurface))
 // Top margins are percentages of the scrollport width. Count the extra gap
 // above the default 6% when checking if mobile search can reach the tools.
 const insetMobileHeader = useMediaQuery(computed(() => {
@@ -153,9 +158,27 @@ function measureHeader() {
   const bar = tools.getBoundingClientRect()
   const box = header.getBoundingClientRect()
   const besideTools = box.right > bar.left
-  const top = bar.top - scroll.scrollTop
+  const scale = clearGlass.value ? (scroll.getBoundingClientRect().height / parseFloat(getComputedStyle(scroll).height) || 1) : 1
+  const top = bar.top - scroll.scrollTop * scale
   insetHeading.value = besideTools && (header.firstElementChild?.getBoundingClientRect().bottom ?? 0) > top
-  insetSearch.value = besideTools && (box.bottom > top || (header.querySelector('.komari-anchor .pill')?.getBoundingClientRect().bottom ?? 0) > top)
+  // The expanding overview reserves its own space beside the tools. Only
+  // the header above it and the collapsed trigger constrain the search box.
+  const anchor = header.querySelector<HTMLElement>('.komari-anchor')
+  const pill = anchor?.querySelector<HTMLElement>('.pill')
+  let bottom = box.bottom
+  if (anchor && pill && clearGlass.value) {
+    // The trigger is aligned to the anchor's top margin. Its painted rect
+    // also includes the spring translation and the temporary press scale.
+    // Keep fractional line heights when status labels wrap at large sizes.
+    const origin = anchor.getBoundingClientRect().top
+    const style = getComputedStyle(pill)
+    const restingBottom = origin + (parseFloat(style.marginTop) + parseFloat(style.height)) * scale
+    bottom = Math.max(anchor.classList.contains('is-morphing') ? origin : box.bottom, restingBottom)
+  }
+  else if (pill) {
+    bottom = Math.max(bottom, pill.getBoundingClientRect().bottom)
+  }
+  insetSearch.value = besideTools && bottom > top
 }
 let headerObserver: ResizeObserver | undefined
 let headerFrame = 0
@@ -175,9 +198,19 @@ function observeHeader() {
 useEventListener('resize', measureHeader)
 watch([() => activePanelConfig.value.marginTop, desktopEditMode, () => panelState.isPreviewingAppearance], measureHeader, { flush: 'post' })
 
-const { solid, unavailable } = provideClearGlass()
-const homepageTheme = computed(() => resolveHomepageThemeVars(activePanelConfig.value, colorMode.value, solid.value))
-const clearGlass = computed(() => isClearGlass(homepageTheme.value.cardSurface))
+const homeRef = ref<HTMLElement>()
+const clearMotion = computed(() => clearGlass.value && !!window.PointerEvent)
+let motion: ReturnType<typeof createClearMotion> | undefined
+watch([homeRef, clearMotion], ([root, enabled], _, onCleanup) => {
+  if (!root || !enabled)
+    return
+  motion = createClearMotion(root, () => reduceMotion.value, suppressGestureClick)
+  onCleanup(() => {
+    motion?.dispose()
+    motion = undefined
+  })
+})
+watch(reduceMotion, () => motion?.wake())
 const portraitWallpaper = useMediaQuery('(max-aspect-ratio: 4/5)')
 const longWallpaper = useMediaQuery('(max-aspect-ratio: 2/5)')
 const wallpaper = computed(() => {
@@ -341,7 +374,8 @@ async function handlePreviewApply() {
 }
 
 function handlePreviewKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.isComposing || document.querySelector('dialog[open]'))
+  if (event.key !== 'Escape' || event.isComposing
+    || document.querySelector('dialog[open], .komari-anchor.is-morphing'))
     return
   if (panelState.isPreviewingAppearance) {
     event.preventDefault()
@@ -1052,11 +1086,12 @@ function suppressGestureClick() {
 // A short touch can stay inside the source slot until release or Escape.
 // Send the source grid a local dragover with no drop target or coordinates.
 const fallbackListeners = new WeakMap<HTMLElement, EventListener>()
-function filterDrag(event: Event, _item: HTMLElement, sortable: { el: HTMLElement; nativeDraggable?: boolean; handleEvent?: EventListener }) {
+function filterDrag(event: Event, item: HTMLElement, sortable: GridSortable) {
   if (event.target instanceof Element && event.target.closest('.not-drag, .leon-card-edit-ctl'))
     return true
   if (sortable.nativeDraggable === false && sortable.handleEvent)
     fallbackListeners.set(sortable.el, sortable.handleEvent.bind(sortable))
+  motion?.track(sortable, item)
   return false
 }
 
@@ -1069,7 +1104,7 @@ function releaseDragSource() {
   dragSource = undefined
 }
 
-function handleDragStart({ from }: { from: HTMLElement }) {
+function handleDragStart({ from, item }: { from: HTMLElement; item: HTMLElement }) {
   suppressGestureClick()
   if (desktopEditMode.value && from.matches('.icon-info-box, .icon-small-box')) {
     dragSource = from
@@ -1082,6 +1117,7 @@ function handleDragStart({ from }: { from: HTMLElement }) {
   if (listener)
     from.addEventListener('dragover', listener, { once: true })
   from.dispatchEvent(Object.assign(new Event('dragover'), { rootEl: from }))
+  motion?.start({ from, item })
 }
 
 function handleGestureClick(event: MouseEvent) {
@@ -1096,7 +1132,8 @@ function handleGestureClick(event: MouseEvent) {
 
 // Let Sortable own the delay and motion threshold, so lifting the finger
 // between choosing an icon and dragging it is optional.
-function handleCardLongPressStart(groupId?: number) {
+function handleCardLongPressStart(item: HTMLElement, groupId?: number) {
+  motion?.choose(item)
   // Sortable can retain its initial listener after Cancel replaces the draft.
   const group = items.value.find(item => item.id === groupId)
   if (!group || group.sortStatus || !canLongPress.value)
@@ -1122,6 +1159,7 @@ function enterDesktopEditMode() {
 function cancelDesktopEditMode() {
   if (!desktopEditMode.value || desktopEditSaving.value)
     return
+  motion?.abort()
   holdingCard.value = false
   releaseDragSource()
   // Escape can arrive before touchend. Destroy the active Sortable instance
@@ -1201,7 +1239,13 @@ function toggleDesktopEditMode() {
     enterDesktopEditMode()
 }
 
-function handleDesktopItemsDragEnd() {
+function handleCardUnchoose(event: CardDragEvent) {
+  motion?.unchoose(event)
+  holdingCard.value = false
+}
+
+function handleDesktopItemsDragEnd(event: CardDragEvent) {
+  motion?.end(event)
   releaseDragSource()
   if (desktopEditMode.value && !searchActive.value)
     syncGroupOwnership(items.value)
@@ -1364,6 +1408,7 @@ function handleDraftItemSave(draft: Panel.Info) {
 
 <template>
   <div
+    ref="homeRef"
     class="w-full h-full sun-main"
     :class="[
       homepageTheme.isLightCanvas ? 'leon-tone-light' : 'leon-tone-dark',
@@ -1741,9 +1786,11 @@ function handleDraftItemSave(draft: Panel.Info) {
                 <div v-if="groupIconStyle(itemGroup) === PanelPanelConfigStyleEnum.info">
                   <div v-if="itemGroup.items">
                     <VueDraggable
+                      :key="Number(clearMotion)"
                       :model-value="visibleCards(itemGroup)"
                       item-key="id"
-                      :animation="reorderDuration"
+                      :force-fallback="clearMotion"
+                      :animation="clearMotion ? 0 : reorderDuration"
                       easing="cubic-bezier(0.2, 0, 0.2, 1)"
                       :fallback-tolerance="8"
                       :scroll-sensitivity="holdingCard ? 0 : 30"
@@ -1758,8 +1805,10 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :touch-start-threshold="8"
                       :disabled="desktopEditSaving || quickSortSaving || (!itemGroup.sortStatus && !canLongPress)"
                       :sort="!!itemGroup.sortStatus"
-                      @choose="handleCardLongPressStart(itemGroup.id)"
-                      @unchoose="holdingCard = false"
+                      @move="motion?.capture($event)"
+                      @change="motion?.shift()"
+                      @choose="handleCardLongPressStart($event.item, itemGroup.id)"
+                      @unchoose="handleCardUnchoose"
                       @start="handleDragStart"
                       @update:model-value="reorderCards(itemGroup, $event)"
                       @end="handleDesktopItemsDragEnd"
@@ -1767,7 +1816,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                       <div
                         v-for="(item, index) in visibleCards(itemGroup)"
                         :key="item.id || index"
-                        v-jiggle="!!itemGroup.sortStatus && !!reorderDuration"
+                        v-jiggle="!clearMotion && !!itemGroup.sortStatus && !!reorderDuration"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
@@ -1835,9 +1884,11 @@ function handleDraftItemSave(draft: Panel.Info) {
                 <div v-if="groupIconStyle(itemGroup) === PanelPanelConfigStyleEnum.icon">
                   <div v-if="itemGroup.items">
                     <VueDraggable
+                      :key="Number(clearMotion)"
                       :model-value="visibleCards(itemGroup)"
                       item-key="id"
-                      :animation="reorderDuration"
+                      :force-fallback="clearMotion"
+                      :animation="clearMotion ? 0 : reorderDuration"
                       easing="cubic-bezier(0.2, 0, 0.2, 1)"
                       :fallback-tolerance="8"
                       :scroll-sensitivity="holdingCard ? 0 : 30"
@@ -1852,8 +1903,10 @@ function handleDraftItemSave(draft: Panel.Info) {
                       :touch-start-threshold="8"
                       :disabled="desktopEditSaving || quickSortSaving || (!itemGroup.sortStatus && !canLongPress)"
                       :sort="!!itemGroup.sortStatus"
-                      @choose="handleCardLongPressStart(itemGroup.id)"
-                      @unchoose="holdingCard = false"
+                      @move="motion?.capture($event)"
+                      @change="motion?.shift()"
+                      @choose="handleCardLongPressStart($event.item, itemGroup.id)"
+                      @unchoose="handleCardUnchoose"
                       @start="handleDragStart"
                       @update:model-value="reorderCards(itemGroup, $event)"
                       @end="handleDesktopItemsDragEnd"
@@ -1861,7 +1914,7 @@ function handleDraftItemSave(draft: Panel.Info) {
                       <div
                         v-for="(item, index) in visibleCards(itemGroup)"
                         :key="item.id || index"
-                        v-jiggle="!!itemGroup.sortStatus && !!reorderDuration"
+                        v-jiggle="!clearMotion && !!itemGroup.sortStatus && !!reorderDuration"
                         class="leon-card-item"
                         role="link"
                         tabindex="0"
