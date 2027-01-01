@@ -16,7 +16,6 @@ const username = process.env.E2E_USERNAME
 const password = process.env.E2E_PASSWORD
 const chromePath = process.env.CHROME_PATH || '/usr/local/bin/google-chrome'
 const uploadsDir = process.env.UPLOADS_DIR || ''
-const backupOut = process.env.BACKUP_OUT || join(tmpdir(), 'leon-panel-backup-e2e.zip')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 
 if (!baseUrl || !username || !password) {
@@ -25,6 +24,7 @@ if (!baseUrl || !username || !password) {
 }
 
 const work = mkdtempSync(join(tmpdir(), 'leon-flows-'))
+const backupOut = process.env.BACKUP_OUT || join(work, 'leon-panel-backup-e2e.zip')
 const shots = process.env.SHOT_DIR || '/opt/cursor/artifacts'
 mkdirSync(shots, { recursive: true })
 
@@ -104,12 +104,15 @@ async function cardText(page, filename) {
 const browser = await puppeteer.launch({
   executablePath: chromePath,
   headless: 'new',
+  userDataDir: join(work, 'profile'),
   args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
   defaultViewport: { width: 1280, height: 800 },
 })
 
 try {
   const page = await browser.newPage()
+  const client = await page.createCDPSession()
+  await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(work, 'downloads') })
   await useLocalAssets(page, baseUrl)
   page.setDefaultTimeout(20000)
   await login(page, username, password)
@@ -307,7 +310,7 @@ names = archive.namelist()
 if any(name.startswith("/") or ".." in name.split("/") for name in names):
     raise SystemExit("archive path escaped")
 manifest = json.loads(archive.read("manifest.json"))
-assert manifest["version"] == "0.7.8", manifest.get("version")
+assert manifest["version"] == "0.7.9", manifest.get("version")
 assert manifest["database"]["method"] == "sqlite-vacuum-into"
 assert manifest["database"]["integrity"] == "ok"
 assert manifest["database"]["included"] is True

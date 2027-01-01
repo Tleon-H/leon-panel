@@ -86,19 +86,8 @@ func (a *FileApi) UploadImg(c *gin.Context) {
 
 	fileName := cmn.Md5(fmt.Sprintf("%s%s", f.Filename, time.Now().String()))
 	fildDir := fmt.Sprintf("%s/%d/%d/%d/", strings.TrimRight(configUpload, "/"), time.Now().Year(), time.Now().Month(), time.Now().Day())
-	isExist, err := cmn.PathExists(fildDir)
-	if err != nil {
-		apiReturn.ErrorByCode(c, 1300)
-		return
-	}
-	if !isExist {
-		if err := os.MkdirAll(fildDir, 0o755); err != nil {
-			apiReturn.ErrorByCode(c, 1300)
-			return
-		}
-	}
 	dstPath := fmt.Sprintf("%s%s%s", fildDir, fileName, fileExt)
-	if err := c.SaveUploadedFile(f, dstPath); err != nil {
+	if saveUploadedImage(f, dstPath) != nil {
 		apiReturn.ErrorByCode(c, 1300)
 		return
 	}
@@ -164,19 +153,8 @@ func (a *FileApi) UploadFiles(c *gin.Context) {
 		}
 		fileName := cmn.Md5(fmt.Sprintf("%s%s%d", f.Filename, time.Now().String(), i))
 		fildDir := fmt.Sprintf("%s/%d/%d/%d/", strings.TrimRight(configUpload, "/"), time.Now().Year(), time.Now().Month(), time.Now().Day())
-		isExist, err := cmn.PathExists(fildDir)
-		if err != nil {
-			errFiles = append(errFiles, f.Filename)
-			continue
-		}
-		if !isExist {
-			if err := os.MkdirAll(fildDir, 0o755); err != nil {
-				errFiles = append(errFiles, f.Filename)
-				continue
-			}
-		}
 		dstPath := fmt.Sprintf("%s%s%s", fildDir, fileName, fileExt)
-		if c.SaveUploadedFile(f, dstPath) != nil {
+		if saveUploadedImage(f, dstPath) != nil {
 			errFiles = append(errFiles, f.Filename)
 			continue
 		}
@@ -243,6 +221,9 @@ func (a *FileApi) GetList(c *gin.Context) {
 	sourcePath := configuredUploadSourcePath()
 	data := []map[string]interface{}{}
 	for _, v := range list {
+		if cmn.ProtectedUploadPath(v.Src) {
+			continue
+		}
 		data = append(data, map[string]interface{}{
 			"src":        cmn.UploadPublicURLWithSource(sourcePath, v.Src),
 			"fileName":   v.FileName,
@@ -298,6 +279,9 @@ func (a *FileApi) PublicList(c *gin.Context) {
 	sourcePath := configuredUploadSourcePath()
 	data := []map[string]interface{}{}
 	for _, v := range list {
+		if cmn.ProtectedUploadPath(v.Src) {
+			continue
+		}
 		data = append(data, map[string]interface{}{
 			"src":        cmn.UploadPublicURLWithSource(sourcePath, v.Src),
 			"fileName":   v.FileName,
@@ -416,6 +400,15 @@ func (a *FileApi) Deletes(c *gin.Context) {
 		return
 	}
 	apiReturn.SuccessData(c, result)
+}
+
+func saveUploadedImage(file *multipart.FileHeader, name string) error {
+	src, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return cmn.SaveNewImage(name, src)
 }
 
 func uploadCategory(raw string) (string, bool) {

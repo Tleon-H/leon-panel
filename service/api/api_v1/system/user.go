@@ -1,11 +1,13 @@
 package system
 
 import (
+	"errors"
 	"leon-panel/api/api_v1/common/apiData/systemApiStructs"
 	"leon-panel/api/api_v1/common/apiReturn"
 	"leon-panel/api/api_v1/common/base"
 	"leon-panel/global"
 	"leon-panel/lib/cmn"
+	"leon-panel/lib/credential"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
 
@@ -76,37 +78,59 @@ func (a *UserApi) UpdatePasssword(c *gin.Context) {
 	}
 
 	params := UpdatePasssStruct{}
-	if err := c.ShouldBindBodyWith(&params, binding.JSON); err != nil {
-		apiReturn.ErrorParamFomat(c, err.Error())
+	if err := c.ShouldBindJSON(&params); err != nil {
+		apiReturn.ErrorByCode(c, 1400)
 		return
 	}
 	userInfo, _ := base.GetCurrentUserInfo(c)
-	mUser := models.User{}
-	v, err := mUser.GetUserInfoByUid(userInfo.ID)
+	v, ok, err := credential.VerifiedActor(global.Db, userInfo, params.OldPassword)
 	if err != nil {
-		apiReturn.ErrorParamFomat(c, err.Error())
+		apiReturn.PasswordError(c, err)
 		return
 	}
-	if v.Password != cmn.PasswordEncryption(params.OldPassword) {
+	if !ok {
 		apiReturn.ErrorByCode(c, 1007)
 		return
 	}
-	txErr := global.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.User{}).Where("id = ?", userInfo.ID).Updates(map[string]interface{}{
-			"password": cmn.PasswordEncryption(params.NewPassword),
-			"token":    "",
-		}).Error; err != nil {
-			return err
-		}
-		return models.DeleteUserSessionsByUserIDs(tx, userInfo.ID)
-	})
-	if txErr != nil {
-		apiReturn.ErrorDatabase(c, txErr.Error())
+	encoded, err := credential.NewPassword(v.Username, params.NewPassword)
+	if err != nil {
+		apiReturn.PasswordError(c, err)
+		return
+	}
+	if err := changeVerifiedPassword(global.Db, v, c.GetHeader("token"), params.OldPassword, encoded); err != nil {
+		apiReturn.PasswordError(c, err)
 		return
 	}
 	sessionguard.EvictSessionMapping(global.UserToken, global.CUserToken, c.GetHeader("token"), v.Token)
-	sessionguard.EvictUserToken(global.UserToken, userInfo.Token)
 	apiReturn.Success(c)
+}
+
+// A concurrent successful login may have replaced just the legacy hash.
+// Retry exactly once, outside any lock, after checking the new hash against
+// the original secret. Real changes revoke the binding and cannot be retried.
+func changeVerifiedPassword(db *gorm.DB, verified models.User, clientToken, oldPassword, encoded string) error {
+	for attempt := 0; ; attempt++ {
+		current, status, err := sessionguard.ResolveSession(db, global.UserToken, global.CUserToken, clientToken, (&models.User{}).GetUserInfoByToken)
+		if err != nil {
+			return err
+		}
+		if status != sessionguard.TokenResolveActive || current.ID != verified.ID || current.Token != verified.Token || current.Role != verified.Role || current.Username != verified.Username {
+			return credential.ErrActorChanged
+		}
+		err = db.Transaction(func(tx *gorm.DB) error {
+			return models.ReplacePassword(tx, verified, encoded)
+		})
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if attempt != 0 {
+			return credential.ErrActorChanged
+		}
+		verified, err = credential.ReverifyUpgrade(db, verified, oldPassword)
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // 获取推荐码

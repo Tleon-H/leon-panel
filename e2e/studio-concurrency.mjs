@@ -2,8 +2,9 @@
 // existing service. Run with Node 22.13+ and Playwright on NODE_PATH.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -89,11 +90,23 @@ try {
     }))
     db.prepare('INSERT INTO module_config(user_id,name,value_json) VALUES(1,?,?)').run(moduleName, JSON.stringify({ widgets }))
   }
-  browser = await chromium.launch({
+  const password = randomBytes(24).toString('hex')
+  const setupDir = join(tmp, dirs[0], 'conf/admin-setup')
+  const files = readdirSync(setupDir)
+  assert.equal(files.length, 1)
+  const code = readFileSync(join(setupDir, files[0]), 'utf8').split('\n')[0]
+  const enrolled = await fetch(origin + '/api/login', {
+    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin@leon.local', password: code, newPassword: password }),
+  })
+  assert.equal((await enrolled.json()).code, 0)
+  browser = await chromium.launchPersistentContext(join(tmp, 'profile'), {
+    downloadsPath: join(tmp, 'downloads'),
+    viewport: { width: 1440, height: 900 }, locale: 'zh-CN', serviceWorkers: 'block',
     executablePath: process.env.CHROME_PATH,
     args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
   })
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', serviceWorkers: 'block' })
+  const context = browser
   context.setDefaultTimeout(6500)
   const errors = []
   context.on('weberror', event => errors.push(event.error().name))
@@ -131,7 +144,7 @@ try {
   const a = await context.newPage()
   await a.goto(origin + '/#/login')
   await a.getByPlaceholder('账号').fill('admin@leon.local')
-  await a.getByPlaceholder('密码').fill('12345678')
+  await a.getByPlaceholder('密码').fill(password)
   await a.locator('.login-submit').click()
   await id(a, 'home-open-settings').waitFor()
   const b = await context.newPage()
@@ -648,7 +661,7 @@ try {
   }
   await exerciseClock({ page: a, db, origin, record })
   await exerciseOffline({ page: a, db, origin, record })
-  await exerciseRetryQueue({ page: a, db, origin, record })
+  await exerciseRetryQueue({ page: a, db, origin, record, password })
   console.log('Page errors', errors.length)
   assert.deepEqual(errors, [])
   assert.deepEqual(results.filter(item => !item.ok).map(item => item.name), [])
@@ -666,4 +679,5 @@ finally {
     assert.equal(res, null)
   }
   rmSync(tmp, { recursive: true, force: true })
+  assert(!existsSync(tmp))
 }

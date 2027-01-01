@@ -1,8 +1,11 @@
 // 检查公共图库。登录密码只从环境变量读取，不写进输出。
 // BASE_URL、E2E_USERNAME、E2E_PASSWORD 必填。E2E_MEMBER_PASSWORD 是临时普通账号的密码。
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
+import { openApp, useLocalAssets } from './settings-nav.mjs'
 
 const require = createRequire(import.meta.url)
 const puppeteer = require('puppeteer-core')
@@ -52,32 +55,6 @@ async function login(page, account, secret) {
   await page.waitForFunction(() => location.hash === '#/' && document.body.innerText.includes('APP'), { timeout: 20000 })
 }
 
-async function openApps(page) {
-  const opened = await page.evaluate(() => document.body.innerText.includes('系统应用'))
-  if (!opened) {
-    const buttons = await page.$$('.fixed-element button')
-    await buttons[buttons.length - 1].click()
-    await page.waitForFunction(() => document.body.innerText.includes('系统应用'))
-  }
-}
-
-async function openApp(page, name) {
-  await openApps(page)
-  const visible = await page.evaluate(label => document.body.innerText.includes(label), name)
-  if (!visible) {
-    await page.evaluate(() => {
-      const header = [...document.querySelectorAll('div')].find(node => node.textContent?.trim() === '系统应用')
-      header?.click()
-    })
-    await page.waitForFunction(label => document.body.innerText.includes(label), {}, name)
-  }
-  await page.evaluate((label) => {
-    const target = [...document.querySelectorAll('span, div')].find(node => node.textContent?.trim() === label)
-    target?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  }, name)
-  await page.waitForFunction(label => document.body.innerText.includes(label), {}, name)
-}
-
 async function readToken(page) {
   return page.evaluate(() => {
     const raw = localStorage.getItem('AUTH_TOKEN')
@@ -100,15 +77,20 @@ async function upload(page, token, filename, category) {
     throw new Error(`上传 ${filename} 失败 ${code}`)
 }
 
-const browser = await puppeteer.launch({
-  executablePath: chromePath,
-  headless: 'new',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--lang=zh-CN'],
-  defaultViewport: { width: 1280, height: 800 },
-})
-
+const work = mkdtempSync(join(tmpdir(), 'public-gallery-'))
+let browser
 try {
+  browser = await puppeteer.launch({
+    executablePath: chromePath,
+    headless: 'new',
+    userDataDir: join(work, 'profile'),
+    args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
+    defaultViewport: { width: 1280, height: 800 },
+  })
   const page = await browser.newPage()
+  const client = await page.createCDPSession()
+  await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(work, 'downloads') })
+  await useLocalAssets(page, baseUrl)
   await login(page, username, password)
   const adminToken = await readToken(page)
   const created = await page.evaluate(async (session, secret, account) => {
@@ -138,9 +120,11 @@ try {
   note('管理员只公开了自己的一张图片')
 
   await openApp(page, '公共图库')
+  await page.waitForSelector('[data-testid=public-gallery-tab-local]')
+  await page.click('[data-testid=public-gallery-tab-local]')
   await page.waitForSelector(`[data-testid="public-gallery"] [data-filename="${publicName}"]`)
   const adminGallery = await page.$eval('[data-testid="public-gallery"]', node => node.innerText)
-  if (!adminGallery.includes('只显示管理员公开') || adminGallery.includes(privateName))
+  if (!adminGallery.includes('管理员共享的图片') || adminGallery.includes(privateName))
     throw new Error('管理员的公共图库混入了私人图片')
   await page.screenshot({ path: `${shots}/leon-public-gallery-desktop.png` })
   note('已保存桌面端公共图库')
@@ -167,6 +151,8 @@ try {
     throw new Error('普通账号的文件列表越权了')
 
   await openApp(page, '公共图库')
+  await page.waitForSelector('[data-testid=public-gallery-tab-local]')
+  await page.click('[data-testid=public-gallery-tab-local]')
   await page.waitForSelector(`[data-testid="public-gallery"] [data-filename="${publicName}"]`)
   const memberGallery = await page.$eval('[data-testid="public-gallery"]', node => node.innerText)
   if (memberGallery.includes(privateName) || memberGallery.includes(memberFile))
@@ -197,9 +183,10 @@ try {
   }, memberToken, memberFile)
   if (ids.denied !== 1005 || ids.leakedOwner || ids.names.includes(privateName) || ids.names.includes(memberFile) || !ids.names.includes(publicName))
     throw new Error(`公共图库权限不正确 ${ids.denied}`)
+  await page.waitForFunction(name => document.querySelector(`[data-filename="${name}"] img`)?.naturalWidth > 0, {}, publicName)
   const chosen = await page.evaluate(async (session, name) => {
     const image = document.querySelector(`[data-filename="${name}"] img`)
-    const src = image?.getAttribute('src') || ''
+    const src = image?.dataset.mediaSrc || ''
     const buttons = [...document.querySelectorAll(`[data-filename="${name}"] button`)]
     buttons[buttons.length - 1]?.click()
     await new Promise(resolve => setTimeout(resolve, 800))
@@ -221,6 +208,8 @@ try {
   await page.reload({ waitUntil: 'networkidle0' })
   await page.waitForFunction(() => document.body.innerText.includes('APP'))
   await openApp(page, '公共图库')
+  await page.waitForSelector('[data-testid=public-gallery-tab-local]')
+  await page.click('[data-testid=public-gallery-tab-local]')
   await page.waitForSelector('[data-testid="public-gallery"]')
   await page.screenshot({ path: `${shots}/leon-public-gallery-mobile.png` })
   note('已保存手机宽度公共图库')
@@ -241,5 +230,10 @@ try {
   note('公共图库检查通过')
 }
 finally {
-  await browser.close()
+  try {
+    await browser?.close()
+  }
+  finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 3 })
+  }
 }

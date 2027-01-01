@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { forgetAccount, rememberAccount, sanitizeAccountSession } from '../account/sessions.ts'
+import { loginRetrySeconds, validNewPasswordLength } from './password.ts'
 import { beginHomeSession, homeSessionCurrent } from './homeSession.ts'
 import {
   AUTH_STORAGE_KEY,
@@ -378,4 +379,21 @@ test('login view, auth store, UserInfo, AccountSwitch, api, and locales wire Rem
   assert.ok((en.apps?.accountSwitch?.forgetFailed?.length ?? 0) > 0)
   assert.ok((zh.settingUserInfo?.logoutFailed?.length ?? 0) > 0)
   assert.ok((en.settingUserInfo?.logoutFailed?.length ?? 0) > 0)
+})
+
+test('new password length counts code points, existing passwords remain unrestricted in forms', () => {
+  assert.equal(validNewPasswordLength('🍋'.repeat(14)), false)
+  assert.equal(validNewPasswordLength('🍋'.repeat(15)), true)
+  assert.equal(validNewPasswordLength(' 长'.repeat(64)), true)
+  assert.equal(validNewPasswordLength('长'.repeat(129)), false)
+  for (const form of ['src/views/login/index.vue', 'src/components/apps/UserInfo/index.vue', 'src/components/apps/Users/EditUser/index.vue']) {
+    const template = source(form)
+    assert.doesNotMatch(template, /maxlength="20"[^>]*type="password"/)
+    assert.match(template, /autocomplete: 'new-password'/)
+    assert.match(template, /validNewPasswordLength/)
+  }
+  assert.equal(loginRetrySeconds('2'), 2)
+  assert.equal(loginRetrySeconds('60'), 60)
+  for (const header of ['0', '-1', '2.1', 'unknown', undefined, 61])
+    assert.equal(loginRetrySeconds(header), null)
 })

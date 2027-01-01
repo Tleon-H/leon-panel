@@ -102,16 +102,19 @@ async function readToken(page) {
   })
 }
 
-const browser = await puppeteer.launch({
-  executablePath: chromePath,
-  headless: 'new',
-  args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
-  defaultViewport: { width: 1280, height: 800 },
-})
-
 const work = mkdtempSync(join(tmpdir(), 'own-gallery-'))
+let browser
 try {
+  browser = await puppeteer.launch({
+    executablePath: chromePath,
+    headless: 'new',
+    userDataDir: join(work, 'profile'),
+    args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
+    defaultViewport: { width: 1280, height: 800 },
+  })
   const page = await browser.newPage()
+  const client = await page.createCDPSession()
+  await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(work, 'downloads') })
   await useLocalAssets(page, baseUrl)
   const bluePath = join(work, blueName)
   const greenPath = join(work, greenName)
@@ -187,7 +190,8 @@ try {
   await page.click('[data-testid="open-own-wallpapers"]')
   await page.waitForSelector(`[data-testid="own-gallery"] [data-filename="${blueName}"]`)
   await page.screenshot({ path: `${shots}/leon-own-wallpaper-desktop.png` })
-  const selected = await page.$eval(`[data-testid="own-gallery"] [data-filename="${blueName}"] .own-preview img`, img => img.getAttribute('src'))
+  await page.waitForFunction(name => document.querySelector(`[data-testid="own-gallery"] [data-filename="${name}"] img`)?.naturalWidth > 0, {}, blueName)
+  const selected = await page.$eval(`[data-testid="own-gallery"] [data-filename="${blueName}"] .own-preview img`, img => img.dataset.mediaSrc)
   const saved = page.waitForResponse(r => r.url().endsWith('/api/panel/userConfig/set'))
   await page.locator(`[data-testid="own-gallery"] [data-filename="${blueName}"] [data-testid="own-gallery-pick"]`).click()
   const result = await (await saved).json()
@@ -293,6 +297,10 @@ try {
   note('自己的图库检查通过')
 }
 finally {
-  await browser.close()
-  rmSync(work, { recursive: true, force: true })
+  try {
+    await browser?.close()
+  }
+  finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 3 })
+  }
 }

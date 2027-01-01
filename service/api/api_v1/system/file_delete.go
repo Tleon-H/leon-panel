@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"leon-panel/lib/cmn"
 	"leon-panel/models"
 
 	"gorm.io/gorm"
@@ -87,7 +88,7 @@ func deleteOwnFiles(db *gorm.DB, userID uint, root string, ids []uint) (fileDele
 			result.Failed = append(result.Failed, fileDeleteFailure{ID: id, Reason: deleteReasonNotOwner})
 			continue
 		}
-		if rootErr != nil {
+		if rootErr != nil || cmn.ProtectedUploadPath(row.Src) {
 			result.Failed = append(result.Failed, fileDeleteFailure{ID: id, Reason: deleteReasonUnsafePath})
 			continue
 		}

@@ -10,6 +10,7 @@ import { languageOptions } from '@/utils/defaultData'
 import type { Language } from '@/store/modules/app/helper'
 import { type AccountSession, rememberAccount } from '@/utils/account/sessions'
 import { buildLoginPayload, shouldPersistAccountSession } from '@/utils/auth/sessionStorage'
+import { validNewPasswordLength } from '@/utils/auth/password'
 import { setTitle } from '@/utils/cmn'
 import { loadAccountSessions, saveAccountSessions } from '@/utils/account/storage'
 import brandLogoSvg from '@/assets/logo.svg'
@@ -21,7 +22,7 @@ const ms = useMessage()
 const loading = ref(false)
 const languageValue = ref<Language>(appStore.language)
 const savedAccounts = ref<AccountSession[]>(loadAccountSessions())
-const appVersion = import.meta.env.VITE_APP_VERSION || '0.7.8'
+const appVersion = import.meta.env.VITE_APP_VERSION || '0.7.9'
 
 const form = ref<Login.LoginReqest>({
   username: '',
@@ -29,12 +30,39 @@ const form = ref<Login.LoginReqest>({
   remember: true,
 })
 
+const setup = ref(false)
+const newPassword = ref('')
+const confirmation = ref('')
+
+function cancelSetup() {
+  setup.value = false
+  form.value.password = ''
+  newPassword.value = ''
+  confirmation.value = ''
+}
+
 const loginPost = async () => {
+  if (loading.value)
+    return
+  if (setup.value && !validNewPasswordLength(newPassword.value)) {
+    ms.warning(t('adminSettingUsers.formRules.passwordLimit'))
+    return
+  }
+  if (setup.value && newPassword.value !== confirmation.value) {
+    ms.warning(t('settingUserInfo.confirmPasswordInconsistentMsg'))
+    return
+  }
   loading.value = true
   try {
     const payload = buildLoginPayload(form.value)
-    const res = await login<Login.LoginResponse>(payload)
+    const res = await login<Login.LoginResponse>(setup.value ? { ...payload, newPassword: newPassword.value } : payload)
+    if (res.code === 1008) {
+      setup.value = true
+      loading.value = false
+      return
+    }
     if (res.code === 0) {
+      cancelSetup()
       if (shouldPersistAccountSession(payload.remember)) {
         const next = rememberAccount(savedAccounts.value, res.data)
         saveAccountSessions(next)
@@ -54,9 +82,8 @@ const loginPost = async () => {
       loading.value = false
     }
   }
-  catch (error) {
+  catch {
     loading.value = false
-    console.log(error)
   }
 }
 
@@ -119,6 +146,7 @@ onMounted(() => {
           <NFormItem :show-feedback="false" class="login-field">
             <NInput
               v-model:value="form.username"
+              :disabled="loading || setup"
               size="large"
               :placeholder="$t('login.usernamePlaceholder')"
               :input-props="{ autocomplete: 'username' }"
@@ -129,9 +157,10 @@ onMounted(() => {
             </NInput>
           </NFormItem>
 
-          <NFormItem :show-feedback="false" class="login-field">
+          <NFormItem v-if="!setup" :show-feedback="false" class="login-field">
             <NInput
               v-model:value="form.password"
+              :disabled="loading"
               size="large"
               type="password"
               show-password-on="click"
@@ -143,6 +172,22 @@ onMounted(() => {
               </template>
             </NInput>
           </NFormItem>
+
+          <template v-if="setup">
+            <p role="status" class="text-sm">
+              {{ $t('login.setup') }}
+            </p>
+            <NInput
+              v-model:value="newPassword" size="large" type="password" show-password-on="click"
+              :input-props="{ autocomplete: 'new-password' }"
+              :placeholder="$t('settingUserInfo.newPassword')"
+            />
+            <NInput
+              v-model:value="confirmation" size="large" type="password" show-password-on="click"
+              :input-props="{ autocomplete: 'new-password' }"
+              :placeholder="$t('settingUserInfo.confirmPassword')"
+            />
+          </template>
 
           <div class="login-options">
             <NCheckbox v-model:checked="form.remember">
@@ -158,7 +203,10 @@ onMounted(() => {
             :loading="loading"
             @click="handleSubmit"
           >
-            {{ $t('login.loginButton') }}
+            {{ setup ? $t('login.setupButton') : $t('login.loginButton') }}
+          </NButton>
+          <NButton v-if="setup" text :disabled="loading" @click="cancelSetup">
+            {{ $t('common.cancel') }}
           </NButton>
         </NForm>
 

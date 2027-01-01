@@ -5,6 +5,7 @@ import { NButton, NForm, NFormItem, NInput, NSelect, useMessage } from 'naive-ui
 import { edit as userManageEdit } from '@/api/panel/users'
 import { RoundCardModal } from '@/components/common'
 import { t } from '@/locales'
+import { validNewPasswordLength } from '@/utils/auth/password'
 
 interface Props {
   visible: boolean
@@ -65,8 +66,7 @@ const rules: FormRules = {
   // },
   password: {
     trigger: 'blur',
-    min: 6,
-    max: 20,
+    validator: (_, value) => (!!props.userInfo?.id && !value) || validNewPasswordLength(value),
     message: t('adminSettingUsers.formRules.passwordLimit'),
   },
 }
@@ -79,20 +79,16 @@ const show = computed({
   },
 })
 
-watch(show, (newValue, oldValue) => {
-  if (props.userInfo?.id)
-    model.value = props.userInfo || {}
-
-  else
-    model.value = formInitValue
-})
+watch(show, (visible) => {
+  model.value = { ...(visible && props.userInfo?.id ? props.userInfo : formInitValue), password: '' }
+}, { immediate: true })
 
 const add = async () => {
   const res = await userManageEdit<User.Info>(model.value)
   if (res.code === 0)
     emit('done', res.data.id as number)
 
-  else if (res.code !== -1)
+  else if (res.code !== -1 && res.code !== 1009)
     message.warning(t('common.failed'))
 }
 
@@ -101,8 +97,6 @@ const handleValidateButtonClick = (e: MouseEvent) => {
   formRef.value?.validate((errors) => {
     if (!errors)
       add()
-    else
-      console.log(errors)
   })
 }
 </script>
@@ -125,8 +119,8 @@ const handleValidateButtonClick = (e: MouseEvent) => {
         />
       </NFormItem>
 
-      <NFormItem path="password" :label="$t('common.password')">
-        <NInput v-model:value="model.password" :maxlength="20" type="password" :placeholder="`${userInfo?.id ? $t('adminSettingUsers.EditpasswordPlaceholder') : $t('adminSettingUsers.passwordPlaceholder')}`" />
+      <NFormItem path="password" :label="$t('common.password')" :feedback="$t('adminSettingUsers.formRules.passwordLimit')">
+        <NInput v-model:value="model.password" :input-props="{ autocomplete: 'new-password' }" type="password" :placeholder="`${userInfo?.id ? $t('adminSettingUsers.EditpasswordPlaceholder') : $t('adminSettingUsers.passwordPlaceholder')}`" />
       </NFormItem>
     </NForm>
 

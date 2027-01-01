@@ -61,10 +61,12 @@ async function addAccount() {
     const res = await login<User.Info>({ username: account, password: secret, remember: true })
     if (!homeSessionCurrent())
       return
-    if (res.code !== 0 || !res.data?.token || !res.data.id) {
-      ms.error(t('apps.accountSwitch.loginFailed'))
+    if (res.code === 1008) {
+      ms.info(t('login.setupFromLogin'))
       return
     }
+    if (res.code !== 0 || !res.data?.token || !res.data.id)
+      return
     const next = rememberAccount(sessions.value, res.data)
     saveAccountSessions(next)
     username.value = ''

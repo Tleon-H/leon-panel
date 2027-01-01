@@ -34,6 +34,15 @@ export function requestFailureDetails(error: unknown): { message: string; status
   return { message, status, code }
 }
 
+// The backup page already displays this refusal from restoreAdmission.
+// A 503 alone may be a proxy or network failure and still needs the default notice.
+export function isBackupVerificationRefusal(url: string, error: unknown): boolean {
+  if (url !== '/backup/verification')
+    return false
+  const { status, code, message } = requestFailureDetails(error)
+  return status === 503 && code === -1 && message === '正在维护或等待恢复检查，本次请求未执行。请稍后再试。'
+}
+
 export function asRequestFailure(error: unknown): RequestFailure {
   const details = requestFailureDetails(error)
   return new RequestFailure(details.message, details.status, details.code)

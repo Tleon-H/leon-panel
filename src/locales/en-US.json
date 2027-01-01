@@ -6,7 +6,7 @@
     "currentUseUsername": "Current username",
     "deletePromptContent": "Are you sure you want to delete {name} ({username})?",
     "formRules": {
-      "passwordLimit": "6-20 characters",
+      "passwordLimit": "Use 15–128 characters, including spaces if you like",
       "roleRequired": "Please select a role",
       "usernameRequired": "Enter username with at least 5 characters"
     },
@@ -26,6 +26,9 @@
     "1005": "Currently no permission to operate",
     "1006": "Account does not exist",
     "1007": "Old password error",
+    "1009": "Choose a unique password of 15–128 characters. Avoid your username, setup code, common passwords and repeated sequences.",
+    "1010": "Password service is busy. Please try again shortly.",
+    "1011": "Your account or session changed. Password not updated. Refresh and retry, signing in again if needed.",
     "1200": "database error",
     "1201": "Please keep at least one",
     "1202": "Data record not found",
@@ -443,17 +446,17 @@
       "groupName": "Group name"
     },
     "ownGallery": {
-      "alert": "This list shows only images uploaded by the current account. Other people's images are not here, including images they have made public. Those stay in the public gallery. Choosing one saves the address only. It does not change who owns the file, and it does not make the image public.",
+      "alert": "Only your uploads appear here. Copying a link does not grant access. If this account provides the public homepage, visitors can see images used on that page.",
       "empty": "You have not uploaded any images yet",
       "open": "Choose from my images",
       "pick": "Use",
       "title": "My images"
     },
     "publicGallery": {
-      "alert": "This list shows only images an administrator has marked public. Other people's private images do not appear here. Choosing one saves its address on your own icon or wallpaper.",
+      "alert": "Signed-in accounts can use images shared by administrators. Visitors can see images used on the public homepage. When sharing ends, saved links remain but may stop displaying the image.",
       "appName": "Public gallery",
       "empty": "No public images yet",
-      "manageHint": "Only an administrator can mark or unmark their own images as public. A regular account has no control and cannot publish someone else's image.",
+      "manageHint": "Administrators can share their own images. If your public homepage still uses one, remove it there as well to stop visitors seeing it.",
       "open": "Choose from the public gallery",
       "pick": "Use",
       "publish": "Make public",
@@ -489,7 +492,7 @@
       "onlineWallpaperSearchPlaceholder": "Filter curated free HD wallpapers…"
     },
     "uploadsFileManager": {
-      "alertText": "Filter your own uploads by icon, wallpaper, or uncategorized. This list contains only the current account and does not include other people's public images. Changing a category only changes the label. It does not move the file or change its link. You can set an existing image as the wallpaper without uploading it again.",
+      "alertText": "Only your uploads appear here. Changing a category keeps the link intact. Copying a link does not grant access. If this account provides the public homepage, visitors can see images used on that page.",
       "batchFailed": "These files were not saved: {names}",
       "batchHint": "You can select several images at once. Images uploaded here stay uncategorized. An upload from the icon entry is still stored as an icon, and an upload from the wallpaper entry is still stored as wallpaper.",
       "batchSaved": "Uploaded {count} images as uncategorized.",
@@ -694,6 +697,11 @@
     "url": "URL"
   },
   "login": {
+    "setup": "Setup code verified. Choose a password of 15–128 characters. The code expires once your password is saved.",
+    "setupButton": "Set password and sign in",
+    "setupFromLogin": "Use your setup code on the login page to choose a new password.",
+    "retryAfter": "Please wait {seconds} seconds before trying again.",
+    "retry": "Sign-in is temporarily unavailable. Please try again shortly.",
     "loginButton": "Login",
     "passwordPlaceholder": "Password",
     "rememberLogin": "Remember login",

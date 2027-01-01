@@ -1,6 +1,9 @@
 // 检查本机多账号切换。登录密码只从环境变量读取，不写进输出。
 // BASE_URL、E2E_USERNAME、E2E_PASSWORD 必填。E2E_MEMBER_PASSWORD 是临时普通账号的密码。
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { useLocalAssets } from './settings-nav.mjs'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 
@@ -81,15 +84,20 @@ async function readToken(page) {
   })
 }
 
-const browser = await puppeteer.launch({
-  executablePath: chromePath,
-  headless: 'new',
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--lang=zh-CN'],
-  defaultViewport: { width: 1280, height: 800 },
-})
-
+const work = mkdtempSync(join(tmpdir(), 'account-switch-'))
+let browser
 try {
+  browser = await puppeteer.launch({
+    executablePath: chromePath,
+    headless: 'new',
+    userDataDir: join(work, 'profile'),
+    args: ['--disable-background-networking', '--disable-dev-shm-usage', '--lang=zh-CN'],
+    defaultViewport: { width: 1280, height: 800 },
+  })
   const page = await browser.newPage()
+  const client = await page.createCDPSession()
+  await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(work, 'downloads') })
+  await useLocalAssets(page, baseUrl)
   page.setDefaultTimeout(20000)
   await login(page, username, password)
   note('管理员已登录')
@@ -105,7 +113,7 @@ try {
   }, adminToken, memberPassword, memberName)
   if (created !== 0 && created !== 1006)
     throw new Error(`创建普通账号失败 ${created}`)
-  const png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]
+  const png = [...Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a92kAAAAASUVORK5CYII=', 'base64')]
   const uploaded = await page.evaluate(async (session, bytes) => {
     const file = new File([new Uint8Array(bytes)], 'admin-only.png', { type: 'image/png' })
     const form = new FormData()
@@ -246,5 +254,8 @@ try {
   note('账号切换检查通过')
 }
 finally {
-  await browser.close()
+  await browser?.close()
+  rmSync(work, { recursive: true, force: true })
+  if (existsSync(work))
+    throw new Error('浏览器临时目录未清理')
 }

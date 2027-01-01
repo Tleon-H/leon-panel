@@ -300,9 +300,6 @@ func FetchAndSaveBestFavicon(rawURL, saveDir string, maxSize int64) (*SavedFavic
 
 	referer := pageURL.Scheme + "://" + pageURL.Host + "/"
 	cleanDir := strings.TrimRight(saveDir, "/")
-	if err := os.MkdirAll(cleanDir, os.ModePerm); err != nil {
-		return nil, fmt.Errorf("创建图标目录失败: %w", err)
-	}
 
 	var lastErr error
 	for _, candidate := range candidates {
@@ -313,7 +310,7 @@ func FetchAndSaveBestFavicon(rawURL, saveDir string, maxSize int64) (*SavedFavic
 		}
 		fileName := cmn.Md5(fmt.Sprintf("%s%d", candidate, time.Now().UnixNano())) + ext
 		filePath := cleanDir + "/" + fileName
-		if err := os.WriteFile(filePath, data, 0o644); err != nil {
+		if err := cmn.SaveNewImage(filePath, bytes.NewReader(data)); err != nil {
 			return nil, fmt.Errorf("保存图标文件失败: %w", err)
 		}
 		return &SavedFavicon{

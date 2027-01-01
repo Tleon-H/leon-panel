@@ -105,7 +105,7 @@ func TestStaticUploadsAndUnknownPathsAreNotReplacedByThePage(t *testing.T) {
 		}
 	}
 	upload := get(engine, "/uploads/pic.png")
-	if upload.Code != http.StatusOK || upload.Body.String() != "png-bytes" {
+	if upload.Code != http.StatusNotFound || upload.Body.Len() != 0 {
 		t.Fatalf("upload = %d %q", upload.Code, upload.Body.String())
 	}
 
@@ -181,8 +181,12 @@ func TestListenAddressStaysCompatible(t *testing.T) {
 }
 
 func TestUploadsServeSandboxCSPAndNoSniffHeaders(t *testing.T) {
-	webPath, uploadPath := siteFixture(t)
-	engine := NewEngine(webPath, uploadPath)
+	env := setupPR1AEnv(t)
+	engine := env.engine
+	user, token := mediaAccount(t, env, "header-test", 2)
+	for _, rel := range []string{"icon.svg", "2026/11/nested.svg", "pic.png"} {
+		mediaRecord(t, env, user.ID, "./uploads/"+rel, false)
+	}
 
 	for _, tc := range []struct {
 		method string
@@ -195,7 +199,7 @@ func TestUploadsServeSandboxCSPAndNoSniffHeaders(t *testing.T) {
 		{http.MethodGet, "/uploads/pic.png", "png-bytes"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			resp := request(engine, tc.method, tc.path)
+			resp := requestWithHeaders(engine, tc.method, tc.path, map[string]string{"token": token})
 			if resp.Code != http.StatusOK {
 				t.Fatalf("status = %d body = %q", resp.Code, resp.Body.String())
 			}

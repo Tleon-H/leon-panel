@@ -173,6 +173,7 @@ func TestUploadEndToEndURLConsistencyAndLegacyPrefixSecurityHeaders(t *testing.T
 				t.Helper()
 				rec := httptest.NewRecorder()
 				req := httptest.NewRequest(method, urlPath, nil)
+				req.Header.Set("token", cToken)
 				engine.ServeHTTP(rec, req)
 				if rec.Code != http.StatusOK {
 					t.Fatalf("%s %s = %d body=%q", method, urlPath, rec.Code, rec.Body.String())
@@ -318,7 +319,14 @@ func TestUploadEndToEndURLConsistencyAndLegacyPrefixSecurityHeaders(t *testing.T
 			}
 			assertUploadServedWithHeaders(http.MethodGet, pubResp.Data.List[0].Src, svgBytes)
 
-			// 4) Pre-existing asset stays readable via both current public prefix and legacy prefix,
+			// 4) An untracked file cannot be claimed by knowing its URL.
+			if response := requestWithHeaders(engine, http.MethodGet, tc.wantLegacyPath, map[string]string{"token": cToken}); response.Code != http.StatusNotFound {
+				t.Fatalf("untracked legacy file returned %d", response.Code)
+			}
+			if _, err := (&models.File{}).AddFile(admin.ID, "old.svg", ".svg", tc.sourcePath+"/legacy-asset.svg", ""); err != nil {
+				t.Fatal(err)
+			}
+			// Pre-existing tracked asset stays readable via both current public prefix and legacy prefix,
 			//    and every upload route enforces CSP sandbox + X-Content-Type-Options: nosniff.
 			assertUploadServedWithHeaders(http.MethodGet, tc.wantPublicPrefix+"legacy-asset.svg", legacySVGBytes)
 			assertUploadServedWithHeaders(http.MethodGet, tc.wantLegacyPath, legacySVGBytes)

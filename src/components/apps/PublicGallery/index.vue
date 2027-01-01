@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { NAlert, NButton, NButtonGroup, NCard, NEllipsis, NGrid, NGridItem, NImage, NImageGroup, NInput, NPagination, NSpin, useMessage } from 'naive-ui'
+import { NAlert, NButton, NButtonGroup, NCard, NEllipsis, NGrid, NGridItem, NImageGroup, NInput, NPagination, NSpin, useMessage } from 'naive-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getSiteFavicon } from '@/api/panel/itemIcon'
 import { getPublicList } from '@/api/system/file'
 import { SvgIcon } from '@/components/common'
+import GalleryImage from '@/components/common/GalleryImage.vue'
+import { mediaRevision, useMediaSource } from '@/hooks/useMediaSource'
 import { copyToClipboard } from '@/utils/cmn'
 import { type FileCategory, displayFileCategory, fileCategories, pageAfterListChange, publicFileQuery } from '@/utils/file/category'
 import {
@@ -152,6 +154,7 @@ watch([iconProvider, iconifyScope], ([provider]) => {
 // ==================== 2. Website HD Favicon Extractor ====================
 const faviconInput = ref('')
 const serverFaviconUrl = ref('')
+const { display: serverFaviconDisplay } = useMediaSource(() => serverFaviconUrl.value)
 const serverFaviconLoading = ref(false)
 const quickDomainExamples = ['github.com', 'bilibili.com', 'youtube.com', 'notion.so', 'cloudflare.com', 'openai.com']
 
@@ -296,6 +299,11 @@ function setWallpaper(src: string) {
       ms.error(t('common.networkError'))
   })
 }
+
+watch(mediaRevision, () => {
+  images.value = []
+  load()
+})
 
 onMounted(() => {
   load()
@@ -532,7 +540,7 @@ onBeforeUnmount(() => {
 
       <div v-if="serverFaviconUrl" class="pg-favicon-server-hit mt-3">
         <div class="pg-icon-stage is-sm">
-          <img :src="serverFaviconUrl" :alt="normalizedFaviconHost || 'favicon'" class="pg-icon-img">
+          <img v-if="serverFaviconDisplay" :src="serverFaviconDisplay" :alt="normalizedFaviconHost || 'favicon'" class="pg-icon-img">
         </div>
         <div class="min-w-0 flex-1">
           <div class="text-xs font-semibold">
@@ -679,14 +687,14 @@ onBeforeUnmount(() => {
       <div v-if="images.length === 0 && !loading" class="public-empty">
         {{ keyword || category ? $t('apps.uploadsFileManager.noMatch') : $t('apps.publicGallery.empty') }}
       </div>
-      <NImageGroup v-else>
+      <NImageGroup v-else :key="mediaRevision">
         <NGrid class="mt-2" cols="2 300:2 600:4 900:6" :x-gap="5" :y-gap="5">
           <NGridItem v-for="item in images" :key="item.id">
             <div class="public-card" :data-filename="item.fileName">
               <NCard size="small" :bordered="true">
                 <template #cover>
                   <div class="public-preview">
-                    <NImage style="object-fit: contain;height: 100%;" :src="item.src" />
+                    <GalleryImage :src="item.src" :file-name="item.fileName" />
                   </div>
                 </template>
                 <template #footer>

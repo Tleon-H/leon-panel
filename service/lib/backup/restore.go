@@ -3,7 +3,6 @@ package backup
 import (
 	"archive/zip"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"leon-panel/lib/restoreguard"
 
 	"github.com/mattn/go-sqlite3"
 	"gopkg.in/ini.v1"
@@ -32,12 +33,18 @@ const (
 )
 
 var (
-	ErrConfirm      = errors.New("restore confirmation missing")
-	ErrIncompatible = errors.New("backup package is incompatible")
-	ErrChecksum     = errors.New("backup checksum mismatch")
-	ErrPackage      = errors.New("backup package is invalid")
-	ErrApply        = errors.New("restore apply failed")
-	ErrRollback     = errors.New("restore rollback failed")
+	ErrAuthorization = errors.New("backup authorization expired")
+	ErrConfirm       = errors.New("restore confirmation missing")
+	ErrIncompatible  = errors.New("backup package is incompatible")
+	ErrChecksum      = errors.New("backup checksum mismatch")
+	ErrPackage       = errors.New("backup package is invalid")
+	ErrApply         = errors.New("restore apply failed")
+	ErrNotApplied    = fmt.Errorf("%w: SQLite not committed", ErrApply)
+	ErrReverted      = fmt.Errorf("%w: SQLite committed and reverted", ErrApply)
+	ErrPageSize      = errors.New("incompatible SQLite page sizes in WAL mode")
+	ErrSettings      = errors.New("cannot invalidate settings before restore")
+	ErrCleanup       = errors.New("restore committed but private temporary files need cleanup")
+	ErrRollback      = errors.New("restore rollback failed")
 	// ErrMigrate 表示临时库上的兼容迁移或校验没有通过。此时还没有覆盖正在使用的数据。
 	ErrMigrate = errors.New("backup schema migration failed")
 )
@@ -59,9 +66,13 @@ type RestoreOptions struct {
 	MaxFiles      int
 	MaxBytes      int64
 	FaultAfter    string
+	Window        *Window      // Optional caller-owned exclusion through session cleanup.
+	BeforeApply   func() bool  // Optional final authorization after processing an upload.
+	BeforeInstall func() error // Optional cache invalidation under exclusive access.
+	afterApply    func()       // Package-local fault injection at the rollback boundary.
 }
 
-func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
+func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) (result error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -106,7 +117,14 @@ func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
 	if err := rejectSymlink(sqliteFile); err != nil {
 		return err
 	}
+	if err := checkSetupPaths(base, uploads, custom, confFile, sqliteFile); err != nil {
+		return err
+	}
 	if err := assertDisjoint(uploads, custom, confFile, sqliteFile); err != nil {
+		return err
+	}
+
+	if err := restoreguard.CheckStorage(sqliteFile, uploads, custom, confFile); err != nil {
 		return err
 	}
 
@@ -122,7 +140,20 @@ func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(temp)
+	defer func() {
+		if errors.Is(result, ErrRollback) {
+			// Keep the private rollback database for manual recovery.
+			_ = os.Remove(filepath.Join(temp, "upload.zip"))
+			_ = os.RemoveAll(filepath.Join(temp, "extract"))
+			return
+		}
+		if err := os.RemoveAll(temp); err != nil && result == nil {
+			result = ErrCleanup
+		}
+	}()
+	if err := checkSetupPaths(base, temp); err != nil {
+		return err
+	}
 	if err := rejectTempOverlap(temp, []sourceRoot{{abs: uploads}, {abs: custom}, {abs: filepath.Dir(confFile)}, {abs: filepath.Dir(sqliteFile)}}); err != nil {
 		return err
 	}
@@ -159,63 +190,117 @@ func Restore(ctx context.Context, opt RestoreOptions, archive io.Reader) error {
 		return err
 	}
 
-	rollbackDB := filepath.Join(temp, "rollback.sqlite")
-	if _, err := snapshotSQLite(ctx, opt.DB, rollbackDB); err != nil {
+	if opt.Window == nil {
+		opt.Window = &Window{}
+		defer opt.Window.Close()
+	}
+	sourceSize, err := pageSize(ctx, extracted.sqlite)
+	if err != nil {
 		return err
 	}
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := checkDestination(checkCtx, opt.DB, sqliteFile, sourceSize); err != nil {
+		return err
+	}
+	rollbackDB := filepath.Join(temp, "rollback.sqlite")
+	return applyRestore(ctx, opt, extracted, uploads, custom, confFile, sqliteFile, rollbackDB, sourceSize)
+}
 
+// Prepare all replacements on their destination volumes before moving any live
+// files. Once a change starts, a disconnected request cannot cancel its undo.
+func applyRestore(ctx context.Context, opt RestoreOptions, pkg *extractedPackage, uploads, custom, conf, sqliteFile, rollbackDB string, sourceSize int) (result error) {
+	swaps := []replacement{
+		{name: "uploads", live: uploads, src: pkg.uploads, dir: true},
+		{name: "custom", live: custom, src: pkg.custom, dir: true},
+		{name: "config", live: conf, src: pkg.conf},
+	}
 	var undos []func() error
-	fail := func(cause error) error {
-		if undoErr := runUndos(undos); undoErr != nil {
-			return fmt.Errorf("%w: %v", ErrRollback, undoErr)
+	committed := false
+	databaseApplied := false
+	defer func() {
+		if recover() != nil {
+			result = ErrApply
 		}
-		if errors.Is(cause, ErrApply) {
-			return cause
+		if !committed {
+			if databaseApplied {
+				result = ErrReverted
+				undos = append(undos, func() error {
+					undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+					defer cancel()
+					return copyOnConn(undoCtx, opt.Window.conn, rollbackDB, new(bool))
+				})
+			} else if errors.Is(result, ErrApply) {
+				result = ErrNotApplied
+			}
+			if err := runUndos(undos); err != nil {
+				result = ErrRollback
+			}
 		}
-		return fmt.Errorf("%w: %v", ErrApply, cause)
-	}
-
-	uploadsSwap, err := swapDirectory(uploads, extracted.uploads)
-	if err != nil {
-		return fail(err)
-	}
-	undos = append(undos, uploadsSwap.rollback)
-	if err := opt.fault("uploads"); err != nil {
-		return fail(err)
-	}
-	customSwap, err := swapDirectory(custom, extracted.custom)
-	if err != nil {
-		return fail(err)
-	}
-	undos = append(undos, customSwap.rollback)
-	if err := opt.fault("custom"); err != nil {
-		return fail(err)
-	}
-	confSwap, err := swapFile(confFile, extracted.conf)
-	if err != nil {
-		return fail(err)
-	}
-	undos = append(undos, confSwap.rollback)
-	if err := opt.fault("config"); err != nil {
-		return fail(err)
-	}
-	if err := copySQLite(ctx, opt.DB, extracted.sqlite); err != nil {
-		if undoErr := copySQLite(ctx, opt.DB, rollbackDB); undoErr != nil {
-			_ = runUndos(undos)
-			return fmt.Errorf("%w: %v", ErrRollback, undoErr)
+		for i := range swaps {
+			s := &swaps[i]
+			if s.work != "" && (committed || !s.hadLive) {
+				if err := os.RemoveAll(s.work); err != nil && committed {
+					result = ErrCleanup
+				}
+			}
 		}
-		if undoErr := runUndos(undos); undoErr != nil {
-			return fmt.Errorf("%w: %v", ErrRollback, undoErr)
+	}()
+	for i := range swaps {
+		if err := swaps[i].prepare(); err != nil {
+			return ErrApply
 		}
-		return fmt.Errorf("%w: %v", ErrApply, err)
 	}
-	undos = append(undos, func() error { return copySQLite(ctx, opt.DB, rollbackDB) })
+	if err := opt.Window.enter(ctx, sqliteFile, conf, uploads, custom); err != nil {
+		return err
+	}
+	for _, s := range swaps {
+		if err := restoreguard.CheckTree(ctx, s.live); err != nil {
+			return err
+		}
+	}
+	if opt.BeforeApply != nil && !opt.BeforeApply() {
+		return ErrAuthorization
+	}
+	if err := opt.Window.lockDatabase(ctx, opt.DB, sqliteFile, sourceSize); err != nil {
+		return err
+	}
+	// Snapshot only after the last authorized write, under the very same
+	// SQLite lock that covers copy, verification and any compensation.
+	if _, err := snapshotOnConn(ctx, opt.Window.conn, rollbackDB); err != nil {
+		return err
+	}
+	if opt.BeforeInstall != nil {
+		if err := opt.BeforeInstall(); err != nil {
+			return err
+		}
+	}
+	for i := range swaps {
+		if ctx.Err() != nil {
+			return ErrApply
+		}
+		s := &swaps[i]
+		undos = append(undos, s.rollback)
+		if err := s.install(); err != nil {
+			return ErrApply
+		}
+		if err := opt.fault(s.name); err != nil {
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return ErrApply
+	}
+	if err := copyOnConn(ctx, opt.Window.conn, pkg.sqlite, &databaseApplied); err != nil {
+		return ErrApply
+	}
+	if opt.afterApply != nil {
+		opt.afterApply()
+	}
 	if err := opt.fault("database"); err != nil {
-		return fail(err)
+		return err
 	}
-	uploadsSwap.commit()
-	customSwap.commit()
-	confSwap.commit()
+	committed = true
 	return nil
 }
 
@@ -467,7 +552,25 @@ func extractVerified(zipPath, dest string, maxFiles int, maxBytes int64) (*extra
 		return nil, ErrPackage
 	}
 	defer reader.Close()
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	// Check all declared lengths before writing anything. Keep streaming limits
+	// below as the independent bound on actual decompression.
+	if len(reader.File) > 2*maxFiles+5 {
+		return nil, ErrLimit
+	}
+	remaining := uint64(maxBytes)
+	for _, file := range reader.File {
+		if file.Name == "manifest.json" {
+			if file.UncompressedSize64 > manifestLimit {
+				return nil, ErrLimit
+			}
+			continue
+		}
+		if file.UncompressedSize64 > remaining {
+			return nil, ErrLimit
+		}
+		remaining -= file.UncompressedSize64
+	}
+	if err := os.MkdirAll(dest, 0700); err != nil {
 		return nil, err
 	}
 	seen := map[string]struct{}{}
@@ -758,7 +861,7 @@ func writeZipFile(dest, rel string, file *zip.File, budget int64) (hashedFile, e
 	if !within(dest, target) {
 		return hashedFile{}, ErrOutside
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return hashedFile{}, err
 	}
 	body, err := file.Open()
@@ -766,7 +869,7 @@ func writeZipFile(dest, rel string, file *zip.File, budget int64) (hashedFile, e
 		return hashedFile{}, ErrPackage
 	}
 	defer body.Close()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return hashedFile{}, err
 	}
@@ -787,7 +890,7 @@ func writeZipFile(dest, rel string, file *zip.File, budget int64) (hashedFile, e
 
 func stageSubset(dest string, files map[string]hashedFile, prefix string) (string, error) {
 	stage := filepath.Join(dest, strings.TrimSuffix(prefix, "/"))
-	if err := os.MkdirAll(stage, 0o755); err != nil {
+	if err := os.MkdirAll(stage, 0700); err != nil {
 		return "", err
 	}
 	return stage, nil
@@ -893,158 +996,83 @@ func overlaps(a, b string) bool {
 	return a == b || within(a, b) || within(b, a)
 }
 
-type dirSwap struct {
-	live    string
-	backup  string
-	staged  string
-	applied bool
+// Old and staged data stay together in a private sibling directory so
+// installing and rolling back are renames on the same filesystem.
+type replacement struct {
+	name, live, src, work string
+	dir, hadLive, applied bool
 }
 
-func swapDirectory(live, stagedSrc string) (*dirSwap, error) {
-	parent := filepath.Dir(live)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return nil, err
+func (s *replacement) prepare() error {
+	parent := filepath.Dir(s.live)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
 	}
 	if err := rejectSymlink(parent); err != nil {
-		return nil, err
-	}
-	id, err := randomID()
-	if err != nil {
-		return nil, err
-	}
-	swap := &dirSwap{
-		live:   live,
-		backup: filepath.Join(parent, ".leon-restore-old-"+id),
-		staged: filepath.Join(parent, ".leon-restore-new-"+id),
-	}
-	if err := copyTree(swap.staged, stagedSrc); err != nil {
-		_ = os.RemoveAll(swap.staged)
-		return nil, err
-	}
-	if _, err := os.Lstat(live); err == nil {
-		if err := rejectSymlink(live); err != nil {
-			_ = os.RemoveAll(swap.staged)
-			return nil, err
-		}
-		if err := os.Rename(live, swap.backup); err != nil {
-			_ = os.RemoveAll(swap.staged)
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
-		_ = os.RemoveAll(swap.staged)
-		return nil, err
-	}
-	if err := os.Rename(swap.staged, live); err != nil {
-		_ = os.Rename(swap.backup, live)
-		_ = os.RemoveAll(swap.staged)
-		return nil, err
-	}
-	swap.applied = true
-	return swap, nil
-}
-
-func (s *dirSwap) rollback() error {
-	if s == nil || !s.applied {
-		return nil
-	}
-	failed := s.staged + "-failed"
-	if err := os.Rename(s.live, failed); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(s.backup); err == nil {
-		if err := os.Rename(s.backup, s.live); err != nil {
+	work, err := os.MkdirTemp(parent, ".leon-restore-")
+	if err != nil {
+		return err
+	}
+	s.work = work
+	target := filepath.Join(work, "new")
+	if s.dir {
+		return copyTree(target, s.src, s.name == "uploads")
+	}
+	return copyRegular(target, s.src, 0600)
+}
+
+func (s *replacement) install() error {
+	if info, err := os.Lstat(s.live); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() != s.dir || !s.dir && !info.Mode().IsRegular() {
+			return ErrOutside
+		}
+		if err := os.Rename(s.live, filepath.Join(s.work, "old")); err != nil {
 			return err
 		}
+		s.hadLive = true
 	} else if !os.IsNotExist(err) {
 		return err
-	} else if err := os.RemoveAll(s.live); err != nil && !os.IsNotExist(err) {
-		_ = os.RemoveAll(failed)
+	}
+	if err := os.Rename(filepath.Join(s.work, "new"), s.live); err != nil {
 		return err
 	}
-	s.applied = false
-	return os.RemoveAll(failed)
-}
-
-func (s *dirSwap) commit() {
-	if s == nil || !s.applied {
-		return
-	}
-	_ = os.RemoveAll(s.backup)
-	s.applied = false
-}
-
-type fileSwap struct {
-	live    string
-	backup  string
-	applied bool
-	hadLive bool
-}
-
-func swapFile(live, src string) (*fileSwap, error) {
-	parent := filepath.Dir(live)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return nil, err
-	}
-	if err := rejectSymlink(parent); err != nil {
-		return nil, err
-	}
-	id, err := randomID()
-	if err != nil {
-		return nil, err
-	}
-	swap := &fileSwap{live: live, backup: filepath.Join(parent, ".leon-restore-file-"+id)}
-	staged := filepath.Join(parent, ".leon-restore-file-new-"+id)
-	if err := copyRegular(staged, src); err != nil {
-		_ = os.Remove(staged)
-		return nil, err
-	}
-	if _, err := os.Lstat(live); err == nil {
-		swap.hadLive = true
-		if err := os.Rename(live, swap.backup); err != nil {
-			_ = os.Remove(staged)
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
-		_ = os.Remove(staged)
-		return nil, err
-	}
-	if err := os.Rename(staged, live); err != nil {
-		if swap.hadLive {
-			_ = os.Rename(swap.backup, live)
-		}
-		_ = os.Remove(staged)
-		return nil, err
-	}
-	swap.applied = true
-	return swap, nil
-}
-
-func (s *fileSwap) rollback() error {
-	if s == nil || !s.applied {
-		return nil
-	}
-	if err := os.Remove(s.live); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if s.hadLive {
-		if err := os.Rename(s.backup, s.live); err != nil {
-			return err
-		}
-	}
-	s.applied = false
+	s.applied = true
 	return nil
 }
 
-func (s *fileSwap) commit() {
-	if s == nil || !s.applied {
-		return
+func (s *replacement) rollback() error {
+	old := filepath.Join(s.work, "old")
+	if s.hadLive {
+		if _, err := os.Lstat(old); err != nil {
+			return err
+		}
 	}
-	_ = os.Remove(s.backup)
-	s.applied = false
+	failed := filepath.Join(s.work, "failed")
+	if s.applied {
+		if err := os.Rename(s.live, failed); err != nil {
+			return err
+		}
+	}
+	if s.hadLive {
+		if err := os.Rename(old, s.live); err != nil {
+			if s.applied {
+				_ = os.Rename(failed, s.live)
+			}
+			return err
+		}
+		s.hadLive = false
+	}
+	return nil
 }
 
-func copyTree(dst, src string) error {
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+func copyTree(dst, src string, private bool) error {
+	dirMode, fileMode := os.FileMode(0755), os.FileMode(0644)
+	if private {
+		dirMode, fileMode = 0700, 0600
+	}
+	if err := os.MkdirAll(dst, dirMode); err != nil {
 		return err
 	}
 	return filepath.WalkDir(src, func(current string, d os.DirEntry, walkErr error) error {
@@ -1067,16 +1095,16 @@ func copyTree(dst, src string) error {
 			return ErrOutside
 		}
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			return os.MkdirAll(target, dirMode)
 		}
 		if !info.Mode().IsRegular() {
 			return ErrOutside
 		}
-		return copyRegular(target, current)
+		return copyRegular(target, current, fileMode)
 	})
 }
 
-func copyRegular(dst, src string) error {
+func copyRegular(dst, src string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -1092,7 +1120,7 @@ func copyRegular(dst, src string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -1107,24 +1135,25 @@ func copyRegular(dst, src string) error {
 	return out.Close()
 }
 
-func randomID() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
-}
-
 func integrityCheckFile(path string) error {
 	_, err := integrityCheck(path)
 	return err
 }
 
 func copySQLite(ctx context.Context, dest *sql.DB, srcPath string) error {
+	conn, err := dest.Conn(ctx)
+	if err != nil {
+		return ErrSnapshot
+	}
+	defer conn.Close()
+	return copyOnConn(ctx, conn, srcPath, new(bool))
+}
+
+func copyOnConn(ctx context.Context, destConn *sql.Conn, srcPath string, applied *bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	src, err := sql.Open("sqlite3", srcPath+"?mode=ro")
+	src, err := sql.Open("sqlite3", readOnlyDSN(srcPath))
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSnapshot, err)
 	}
@@ -1138,11 +1167,6 @@ func copySQLite(ctx context.Context, dest *sql.DB, srcPath string) error {
 	if _, err := srcConn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
 		return fmt.Errorf("%w: %v", ErrSnapshot, err)
 	}
-	destConn, err := dest.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrSnapshot, err)
-	}
-	defer destConn.Close()
 	if _, err := destConn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
 		return fmt.Errorf("%w: %v", ErrSnapshot, err)
 	}
@@ -1174,6 +1198,9 @@ func copySQLite(ctx context.Context, dest *sql.DB, srcPath string) error {
 					return err
 				}
 				if done {
+					// SQLITE_DONE is the destination commit point. Aborting a
+					// partial backup rolls back inside sqlite3_backup_finish.
+					*applied = true
 					finished = true
 					return bk.Close()
 				}

@@ -8,3 +8,5 @@ Dockerfile
 bindata.go
 service/bindata.go
 service/assets/bindata.go
+
+**/conf/admin-setup

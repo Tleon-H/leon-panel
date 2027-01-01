@@ -8,11 +8,11 @@ import (
 type User struct {
 	BaseModel
 	Username     string `gorm:"index:;index:idx_username_password,priority:1;type:varchar(50)" json:"username" validate:"required"` // 账号
-	Password     string `gorm:"index:idx_username_password;type:varchar(32)" json:"password" validate:"required"`                   // 密码
+	Password     string `gorm:"index:idx_username_password;type:varchar(128)" json:"-" validate:"required"`                         // 密码
 	Name         string `gorm:"type:varchar(20)" json:"name"`                                                                       // 名称
 	HeadImage    string `gorm:"type:varchar(200)" json:"headImage"`                                                                 // 头像地址
-	Status       int    `gorm:"type:tinyint(1)" json:"status"`                                                                      // 状态 1.启用 2.停用 3.未激活
-	Role         int    `gorm:"type:int(11)" json:"role"`                                                                           // 角色 1.管理员 2.普通用户
+	Status       int    `gorm:"type:tinyint(1);size:1" json:"status"`                                                               // 状态 1.启用 2.停用 3.未激活
+	Role         int    `gorm:"type:int(11);size:11" json:"role"`                                                                   // 角色 1.管理员 2.普通用户
 	Mail         string `gorm:"type:varchar(50)" json:"mail"`                                                                       // 邮箱
 	ReferralCode string `gorm:"type:varchar(10)" json:"referralCode"`                                                               // 推荐码
 	Token        string `gorm:"type:varchar(32)" json:"token"`
@@ -25,13 +25,6 @@ func (m *User) GetUserInfoByUid(uid uint) (User, error) {
 	mUser := User{}
 	err := Db.Where("id=?", uid).First(&mUser).Error
 	return mUser, err
-}
-
-// 根据用户名和密码查询用户
-func (m *User) GetUserInfoByUsernameAndPassword(username, password string) (User, error) {
-	userInfo := User{}
-	err := Db.Where("username=?", username).Where("password=?", password).First(&userInfo).Error
-	return userInfo, err
 }
 
 // 根据用户名查询用户
@@ -53,12 +46,12 @@ func (m *User) GetUserInfoByMail() *User {
 // 根据token查询用户
 func (m *User) GetUserInfoByToken(userToken string) (User, error) {
 	mUser := User{}
-	err := Db.Where("token=?", userToken).First(&mUser).Error
+	err := Db.Omit("password").Where("token=?", userToken).First(&mUser).Error
 	return mUser, err
 }
 
 // 更新用户基于id
-// 支持：name,autograph,header_image,status,role,mail,token,password,username,gender
+// 支持：name,autograph,header_image,status,role,mail,token,username,gender
 func (m *User) UpdateUserInfoByUserId(user_id uint, updateInfo map[string]interface{}) error {
 	mUser := User{}
 
@@ -97,9 +90,6 @@ func (m *User) UpdateUserInfoByUserId(user_id uint, updateInfo map[string]interf
 	}
 	if v, ok := updateInfo["token"]; ok {
 		data["token"] = v
-	}
-	if v, ok := updateInfo["password"]; ok {
-		data["password"] = v
 	}
 
 	err := Db.Model(&mUser).Where("id=?", user_id).Updates(data).Error

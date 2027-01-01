@@ -6,12 +6,11 @@ import (
 	"leon-panel/api/api_v1/common/apiReturn"
 	"leon-panel/api/api_v1/common/base"
 	"leon-panel/global"
-	"leon-panel/lib/cmn"
 	"leon-panel/lib/cmn/systemSetting"
+	"leon-panel/lib/credential"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -55,14 +54,6 @@ func validUserStatus(status int) bool {
 	return status == 1 || status == 2 || status == 3
 }
 
-func isSQLiteLockErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy")
-}
-
 // lockActiveAdminsForUpdate locks all active administrator rows in deterministic ID order on row-locking
 // databases (e.g. MySQL InnoDB) so concurrent disable, demote, and delete transactions serialize before mutating.
 func lockActiveAdminsForUpdate(tx *gorm.DB) error {
@@ -94,49 +85,11 @@ func verifyAtLeastOneActiveAdmin(tx *gorm.DB) error {
 //   - On MySQL / row-locking engines, locks all active admin rows via SELECT ... FOR UPDATE before mutating
 //     so concurrent MVCC transactions cannot both observe each other's uncommitted admin rows.
 func runActiveAdminProtectedTx(db *gorm.DB, fn func(tx *gorm.DB) error) error {
-	if db.Dialector.Name() == "sqlite" {
-		return db.Connection(func(connDB *gorm.DB) error {
-			tx := connDB.Session(&gorm.Session{SkipDefaultTransaction: true})
-
-			var beginErr error
-			for attempt := 0; attempt < 20; attempt++ {
-				beginErr = tx.Exec("BEGIN IMMEDIATE").Error
-				if beginErr == nil {
-					break
-				}
-				if !isSQLiteLockErr(beginErr) {
-					return beginErr
-				}
-				time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
-			}
-			if beginErr != nil {
-				return beginErr
-			}
-
-			committed := false
-			defer func() {
-				if !committed {
-					_ = tx.Exec("ROLLBACK").Error
-				}
-			}()
-
-			if err := fn(tx); err != nil {
+	return models.UserWriteTransaction(db, func(tx *gorm.DB) error {
+		if tx.Name() != "sqlite" {
+			if err := lockActiveAdminsForUpdate(tx); err != nil {
 				return err
 			}
-			if err := verifyAtLeastOneActiveAdmin(tx); err != nil {
-				return err
-			}
-			if err := tx.Exec("COMMIT").Error; err != nil {
-				return err
-			}
-			committed = true
-			return nil
-		})
-	}
-
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := lockActiveAdminsForUpdate(tx); err != nil {
-			return err
 		}
 		if err := fn(tx); err != nil {
 			return err
@@ -147,8 +100,8 @@ func runActiveAdminProtectedTx(db *gorm.DB, fn func(tx *gorm.DB) error) error {
 
 func (a UsersApi) Create(c *gin.Context) {
 	param := userCreateReq{}
-	if err := c.ShouldBindBodyWith(&param, binding.JSON); err != nil {
-		apiReturn.ErrorParamFomat(c, err.Error())
+	if err := c.ShouldBindJSON(&param); err != nil {
+		apiReturn.ErrorByCode(c, 1400)
 		return
 	}
 
@@ -172,9 +125,14 @@ func (a UsersApi) Create(c *gin.Context) {
 		return
 	}
 
+	encoded, err := credential.NewPassword(param.Username, param.Password)
+	if err != nil {
+		apiReturn.PasswordError(c, err)
+		return
+	}
 	mUser := models.User{
 		Username:  param.Username,
-		Password:  cmn.PasswordEncryption(param.Password),
+		Password:  encoded,
 		Name:      param.Name,
 		HeadImage: param.HeadImage,
 		Status:    1,
@@ -199,7 +157,7 @@ func deleteUsersInProtectedTx(db *gorm.DB, uniqueIDs []uint) ([]string, error) {
 	var tokensToEvict []string
 	err := runActiveAdminProtectedTx(db, func(tx *gorm.DB) error {
 		var targetUsers []models.User
-		if err := tx.Where("id IN ?", uniqueIDs).Find(&targetUsers).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", uniqueIDs).Find(&targetUsers).Error; err != nil {
 			return err
 		}
 		for _, u := range targetUsers {
@@ -283,9 +241,16 @@ func (a UsersApi) Deletes(c *gin.Context) {
 }
 
 func updateUserInProtectedTx(db *gorm.DB, param userUpdateReq) (updated models.User, evictedToken string, err error) {
+	var encoded string
+	if param.Password != "" && param.Password != "-" {
+		encoded, err = credential.NewPassword(param.Username, param.Password)
+		if err != nil {
+			return
+		}
+	}
 	err = runActiveAdminProtectedTx(db, func(tx *gorm.DB) error {
 		var existing models.User
-		if findErr := tx.First(&existing, "id = ?", param.ID).Error; findErr != nil {
+		if findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ?", param.ID).Error; findErr != nil {
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				return errUsersApiNotFound
 			}
@@ -320,8 +285,8 @@ func updateUserInProtectedTx(db *gorm.DB, param userUpdateReq) (updated models.U
 		if param.HeadImage != "" {
 			updates["head_image"] = param.HeadImage
 		}
-		if param.Password != "" && param.Password != "-" {
-			updates["password"] = cmn.PasswordEncryption(param.Password)
+		if encoded != "" {
+			updates["password"] = encoded
 		}
 
 		if updErr := tx.Model(&models.User{}).Where("id = ?", existing.ID).Updates(updates).Error; updErr != nil {
@@ -339,8 +304,8 @@ func updateUserInProtectedTx(db *gorm.DB, param userUpdateReq) (updated models.U
 
 func (a UsersApi) Update(c *gin.Context) {
 	param := userUpdateReq{}
-	if err := c.ShouldBindBodyWith(&param, binding.JSON); err != nil {
-		apiReturn.ErrorParamFomat(c, err.Error())
+	if err := c.ShouldBindJSON(&param); err != nil {
+		apiReturn.ErrorByCode(c, 1400)
 		c.Abort()
 		return
 	}
@@ -366,6 +331,10 @@ func (a UsersApi) Update(c *gin.Context) {
 	}
 
 	updated, evictedToken, txErr := updateUserInProtectedTx(global.Db, param)
+	if errors.Is(txErr, credential.ErrPolicy) || errors.Is(txErr, credential.ErrBusy) {
+		apiReturn.PasswordError(c, txErr)
+		return
+	}
 	if errors.Is(txErr, errUsersApiNotFound) {
 		apiReturn.ErrorDataNotFound(c)
 		return

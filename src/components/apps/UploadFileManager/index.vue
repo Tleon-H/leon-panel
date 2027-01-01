@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { NAlert, NButton, NButtonGroup, NCard, NCheckbox, NEllipsis, NGrid, NGridItem, NImage, NImageGroup, NInput, NPagination, NSelect, NSpin, useDialog, useMessage } from 'naive-ui'
-import { computed, onMounted, ref, watch } from 'vue'
+import { NAlert, NButton, NButtonGroup, NCard, NCheckbox, NEllipsis, NGrid, NGridItem, NImageGroup, NInput, NPagination, NSelect, NSpin, useDialog, useMessage } from 'naive-ui'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { isCancel } from 'axios'
+import { homeSessionCurrent } from '@/utils/auth/homeSession'
+import { RequestFailure } from '@/utils/request/failure'
 import { deletes, getList, setPublic, updateCategory, uploadFiles } from '@/api/system/file'
 import { RoundCardModal, SvgIcon } from '@/components/common'
+import GalleryImage from '@/components/common/GalleryImage.vue'
+import { invalidateMedia, mediaRevision } from '@/hooks/useMediaSource'
 import { copyToClipboard, timeFormat } from '@/utils/cmn'
 import { displayFileCategory, fileCategories, ownFileQuery, pageAfterListChange, uploadCategoryForEntry, type FileCategory } from '@/utils/file/category'
 import { buildDeleteRequest, clearFileSelection, selectCurrentPage, selectionAfterAccountChange, selectionAfterDelete, selectionAfterQueryChange, toggleFileSelection, type FileDeleteFailure, type FileDeleteResult } from '@/utils/file/selection'
@@ -38,6 +43,29 @@ const deleteStatus = ref('')
 const selectedIds = ref<number[]>([])
 let keywordTimer: ReturnType<typeof setTimeout> | null = null
 let listSerial = 0
+let generation = 0
+let disposed = false
+const ownerId = computed(() => !authStore.sessionLocked && authStore.token ? authStore.userInfo?.id : undefined)
+
+function active(owner: number) {
+  return !disposed && owner === generation && !!ownerId.value && homeSessionCurrent()
+}
+
+function reportFailure(error: unknown, owner: number, message = 'common.failed') {
+  // The HTTP layer already reports transport failures. A locked or unmounted
+  // view must not show notices in the replacement session.
+  if (active(owner) && !isCancel(error) && !(error instanceof RequestFailure))
+    ms.error(t(message))
+}
+
+function invalidateRequests() {
+  generation++
+  listSerial++
+  if (keywordTimer)
+    clearTimeout(keywordTimer)
+  keywordTimer = null
+}
+
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / 12)))
 const categoryOptions = computed(() => fileCategories.map(value => ({
   label: t(`apps.uploadsFileManager.category.${value}`),
@@ -49,6 +77,9 @@ const filterOptions = computed(() => [
 ])
 
 async function getFileList() {
+  const owner = generation
+  if (!active(owner))
+    return
   const serial = ++listSerial
   loading.value = true
   try {
@@ -57,9 +88,14 @@ async function getFileList() {
       category: category.value,
       keyword: keyword.value,
     })
-    const { data } = await getList<Common.ListResponse<File.Info[]>>(query)
-    if (serial !== listSerial)
+    const { code, data } = await getList<Common.ListResponse<File.Info[]>>(query)
+    if (serial !== listSerial || !active(owner))
       return
+    if (code !== 0) {
+      if (code === -1)
+        ms.error(t('common.failed'))
+      return
+    }
     imageList.value = (data.list ?? []).map(item => ({
       ...item,
       category: displayFileCategory(item.category),
@@ -73,8 +109,12 @@ async function getFileList() {
       return
     }
   }
-  finally {
+  catch (error) {
     if (serial === listSerial)
+      reportFailure(error, owner)
+  }
+  finally {
+    if (serial === listSerial && active(owner))
       loading.value = false
   }
 }
@@ -107,8 +147,11 @@ function onKeywordInput() {
   page.value = 1
   if (keywordTimer)
     clearTimeout(keywordTimer)
+  listSerial++
+  const owner = generation
   keywordTimer = setTimeout(() => {
-    if (!deleting.value)
+    keywordTimer = null
+    if (active(owner) && !deleting.value)
       void getFileList()
   }, 250)
 }
@@ -147,12 +190,15 @@ async function onBatchSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  if (files.length === 0)
+  const owner = generation
+  if (!active(owner) || files.length === 0)
     return
   uploading.value = true
   batchStatus.value = ''
   try {
     const { code, data, msg } = await uploadFiles(files, uploadCategoryForEntry('other'))
+    if (!active(owner))
+      return
     if (code !== 0) {
       batchStatus.value = `${t('common.uploadFail')}${msg ? `:${msg}` : ''}`
       ms.error(batchStatus.value)
@@ -175,40 +221,55 @@ async function onBatchSelected(event: Event) {
     page.value = 1
     await getFileList()
   }
+  catch (error) {
+    reportFailure(error, owner, 'common.uploadFail')
+  }
   finally {
-    uploading.value = false
+    if (active(owner))
+      uploading.value = false
   }
 }
 
-async function togglePublic(item: File.Info) {
-  if (!isAdmin.value || !item.id)
+async function updateFile(request: () => Promise<{ code: number; msg: string }>, sharing = false) {
+  const owner = generation
+  if (!active(owner))
     return
-  const { code, msg } = await setPublic(item.id, !item.public)
-  if (code === 0) {
+  try {
+    const { code, msg } = await request()
+    if (!active(owner))
+      return
+    if (code !== 0) {
+      ms.error(`${t('common.failed')}:${msg}`)
+      return
+    }
+    if (sharing)
+      invalidateMedia()
     ms.success(t('common.success'))
     await getFileList()
   }
-  else {
-    ms.error(`${t('common.failed')}:${msg}`)
+  catch (error) {
+    reportFailure(error, owner)
   }
 }
 
-async function changeCategory(item: File.Info, value: string) {
+function togglePublic(item: File.Info) {
+  const id = item.id
+  if (isAdmin.value && id)
+    return updateFile(() => setPublic(id, !item.public), true)
+}
+
+function changeCategory(item: File.Info, value: string) {
   const next = displayFileCategory(value)
-  if (!item.id || next === item.category)
-    return
-  const { code, msg } = await updateCategory(item.id, next)
-  if (code === 0) {
-    ms.success(t('common.success'))
-    await getFileList()
-  }
-  else {
-    ms.error(`${t('common.failed')}:${msg}`)
-  }
+  const id = item.id
+  if (id && next !== item.category)
+    return updateFile(() => updateCategory(id, next))
 }
 
 async function copyImageUrl(text: string) {
+  const owner = generation
   const res = await copyToClipboard(text)
+  if (!active(owner))
+    return
   if (res)
     ms.success(t('apps.uploadsFileManager.copySuccess'))
 
@@ -226,7 +287,8 @@ function describeFailures(failed: FileDeleteFailure[], names: Map<number, string
 }
 
 function askDelete(ids: number[]) {
-  if (deleting.value || uploading.value)
+  const owner = generation
+  if (!active(owner) || deleting.value || uploading.value)
     return
   const body = buildDeleteRequest(ids, true)
   if (!body)
@@ -237,7 +299,7 @@ function askDelete(ids: number[]) {
     positiveText: t('common.confirm'),
     negativeText: t('common.cancel'),
     onPositiveClick: () => {
-      if (deleting.value)
+      if (!active(owner) || deleting.value)
         return false
       void commitDelete(body.ids)
     },
@@ -245,6 +307,7 @@ function askDelete(ids: number[]) {
 }
 
 async function commitDelete(ids: number[]) {
+  const owner = generation
   const body = buildDeleteRequest(ids, true)
   if (!body || deleting.value)
     return
@@ -255,9 +318,15 @@ async function commitDelete(ids: number[]) {
   deleteStatus.value = ''
   try {
     const { code, data, msg } = await deletes<FileDeleteResult>(body.ids)
+    if (!active(owner))
+      return
     const deleted = data?.deleted ?? []
+    if (deleted.length)
+      invalidateMedia()
     const failed = data?.failed ?? []
     await getFileList()
+    if (!active(owner))
+      return
     const visible = visibleFileIds(imageList.value)
     if (code === 0 && failed.length === 0) {
       selectedIds.value = clearFileSelection()
@@ -273,10 +342,11 @@ async function commitDelete(ids: number[]) {
     ms.error(deleteStatus.value)
   }
   catch (error) {
-    ms.error(t('common.deleteFail'))
+    reportFailure(error, owner, 'common.deleteFail')
   }
   finally {
-    deleting.value = false
+    if (active(owner))
+      deleting.value = false
   }
 }
 
@@ -286,10 +356,11 @@ function handleInfoClick(fileInfo: File.Info) {
 }
 
 function handleSetWallpaper(imgSrc: string) {
-  if (!panelStore.setWallpaperSource(imgSrc))
+  const owner = generation
+  if (!active(owner) || !panelStore.setWallpaperSource(imgSrc))
     return
   void panelStore.savePanelConfigToCloud().then((result) => {
-    if (result.stale || result.blocked)
+    if (!active(owner) || result.stale || result.blocked)
       return
     if (result.ok)
       ms.success(t('apps.baseSettings.configSaved'))
@@ -297,21 +368,30 @@ function handleSetWallpaper(imgSrc: string) {
       ms.error(t('apps.baseSettings.configFailed', { message: result.msg }))
     else
       ms.error(t('common.networkError'))
-  })
+  }).catch(error => reportFailure(error, owner))
 }
 
-watch(() => authStore.userInfo?.id, (next, previous) => {
+watch(ownerId, (next, previous) => {
+  invalidateRequests()
   selectedIds.value = selectionAfterAccountChange(previous, next, selectedIds.value)
-  if (next === previous)
-    return
+  imageList.value = []
+  total.value = 0
+  loading.value = false
+  uploading.value = false
+  deleting.value = false
+  batchStatus.value = ''
+  deleteStatus.value = ''
+  infoModalState.value = { show: false, title: '', fileInfo: null }
   page.value = 1
   keyword.value = ''
   category.value = ''
-  void getFileList()
-})
+  if (next)
+    void getFileList()
+}, { immediate: true })
 
-onMounted(() => {
-  getFileList()
+onBeforeUnmount(() => {
+  disposed = true
+  invalidateRequests()
 })
 </script>
 
@@ -387,14 +467,14 @@ onMounted(() => {
         {{ keyword || category ? $t('apps.uploadsFileManager.noMatch') : $t('apps.uploadsFileManager.nothingText') }}
       </div>
       <div v-else data-testid="own-file-list">
-        <NImageGroup>
+        <NImageGroup :key="mediaRevision">
         <NGrid cols="2 300:2 600:4 900:6 1100:9" :x-gap="5" :y-gap="5">
           <NGridItem v-for=" item, index in imageList" :key="item.id || index">
             <div class="file-card" :class="{ selected: isSelected(item.id) }" :data-filename="item.fileName" :data-public="item.public ? 'true' : 'false'" :data-selected="isSelected(item.id) ? 'true' : 'false'">
             <NCard size="small" style="border-radius: 5px;" :bordered="true">
               <template #cover>
                 <div class="card transparent-grid">
-                  <NImage :lazy="true" style="object-fit: contain;height: 100%;" :src="item.src" />
+                  <GalleryImage lazy :src="item.src" :file-name="item.fileName" />
                 </div>
               </template>
               <template #footer>
