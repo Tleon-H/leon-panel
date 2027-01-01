@@ -2,7 +2,10 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"strings"
+
+	"leon-panel/lib/cmn"
 
 	"gorm.io/gorm"
 )
@@ -39,6 +42,22 @@ type FileListQuery struct {
 	Limit    int
 	Category string
 	Keyword  string
+}
+
+// FindUploadedImage requires one live record for the full stored path, including
+// historical spellings of the same root. A file name or a reference in another
+// account's settings is never evidence of ownership.
+func FindUploadedImage(db *gorm.DB, paths []string) (File, error) {
+	var rows []File
+	err := db.Where("src IN ?", paths).Limit(2).Find(&rows).Error
+	if err != nil {
+		return File{}, err
+	}
+	// MySQL may compare case-insensitively. Never open a different file on disk.
+	if len(rows) != 1 || rows[0].UserId == 0 || !slices.Contains(paths, rows[0].Src) || cmn.ProtectedUploadPath(rows[0].Src) {
+		return File{}, gorm.ErrRecordNotFound
+	}
+	return rows[0], nil
 }
 
 // NormalizeFileCategory accepts the three stored values.
@@ -161,6 +180,9 @@ func (m *File) UpdateOwnCategory(db *gorm.DB, userID, id uint, category string) 
 	if !ok {
 		return false, ErrFileCategory
 	}
+	if ok, err := manageableUpload(db, userID, id); !ok {
+		return false, err
+	}
 	result := db.Model(&File{}).Where("user_id = ? AND id = ?", userID, id).Update("category", stored)
 	if result.Error != nil {
 		return false, result.Error
@@ -171,17 +193,18 @@ func (m *File) UpdateOwnCategory(db *gorm.DB, userID, id uint, category string) 
 // SetOwnPublic marks or unmarks a file owned by userID.
 // Another account's id changes nothing, and the stored path and owner stay the same.
 func (m *File) SetOwnPublic(db *gorm.DB, userID, id uint, public bool) (bool, error) {
-	var count int64
-	err := db.Model(&File{}).Where("user_id = ? AND id = ?", userID, id).Count(&count).Error
-	if err != nil {
+	if ok, err := manageableUpload(db, userID, id); !ok {
 		return false, err
 	}
-	if count == 0 {
-		return false, nil
-	}
-	err = db.Model(&File{}).Where("user_id = ? AND id = ?", userID, id).Update("is_public", public).Error
+	err := db.Model(&File{}).Where("user_id = ? AND id = ?", userID, id).Update("is_public", public).Error
 	if err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func manageableUpload(db *gorm.DB, userID, id uint) (bool, error) {
+	var row File
+	result := db.Select("src").Where("user_id = ? AND id = ?", userID, id).Find(&row)
+	return result.Error == nil && result.RowsAffected == 1 && !cmn.ProtectedUploadPath(row.Src), result.Error
 }

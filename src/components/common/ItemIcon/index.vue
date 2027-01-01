@@ -3,6 +3,7 @@ import { Icon, loadIcon } from '@iconify/vue'
 import { NAvatar } from 'naive-ui'
 import { computed, ref, watch, withDefaults } from 'vue'
 import SvgIcon from '../SvgIcon/index.vue'
+import { useMediaSource } from '@/hooks/useMediaSource'
 import { t } from '@/locales'
 import {
   computeDynamicVectorSize,
@@ -96,7 +97,8 @@ const remoteKey = computed(() => {
     return `image:${props.itemIcon.src || ''}`
   return `icon:${props.itemIcon?.text || ''}`
 })
-const showImage = computed(() => props.itemIcon?.itemType === 2 && phase.value !== 'fallback' && !!props.itemIcon.src)
+const { display: imageSrc, failed: imageFailed } = useMediaSource(() => props.itemIcon?.itemType === 2 ? props.itemIcon.src : '')
+const showImage = computed(() => !imageFailed.value && props.itemIcon?.itemType === 2 && phase.value !== 'fallback' && !!props.itemIcon.src)
 const showLocalIcon = computed(() => isBundledLocal.value && !!normalizedLocalIcon.value)
 const showOnlineIcon = computed(() => props.itemIcon?.itemType === 3 && !isBundledLocal.value && phase.value === 'ready' && !!props.itemIcon.text)
 
@@ -159,9 +161,10 @@ function onImgError(event: Event) {
             class="leon-icon-img-box flex justify-center items-center overflow-hidden box-border"
           >
             <img
+              v-if="imageSrc"
               :key="requestSerial"
               :data-request="requestSerial"
-              :src="itemIcon.src"
+              :src="imageSrc"
               :alt="fallbackText || letter"
               :class="isFullBleedImage ? 'w-full h-full object-cover block' : 'w-full h-full object-contain block'"
               @load="onImgLoad"

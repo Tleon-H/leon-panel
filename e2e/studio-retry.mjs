@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 
-export async function exerciseRetryQueue({ page, db, origin, record }) {
+export async function exerciseRetryQueue({ page, db, origin, record, password }) {
   const api = origin + '/api/system/moduleConfig/save'
   const name = 'module-leonStudioConfig'
   const id = key => page.getByTestId(key)
@@ -222,7 +222,7 @@ export async function exerciseRetryQueue({ page, db, origin, record }) {
   await other.getByTestId('home-open-settings').click()
   await other.locator('.leon-starter-nav-item').filter({ hasText: '切换账号' }).click()
   await other.getByTestId('account-switch-username').locator('input').fill('queue-fixture')
-  await other.getByTestId('account-switch-password').locator('input').fill('12345678')
+  await other.getByTestId('account-switch-password').locator('input').fill(password)
   await Promise.all([other.waitForEvent('domcontentloaded'), other.getByTestId('account-switch-add').click()])
   await id('home-session-locked').waitFor()
   await release(true)

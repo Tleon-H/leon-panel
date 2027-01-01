@@ -17,6 +17,7 @@ import (
 	"leon-panel/global"
 	"leon-panel/lib/cache"
 	"leon-panel/lib/cmn"
+	"leon-panel/lib/credential"
 	"leon-panel/lib/language"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
@@ -493,7 +494,6 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 
 		start := make(chan struct{})
 		results := make([]models.User, workers)
-		codes := make([]int, workers)
 		errs := make([]error, workers)
 		var wg sync.WaitGroup
 		for i := 0; i < workers; i++ {
@@ -501,7 +501,7 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				<-start
-				results[idx], codes[idx], errs[idx] = ensureLoginPersistentToken(pools[idx], tokenCache, user, user.Username, passHash)
+				results[idx], errs[idx] = commitLogin(pools[idx], tokenCache, verifiedLogin{user: user}, fmt.Sprintf("mysql-test-%d", idx), true)
 			}(i)
 		}
 		close(start)
@@ -515,8 +515,8 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 			t.Fatalf("expected 32-char persisted token, got %q", persisted.Token)
 		}
 		for i := 0; i < workers; i++ {
-			if codes[i] != 0 || errs[i] != nil {
-				t.Fatalf("worker %d failed: code=%d err=%v", i, codes[i], errs[i])
+			if errs[i] != nil {
+				t.Fatalf("worker %d failed: %v", i, errs[i])
 			}
 			if results[i].Token != persisted.Token {
 				t.Fatalf("worker %d returned mismatched token %q vs DB %q", i, results[i].Token, persisted.Token)
@@ -557,7 +557,11 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, loginCode, loginErr = ensureLoginPersistentToken(poolA, tokenCache, user, user.Username, oldHash)
+				_, loginErr = commitLogin(poolA, tokenCache, verifiedLogin{user: user}, fmt.Sprintf("mysql-reset-%d", iter), true)
+				if errors.Is(loginErr, errCredentialsChanged) {
+					loginCode = 1003
+					loginErr = nil
+				}
 			}()
 			go func() {
 				defer wg.Done()
@@ -826,3 +830,59 @@ func TestLoginConditionalTokenInstallUnderMySQLConcurrency(t *testing.T) {
 	})
 }
 
+func TestLegacySignInRechecksWarmTokenAndConcurrentConversion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change string
+		want   int
+	}{
+		{"another login migrated the hash", "migration", 0},
+		{"password changed", "password", 1003},
+		{"administrator disabled account", "disabled", 1004},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupLoginTestEnv(t)
+			const old = "historical credential"
+			user := models.User{Username: "warm-" + tc.change, Role: 2, Status: 1, Password: cmn.PasswordEncryption(old), Token: "valid-" + tc.change}
+			if err := db.Create(&user).Error; err != nil {
+				t.Fatal(err)
+			}
+			var expected string
+			loginBeforeTokenCheckHook = func(snapshot models.User) {
+				loginBeforeTokenCheckHook = nil
+				changes := map[string]any{}
+				if tc.change == "disabled" {
+					expected = user.Password
+					changes["status"] = 2
+					changes["token"] = ""
+				} else {
+					password := old
+					if tc.change == "password" {
+						password = "replacement credential"
+						changes["token"] = ""
+					}
+					var err error
+					expected, err = credential.NewPassword(snapshot.Username, password)
+					if err != nil {
+						t.Fatal(err)
+					}
+					changes["password"] = expected
+				}
+				if err := db.Model(&models.User{}).Where("id=?", snapshot.ID).Updates(changes).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := performLoginRequest(t, user.Username, old)
+			if result["code"] != float64(tc.want) {
+				t.Fatalf("login returned %v, want %d", result["code"], tc.want)
+			}
+			var stored models.User
+			if err := db.First(&stored, user.ID).Error; err != nil || stored.Password != expected {
+				t.Fatal("concurrent writer overwritten")
+			}
+			if tc.want == 0 && stored.Token != user.Token || tc.want != 0 && stored.Token != "" {
+				t.Fatal("incorrect session binding after concurrent change")
+			}
+		})
+	}
+}

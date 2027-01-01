@@ -3,6 +3,7 @@ declare namespace Login{
     interface LoginReqest{
         username:string 
         password:string
+        newPassword?:string
         vcode?:string
         remember?:boolean
     }

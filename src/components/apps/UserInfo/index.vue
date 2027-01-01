@@ -2,7 +2,8 @@
 import type { FormInst, FormRules } from 'naive-ui'
 import { isCancel } from 'axios'
 import { NButton, NCard, NDivider, NForm, NFormItem, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { validNewPasswordLength } from '@/utils/auth/password'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
 import { languageOptions } from '@/utils/defaultData'
 import type { Language } from '@/store/modules/app/helper'
@@ -35,27 +36,27 @@ const updatePasswordModalState = ref({
   },
 })
 
+watch(() => updatePasswordModalState.value.show, (show) => {
+  if (!show)
+    updatePasswordModalState.value.form = { password: '', oldPassword: '', confirmPassword: '' }
+})
+
 const updatePasswordModalFormRules: FormRules = {
   oldPassword: {
     required: true,
     trigger: 'blur',
-    min: 6,
-    max: 20,
-    message: t('adminSettingUsers.formRules.passwordLimit'),
+    message: t('settingUserInfo.oldPassword'),
   },
   password: {
     required: true,
     trigger: 'blur',
-    min: 6,
-    max: 20,
+    validator: (_, value) => validNewPasswordLength(value),
     message: t('adminSettingUsers.formRules.passwordLimit'),
   },
   confirmPassword: {
     required: true,
     trigger: 'blur',
-    min: 6,
-    max: 20,
-    message: t('adminSettingUsers.formRules.passwordLimit'),
+    message: t('settingUserInfo.confirmPassword'),
   },
 }
 
@@ -104,21 +105,24 @@ async function handleSaveInfo() {
 function handleUpdatePassword(e: MouseEvent) {
   e.preventDefault()
   formRef.value?.validate((errors) => {
-    if (errors) {
-      console.log(errors)
+    if (errors || updatePasswordModalState.value.loading)
       return
-    }
 
     if (updatePasswordModalState.value.form.password !== updatePasswordModalState.value.form.confirmPassword) {
       ms.error(t('settingUserInfo.confirmPasswordInconsistentMsg'))
       return
     }
+    const token = authStore.token
     updatePasswordModalState.value.loading = true
-    updatePassword(updatePasswordModalState.value.form.oldPassword, updatePasswordModalState.value.form.password).then(({ code, msg }) => {
-      if (code === 0) {
-        // 成功
+    updatePassword(updatePasswordModalState.value.form.oldPassword, updatePasswordModalState.value.form.password).then(({ code }) => {
+      if (code === 0 && token && homeSessionCurrent() && token === authStore.token) {
         updatePasswordModalState.value.show = false
-        ms.success(t('common.success'))
+        forgetStoredAccountToken(token)
+        userStore.resetUserInfo()
+        authStore.removeToken()
+        panelState.removeState()
+        appStore.removeToken()
+        location.reload()
       }
     }).finally(() => {
       updatePasswordModalState.value.loading = false
@@ -209,15 +213,15 @@ function handleChangeLanuage(value: Language) {
     <RoundCardModal v-model:show="updatePasswordModalState.show" size="small" preset="card" style="width: 400px" :title="$t('settingUserInfo.updatePassword')">
       <NForm ref="formRef" :model="updatePasswordModalState.form" :rules="updatePasswordModalFormRules">
         <NFormItem path="oldPassword" :label="$t('settingUserInfo.oldPassword')">
-          <NInput v-model:value="updatePasswordModalState.form.oldPassword" :maxlength="20" type="password" :placeholder="$t('settingUserInfo.oldPassword')" />
+          <NInput v-model:value="updatePasswordModalState.form.oldPassword" :input-props="{ autocomplete: 'current-password' }" type="password" :placeholder="$t('settingUserInfo.oldPassword')" />
         </NFormItem>
 
-        <NFormItem path="password" :label="$t('settingUserInfo.newPassword')">
-          <NInput v-model:value="updatePasswordModalState.form.password" :maxlength="20" type="password" :placeholder="$t('settingUserInfo.newPassword')" />
+        <NFormItem path="password" :label="$t('settingUserInfo.newPassword')" :feedback="$t('adminSettingUsers.formRules.passwordLimit')">
+          <NInput v-model:value="updatePasswordModalState.form.password" :input-props="{ autocomplete: 'new-password' }" type="password" :placeholder="$t('settingUserInfo.newPassword')" />
         </NFormItem>
 
         <NFormItem path="confirmPassword" :label="$t('settingUserInfo.confirmPassword')">
-          <NInput v-model:value="updatePasswordModalState.form.confirmPassword" :maxlength="20" type="password" :placeholder="$t('settingUserInfo.confirmPassword')" />
+          <NInput v-model:value="updatePasswordModalState.form.confirmPassword" :input-props="{ autocomplete: 'new-password' }" type="password" :placeholder="$t('settingUserInfo.confirmPassword')" />
         </NFormItem>
       </NForm>
 

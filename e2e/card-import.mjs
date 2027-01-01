@@ -2,7 +2,8 @@
 // instance. The second batch is rejected, then a committed response is lost.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { resolve, sep } from 'node:path'
 
@@ -35,12 +36,15 @@ const groups = [51, 2].map((count, group) => ({
 const config = { version: 1, appName: 'Leon-Panel-Config', exportTime: '', appVersion: '0.7.0', icons: groups }
 config.md5 = createHash('md5').update(JSON.stringify(config)).digest('hex')
 
-const browser = await chromium.launch({
-  executablePath: CHROME_PATH,
-  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
-})
+const work = mkdtempSync(resolve(tmpdir(), 'card-import-'))
+let context
 try {
-  const context = await browser.newContext({ serviceWorkers: 'block', locale: 'zh-CN' })
+  context = await chromium.launchPersistentContext(resolve(work, 'profile'), {
+    executablePath: CHROME_PATH,
+    downloadsPath: resolve(work, 'downloads'),
+    args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    serviceWorkers: 'block', locale: 'zh-CN',
+  })
   const page = await context.newPage()
   page.setDefaultTimeout(7000)
   const errors = []
@@ -96,14 +100,15 @@ try {
     if (pathname === '/api/panel/userConfig/get')
       data = { panel: { layoutMode: 'standard', systemMonitorShow: false } }
     if (pathname === '/api/about')
-      data = { versionName: '0.7.8', versionCode: 1 }
+      data = { versionName: '0.7.9', versionCode: 1 }
     return route.fulfill({ json: { code: 0, msg: 'OK', data } })
   })
 
   if (BASE_URL) {
     await page.goto(`${origin}/#/login`)
     await page.getByPlaceholder('账号').fill(process.env.E2E_USERNAME || 'admin@leon.local')
-    await page.getByPlaceholder('密码').fill(process.env.E2E_PASSWORD || '12345678')
+    assert.ok(process.env.E2E_PASSWORD, 'Set the synthetic E2E_PASSWORD')
+    await page.getByPlaceholder('密码').fill(process.env.E2E_PASSWORD)
     await page.locator('.login-submit').click()
   }
   else {
@@ -146,5 +151,7 @@ try {
   console.log(BASE_URL ? 'Local server' : 'Simulated API', '2 groups, 53 saved cards after retry and lost response, no duplicates')
 }
 finally {
-  await browser.close()
+  await context?.close()
+  rmSync(work, { recursive: true, force: true })
+  assert(!existsSync(work))
 }

@@ -229,7 +229,8 @@ func AssetsTakeFileToPath(assetsPath, targetPath string) error {
 	return os.WriteFile(targetPath, bytes, 0666)
 }
 
-// 密码加密
+// PasswordEncryption reproduces the pre-0.7.9 digest for verification and test fixtures only.
+// Deprecated: never use this function to store new credentials.
 func PasswordEncryption(password string) string {
 	return Md5(Md5(Md5(password)))
 }

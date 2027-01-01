@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { NAlert, NButton, NButtonGroup, NCard, NEllipsis, NGrid, NGridItem, NImage, NImageGroup, NInput, NPagination, useMessage } from 'naive-ui'
+import { NAlert, NButton, NButtonGroup, NCard, NEllipsis, NGrid, NGridItem, NImageGroup, NInput, NPagination, useMessage } from 'naive-ui'
 import { computed, onMounted, ref } from 'vue'
 import { getList } from '@/api/system/file'
 import { SvgIcon } from '@/components/common'
+import GalleryImage from '@/components/common/GalleryImage.vue'
+import { mediaRevision } from '@/hooks/useMediaSource'
 import { copyToClipboard } from '@/utils/cmn'
 import { displayFileCategory, fileCategories, ownFileQuery, pageAfterListChange, type FileCategory } from '@/utils/file/category'
 import { t } from '@/locales'
@@ -130,14 +132,14 @@ onMounted(() => {
     <div v-if="images.length === 0 && !loading" class="own-empty">
       {{ keyword || category ? $t('apps.uploadsFileManager.noMatch') : $t('apps.ownGallery.empty') }}
     </div>
-    <NImageGroup v-else>
+    <NImageGroup v-else :key="mediaRevision">
       <NGrid class="mt-2" cols="2 300:2 600:4 900:6" :x-gap="5" :y-gap="5">
         <NGridItem v-for="item in images" :key="item.id">
           <div class="own-card" :data-filename="item.fileName">
             <NCard size="small" :bordered="true">
               <template #cover>
                 <div class="own-preview">
-                  <NImage style="object-fit: contain;height: 100%;" :src="item.src" />
+                  <GalleryImage :src="item.src" :file-name="item.fileName" />
                 </div>
               </template>
               <template #footer>

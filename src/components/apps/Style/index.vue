@@ -17,6 +17,7 @@ import {
 import StudioSaveStatus from '../LeonStudio/StudioSaveStatus.vue'
 import AppearanceRange from './AppearanceRange.vue'
 import PageLayout from './PageLayout.vue'
+import { useMediaSource } from '@/hooks/useMediaSource'
 import { type TextSize, textSizes } from '@/store/modules/app/textSize'
 import { DARK_START_HOUR, LIGHT_START_HOUR } from '@/utils/panel/themeSchedule'
 import { SvgIcon } from '@/components/common'
@@ -267,12 +268,13 @@ watch(activeSection, () => {
   styleScrollEdge.refresh()
 }, { flush: 'post' })
 
+const { display: sandboxWallpaper } = useMediaSource(() => activeHomepageTheme.value.wallpaperSrc.trim())
 const sandboxCanvasStyle = computed(() => {
-  const bgSrc = activeHomepageTheme.value.wallpaperSrc.trim()
+  const bgSrc = sandboxWallpaper.value
   return {
     ...activeHomepageTheme.value.cssVars,
     backgroundColor: activeHomepageTheme.value.canvasFallback,
-    backgroundImage: bgSrc ? `url("${bgSrc}")` : 'none',
+    backgroundImage: bgSrc ? `url(${JSON.stringify(bgSrc)})` : 'none',
     backgroundSize: 'cover',
     backgroundPosition: 'center',
   }

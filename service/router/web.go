@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"leon-panel/global"
-	"leon-panel/lib/cmn"
 	"leon-panel/router/openness"
 	"leon-panel/router/panel"
 	"leon-panel/router/system"
@@ -307,6 +306,9 @@ func staticGzipMiddleware() gin.HandlerFunc {
 func uploadSecurityHeadersMiddleware(c *gin.Context) {
 	c.Header("Content-Security-Policy", UploadContentSecurityPolicy)
 	c.Header("X-Content-Type-Options", UploadContentTypeOptions)
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	c.Header("Referrer-Policy", "no-referrer")
 	c.Next()
 }
 
@@ -365,9 +367,10 @@ func serveIndexHandler(webPath string) gin.HandlerFunc {
 	}
 }
 
-// NewEngine 组装接口、静态文件和前端入口。上传目录按统一的公开 URL 前缀挂载，并兼容历史旧前缀，均附加安全响应头。
+// NewEngine 组装接口、静态文件和前端入口。上传资源的所有前缀共用同一读取授权。
 func NewEngine(webPath, sourcePath string) *gin.Engine {
 	engine := gin.Default()
+	engine.Use(restoreAdmission)
 	rootRouter := engine.Group("/")
 	routerGroup := rootRouter.Group("api")
 
@@ -380,10 +383,10 @@ func NewEngine(webPath, sourcePath string) *gin.Engine {
 	rootGroup.GET("/", indexHandler)
 	rootGroup.HEAD("/", indexHandler)
 
-	assetsGroup := engine.Group("/", staticGzipMiddleware(), staticCacheControlMiddleware(assetCacheControlForPath))
+	assetsGroup := engine.Group("/", preventUploadAlias(webPath+"/assets", sourcePath), staticGzipMiddleware(), staticCacheControlMiddleware(assetCacheControlForPath))
 	assetsGroup.Static("/assets", webPath+"/assets")
 
-	customGroup := engine.Group("/", staticGzipMiddleware())
+	customGroup := engine.Group("/", preventUploadAlias(webPath+"/custom", sourcePath), staticGzipMiddleware())
 	customGroup.Static("/custom", webPath+"/custom")
 
 	svgGroup := engine.Group("/", staticGzipMiddleware())
@@ -395,10 +398,7 @@ func NewEngine(webPath, sourcePath string) *gin.Engine {
 	engine.StaticFile("/pwa-192x192.png", webPath+"/pwa-192x192.png")
 	engine.StaticFile("/pwa-512x512.png", webPath+"/pwa-512x512.png")
 
-	for _, prefix := range cmn.UploadRoutePrefixes(sourcePath) {
-		uploadsGroup := engine.Group(prefix, uploadSecurityHeadersMiddleware)
-		uploadsGroup.Static("/", sourcePath)
-	}
+	registerUploadRoutes(engine, sourcePath)
 
 	for _, route := range hashFrontendRoutes {
 		registerHashEntry(engine, route)

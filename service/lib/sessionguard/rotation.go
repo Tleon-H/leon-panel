@@ -845,6 +845,16 @@ func (g *TokenGuard) ResolveTokenUser(
 			g.EvictSessionMapping(userTokenCache, cUserTokenCache, cToken, bToken)
 			return models.User{}, TokenResolveInvalid, nil
 		}
+		// A CLI reset or another process can clear the account token without
+		// touching this process's cache. Verify hot entries before authorizing.
+		current, err := loadFromDB(bToken)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return models.User{}, TokenResolveTransientError, err
+		}
+		if err != nil || !IsActiveTokenUser(current) || current.ID != cached.ID || current.Token != bToken {
+			g.EvictSessionMapping(userTokenCache, cUserTokenCache, cToken, bToken)
+			return models.User{}, TokenResolveInvalid, nil
+		}
 		checkNow := time.Now()
 		g.mu.Lock()
 		localRevoked := g.isRevokedLocked(bToken, checkNow) || (cToken != "" && g.isCTokenRevokedLocked(cToken, checkNow))
@@ -855,7 +865,7 @@ func (g *TokenGuard) ResolveTokenUser(
 			}
 			return models.User{}, TokenResolveInvalid, nil
 		}
-		return cached, TokenResolveActive, nil
+		return current, TokenResolveActive, nil
 	}
 
 	info, err := loadFromDB(bToken)

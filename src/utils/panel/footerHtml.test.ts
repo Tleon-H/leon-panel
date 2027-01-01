@@ -112,3 +112,12 @@ test('resolveSafeFooterHtml skips custom footer rendering in /?safe=1 and #/?saf
     '<div><a href="https://example.com" target="_blank" rel="noopener noreferrer">Footer</a></div>',
   )
 })
+
+test('only retained footer images can be public references', () => {
+  const image = '<img src="/uploads/pic.png">'
+  for (const tag of ['script', 'style', 'iframe', 'object', 'embed', 'applet', 'noscript', 'template', 'textarea', 'title', 'xmp', 'svg', 'math', 'head'])
+    assert.equal(sanitizeFooterHtml(`<${tag}>${image}</${tag}>`), '')
+  for (const raw of ['<img src="&sol;uploads/pic.png">', '<img src="/uploads/pic.png?q=one　two">', '🍋'.repeat(8192) + image])
+    assert.doesNotMatch(sanitizeFooterHtml(raw), /src=/)
+  assert.equal(sanitizeFooterHtml(`<template>${image}</template><div>${image}</div>`), `<div>${image}</div>`)
+})

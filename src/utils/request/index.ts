@@ -2,7 +2,7 @@ import type { AxiosProgressEvent, AxiosResponse, GenericAbortSignal } from 'axio
 import { CanceledError } from 'axios'
 import request from './axios'
 import { apiRespErrMsg, message } from './apiMessage'
-import { asRequestFailure } from './failure'
+import { asRequestFailure, isBackupVerificationRefusal } from './failure'
 import { staleSessionResponse } from './sessionExpiry'
 import { prepareHttpRequest } from './payload'
 import { t } from '@/locales'
@@ -10,6 +10,7 @@ import { useAppStore, useAuthStore } from '@/store'
 import { router } from '@/router'
 import { forgetStoredAccountToken } from '@/utils/account/storage'
 import { getHomeSession } from '@/utils/auth/homeSession'
+import { loginRetrySeconds } from '@/utils/auth/password'
 
 let loginMessageShow = false
 export interface HttpOption {
@@ -79,6 +80,15 @@ function http<T = any>(
       return res.data
     }
 
+    if (url === '/login' && res.data.code === 1008)
+      return res.data
+
+    if (url === '/login' && res.data.code === -1) {
+      const seconds = loginRetrySeconds(res.headers['retry-after'])
+      message.warning(seconds ? t('login.retryAfter', { seconds }) : t('login.retry'))
+      return res.data
+    }
+
     if (res.data.code === -1) {
       // message.warning(res.data.msg)
       // router.push({ path: '/login' })
@@ -96,10 +106,12 @@ function http<T = any>(
     if (session && !session.current())
       throw new CanceledError('Home session changed')
     afterRequest?.()
-    message.error(t('common.networkError'), {
-      duration: 50000,
-      closable: true,
-    })
+    if (!isBackupVerificationRefusal(url, error)) {
+      message.error(t('common.networkError'), {
+        duration: 50000,
+        closable: true,
+      })
+    }
     throw asRequestFailure(error)
   }
 

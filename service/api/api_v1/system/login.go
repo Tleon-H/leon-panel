@@ -8,14 +8,17 @@ import (
 	"leon-panel/global"
 	"leon-panel/lib/cache"
 	"leon-panel/lib/cmn"
-	"leon-panel/lib/cmn/systemSetting"
+	"leon-panel/lib/credential"
+	"leon-panel/lib/loginguard"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const maxLoginTokenAttempts = 16
@@ -29,131 +32,200 @@ var (
 	loginBeforeTokenUpdateHook func(info models.User)
 )
 
-func ensureLoginPersistentToken(
-	db *gorm.DB,
-	userTokenCache cache.Cacher[models.User],
-	info models.User,
-	username string,
-	encryptedPassword string,
-) (models.User, int, error) {
-	if db == nil {
-		return models.User{}, 0, errors.New("database is not initialized")
-	}
+type LoginApi struct{}
 
+type LoginLoginVerify struct {
+	Username    string `json:"username" validate:"required"`
+	Password    string `json:"password" validate:"required"`
+	NewPassword string `json:"newPassword"`
+	VCode       string `json:"vcode" validate:"max=6"`
+	Email       string `json:"email"`
+	Remember    bool   `json:"remember"`
+}
+
+type verifiedLogin struct {
+	user        models.User
+	replacement string
+	setup       bool
+}
+
+var (
+	errCredentialsChanged = errors.New("credentials changed")
+	errAccountDisabled    = errors.New("account disabled")
+	errTemporarySession   = errors.New("The sign-in instance is temporarily unavailable. Please retry.")
+)
+
+// The old username index was not unique. Check candidates in ID order, the
+// same order as the old username + digest lookup, without loading them all.
+func verifyLogin(db *gorm.DB, param LoginLoginVerify) (verifiedLogin, int, error) {
+	var after uint
+	for {
+		var u models.User
+		err := db.Where("username = ? AND id > ?", param.Username, after).First(&u).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return verifiedLogin{}, 1003, nil
+		}
+		if err != nil {
+			return verifiedLogin{}, 0, err
+		}
+		after = u.ID
+		setup := u.Role == 1 && credential.VerifySetup(u.Password, param.Password, time.Now())
+		var replacement string
+		if !setup {
+			valid, upgrade, verifyErr := credential.VerifyLogin(u.Password, param.Password)
+			if verifyErr != nil {
+				return verifiedLogin{}, 0, verifyErr
+			}
+			if !valid {
+				continue
+			}
+			replacement = upgrade
+		}
+		if !sessionguard.IsActiveUser(u) {
+			return verifiedLogin{}, 1004, nil
+		}
+		if setup {
+			if param.NewPassword == "" {
+				return verifiedLogin{}, 1008, nil
+			}
+			if param.NewPassword == param.Password {
+				return verifiedLogin{}, 1009, nil
+			}
+			replacement, err = credential.NewPassword(u.Username, param.NewPassword)
+			if err != nil {
+				return verifiedLogin{}, 0, err
+			}
+		} else if param.NewPassword != "" {
+			return verifiedLogin{}, 1003, nil
+		}
+		return verifiedLogin{u, replacement, setup}, 0, nil
+	}
+}
+
+func allocateLoginToken(tx *gorm.DB) (string, error) {
+	for range maxLoginTokenAttempts {
+		candidate, err := cmn.BuildCryptoRandToken(32)
+		if err != nil {
+			return "", errLoginTokenGenerationFailed
+		}
+		var matches int64
+		if err := tx.Model(&models.User{}).Where("token = ?", candidate).Count(&matches).Error; err != nil {
+			return "", err
+		}
+		if matches == 0 {
+			return candidate, nil
+		}
+	}
+	return "", errLoginTokenGenerationExhausted
+}
+
+// No expensive password work under the write lock. Recheck the exact credential
+// and active state even if the user already has an apparently usable token.
+// A failed session insert or unavailable issuing boot must not consume a setup
+// code or migrate a legacy hash.
+func commitLogin(db *gorm.DB, userTokenCache cache.Cacher[models.User], verified verifiedLogin, cToken string, remember bool) (models.User, error) {
+	info := verified.user
 	if loginBeforeTokenCheckHook != nil {
 		loginBeforeTokenCheckHook(info)
 	}
-
-	if info.Token != "" && !sessionguard.IsTokenRevoked(userTokenCache, info.Token) {
-		return info, 0, nil
+	if loginBeforeTokenUpdateHook != nil && (info.Token == "" || sessionguard.IsTokenRevoked(userTokenCache, info.Token)) {
+		loginBeforeTokenUpdateHook(info)
 	}
 
-	for attempt := 0; attempt < maxLoginTokenAttempts; attempt++ {
-		// Revalidate credentials and active state before replacing an empty or revoked token.
-		var current models.User
-		if err := db.Where("id = ? AND username = ? AND password = ?", info.ID, username, encryptedPassword).First(&current).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return models.User{}, 1003, nil
-			}
-			return models.User{}, 0, err
+	var current models.User
+	mappingWritten := false
+	err := models.UserWriteTransaction(db, func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, info.ID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errCredentialsChanged
+		}
+		if err != nil {
+			return err
+		}
+		if current.Username != info.Username || current.Password != info.Password {
+			return errCredentialsChanged
 		}
 		if !sessionguard.IsActiveUser(current) {
-			return models.User{}, 1004, nil
+			return errAccountDisabled
 		}
-		if current.Token != "" && !sessionguard.IsTokenRevoked(userTokenCache, current.Token) {
-			return current, 0, nil
-		}
-
-		candidate, randErr := cmn.BuildCryptoRandToken(32)
-		if randErr != nil {
-			return models.User{}, 0, errLoginTokenGenerationFailed
-		}
-
-		var existing models.User
-		lookupErr := db.Where("token = ?", candidate).First(&existing).Error
-		if lookupErr == nil {
-			continue
-		}
-		if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			return models.User{}, 0, lookupErr
+		if verified.setup {
+			if current.Role != 1 || current.Token != "" || credential.SetupExpired(current.Password, time.Now()) {
+				return errCredentialsChanged
+			}
+			if err := models.DeleteUserSessionsByUserIDs(tx, info.ID); err != nil {
+				return err
+			}
 		}
 
-		if attempt == 0 && loginBeforeTokenUpdateHook != nil {
-			loginBeforeTokenUpdateHook(current)
+		updates := map[string]any{}
+		if verified.replacement != "" {
+			updates["password"] = verified.replacement
 		}
-
-		res := db.Model(&models.User{}).
-			Where("id = ? AND username = ? AND password = ? AND status = ? AND token = ?",
-				info.ID, username, encryptedPassword, 1, current.Token).
-			Update("token", candidate)
-		if res.Error != nil {
-			return models.User{}, 0, res.Error
+		if current.Token == "" || sessionguard.IsTokenRevoked(userTokenCache, current.Token) {
+			token, err := allocateLoginToken(tx)
+			if err != nil {
+				return err
+			}
+			current.Token = token
+			updates["token"] = token
 		}
-		if res.RowsAffected == 1 {
-			current.Token = candidate
-			return current, 0, nil
+		if len(updates) > 0 {
+			result := tx.Model(&models.User{}).Where("id = ? AND status = 1 AND password = ?", info.ID, info.Password).UpdateColumns(updates)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errCredentialsChanged
+			}
 		}
-		// Another writer updated the user row between revalidation and conditional update;
-		// loop around to re-check credentials, status, and whether a valid token was installed.
+		current.Password = ""
+		if remember {
+			return models.CreateUserSession(tx, &models.UserSession{
+				TokenHash: models.HashSessionToken(cToken), UserID: current.ID, BToken: current.Token, RememberMe: true,
+				ExpiresAt: models.NormalizeSessionExpiry(time.Now().Add(sessionguard.RememberSessionTTL)),
+			})
+		}
+		global.CUserToken.Set(cToken, current.Token, sessionguard.SessionDefaultTTL)
+		mappingWritten = true
+		if global.CUserToken.IsShared() {
+			binding, ok, err := global.CUserToken.GetErr(cToken)
+			if err != nil || !ok || binding != current.Token || !sessionguard.CanIssueSharedEphemeralToken(global.CUserToken, cToken) {
+				return errTemporarySession
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if mappingWritten {
+			global.CUserToken.Delete(cToken)
+		}
+		return models.User{}, err
 	}
-
-	return models.User{}, 0, errLoginTokenGenerationExhausted
+	if verified.setup {
+		if err := credential.RemoveSetup(info.Password); err != nil && global.Logger != nil {
+			global.Logger.Warn("Remove consumed setup file from conf/admin-setup")
+		}
+	}
+	return current, nil
 }
 
-type LoginApi struct {
-}
-
-// 登录输入验证
-type LoginLoginVerify struct {
-	Username string `json:"username" validate:"required"`
-	Password string `json:"password" validate:"required,max=50"`
-	VCode    string `json:"vcode" validate:"max=6"`
-	Email    string `json:"email"`
-	Remember bool   `json:"remember"`
-}
-
-// @Summary 登录账号
-// @Accept application/json
-// @Produce application/json
-// @Param LoginLoginVerify body LoginLoginVerify true "登陆验证信息"
-// @Tags user
-// @Router /login [post]
 func (l LoginApi) Login(c *gin.Context) {
-	param := LoginLoginVerify{}
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var param LoginLoginVerify
 	if err := c.ShouldBindJSON(&param); err != nil {
-		apiReturn.ErrorParamFomat(c, err.Error())
+		apiReturn.ErrorByCode(c, 1400)
 		return
 	}
-
-	if errMsg, err := base.ValidateInputStruct(param); err != nil {
-		apiReturn.ErrorParamFomat(c, errMsg)
-		return
-	}
-
-	if global.SystemSetting != nil {
-		settings := systemSetting.ApplicationSetting{}
-		_ = global.SystemSetting.GetValueByInterface("system_application", &settings)
-	}
-
-	mUser := models.User{}
-	var (
-		err  error
-		info models.User
-	)
 	param.Username = strings.TrimSpace(param.Username)
-	encryptedPassword := cmn.PasswordEncryption(param.Password)
-	if info, err = mUser.GetUserInfoByUsernameAndPassword(param.Username, encryptedPassword); err != nil {
-		if err == gorm.ErrRecordNotFound {
-			apiReturn.ErrorByCode(c, 1003)
-			return
-		}
-		apiReturn.Error(c, err.Error())
+	attempt, ok := loginguard.Begin(c, param.Username)
+	if !ok {
 		return
 	}
-
-	// 停用或未激活
-	if info.Status != 1 {
-		apiReturn.ErrorByCode(c, 1004)
+	defer attempt.Close()
+	if _, err := base.ValidateInputStruct(param); err != nil {
+		attempt.Fail()
+		apiReturn.ErrorByCode(c, 1003)
 		return
 	}
 
@@ -161,63 +233,68 @@ func (l LoginApi) Login(c *gin.Context) {
 	if db == nil {
 		db = global.Db
 	}
-	resolvedInfo, errCode, tokenErr := ensureLoginPersistentToken(db, global.UserToken, info, param.Username, encryptedPassword)
-	if errCode != 0 {
-		apiReturn.ErrorByCode(c, errCode)
+	if db == nil || global.CUserToken == nil || global.UserToken == nil {
+		apiReturn.ErrorByCode(c, 1200)
 		return
 	}
-	if tokenErr != nil {
-		if errors.Is(tokenErr, errLoginTokenGenerationFailed) || errors.Is(tokenErr, errLoginTokenGenerationExhausted) {
-			apiReturn.Error(c, tokenErr.Error())
-			return
+	verified, code, err := verifyLogin(db, param)
+	if err != nil {
+		apiReturn.PasswordError(c, err)
+		return
+	}
+	if code != 0 {
+		if code == 1003 || code == 1004 {
+			attempt.Fail()
 		}
-		apiReturn.ErrorDatabase(c, tokenErr.Error())
+		apiReturn.ErrorByCode(c, code)
 		return
 	}
-	info = resolvedInfo
-	bToken := info.Token
 
-	var (
-		cToken  string
-		randErr error
-	)
+	var cToken string
 	if param.Remember {
-		cToken, randErr = sessionguard.BuildRememberToken()
+		cToken, err = sessionguard.BuildRememberToken()
 	} else {
-		cToken, randErr = sessionguard.BuildEphemeralToken()
+		cToken, err = sessionguard.BuildEphemeralToken()
 	}
-	if randErr != nil {
+	if err != nil {
 		apiReturn.Error(c, errLoginTokenGenerationFailed.Error())
 		return
 	}
 
-	if param.Remember {
-		session := &models.UserSession{
-			TokenHash:  models.HashSessionToken(cToken),
-			UserID:     info.ID,
-			BToken:     bToken,
-			RememberMe: true,
-			ExpiresAt:  models.NormalizeSessionExpiry(time.Now().Add(sessionguard.RememberSessionTTL)),
-		}
-		if err := models.CreateUserSession(db, session); err != nil {
-			apiReturn.ErrorDatabase(c, err.Error())
+	info, err := commitLogin(db, global.UserToken, verified, cToken, param.Remember)
+	// Another successful legacy login may have upgraded this same row while
+	// we hashed. Reverify the plaintext against the new digest outside the lock.
+	if errors.Is(err, errCredentialsChanged) && !verified.setup && verified.replacement != "" {
+		retry, retryCode, retryErr := verifyLogin(db, param)
+		if retryErr != nil {
+			apiReturn.PasswordError(c, retryErr)
 			return
 		}
-		// A v0.4.1 peer can authorize any mapping in the shared hash, but
-		// cannot revoke a persisted session. Keep remembered tokens out of it.
-		if !global.CUserToken.IsShared() {
-			global.CUserToken.Set(cToken, bToken, sessionguard.SessionCacheMaxTTL)
-		}
-	} else {
-		global.CUserToken.Set(cToken, bToken, sessionguard.SessionDefaultTTL)
-		// Confirm this boot is registered and still current after setting the session's expiry.
-		if global.CUserToken.IsShared() && !sessionguard.CanIssueSharedEphemeralToken(global.CUserToken, cToken) {
-			apiReturn.Error(c, "The sign-in instance is temporarily unavailable. Please retry.")
-			return
+		if retryCode == 0 && retry.user.ID == verified.user.ID && retry.replacement == "" {
+			info, err = commitLogin(db, global.UserToken, retry, cToken, param.Remember)
 		}
 	}
-
+	if err != nil {
+		switch {
+		case errors.Is(err, errCredentialsChanged):
+			attempt.Fail()
+			apiReturn.ErrorByCode(c, 1003)
+		case errors.Is(err, errAccountDisabled):
+			attempt.Fail()
+			apiReturn.ErrorByCode(c, 1004)
+		case errors.Is(err, errTemporarySession):
+			apiReturn.Error(c, errTemporarySession.Error())
+		default:
+			apiReturn.ErrorByCode(c, 1200)
+		}
+		return
+	}
+	// Keep persistent tokens out of a mixed-version shared cache.
+	if param.Remember && !global.CUserToken.IsShared() {
+		global.CUserToken.Set(cToken, info.Token, sessionguard.SessionCacheMaxTTL)
+	}
 	c.Set("userInfo", info)
+	attempt.Success(info.ID, cToken)
 	apiReturn.SuccessData(c, systemApiStructs.ToLoginSuccessResp(info, cToken))
 }
 

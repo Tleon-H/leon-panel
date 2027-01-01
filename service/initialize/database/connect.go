@@ -2,17 +2,15 @@ package database
 
 import (
 	"io"
+	"leon-panel/lib/cmn"
+	"leon-panel/models"
 	"log"
 	"os"
 	"path"
-	"leon-panel/lib/cmn"
-	"leon-panel/models"
 	"time"
 
 	"gorm.io/driver/mysql"
-	_ "gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
-	_ "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
@@ -59,7 +57,13 @@ func (d *MySQLConfig) Connect() (db *gorm.DB, err error) {
 		},
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
-	sqlDb, _ := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	sqlDb, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
 	sqlDb.SetMaxIdleConns(10)  // SetMaxIdleConns 设置空闲连接池中连接的最大数量
 	sqlDb.SetMaxOpenConns(100) // SetMaxOpenConns 设置打开数据库连接的最大数量。
 	wait_timeout := d.WaitTimeout
@@ -119,6 +123,9 @@ func CreateDatabase(driver string, db *gorm.DB) error {
 		db = db.Set("gorm:table_options", "ENGINE=InnoDB")
 	}
 
+	if err := models.EnsureUserPasswordCapacity(db); err != nil {
+		return err
+	}
 	// 创建数据表
 	err := db.AutoMigrate(
 		&models.User{},
@@ -135,27 +142,4 @@ func CreateDatabase(driver string, db *gorm.DB) error {
 	}
 	// 进程启动时给已经打开的旧库补上可空列。覆盖恢复会先改临时库，不把补列留到重启。
 	return models.EnsureItemIconGroupIconStyle(db)
-}
-
-// 初始化一个用户,一个用户都没有的时候创建一个
-func NotFoundAndCreateUser(db *gorm.DB) error {
-	fUser := models.User{}
-	if err := db.First(&fUser).Error; err != nil {
-		if err != gorm.ErrRecordNotFound {
-			return err
-		}
-		username := "admin@leon.local"
-		fUser.Mail = username
-		fUser.Username = username
-		fUser.Name = username
-		fUser.Status = 1
-		fUser.Role = 1
-		fUser.Password = cmn.PasswordEncryption("12345678")
-
-		if errCreate := db.Create(&fUser).Error; errCreate != nil {
-			return errCreate
-		}
-	}
-
-	return nil
 }

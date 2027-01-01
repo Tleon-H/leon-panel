@@ -27,11 +27,12 @@ const (
 )
 
 var (
-	ErrNotSQLite  = errors.New("mysql is not exported")
-	ErrOutside    = errors.New("path is outside the application directory")
-	ErrSnapshot   = errors.New("sqlite snapshot failed")
-	ErrLimit      = errors.New("backup limit exceeded")
-	ErrIncomplete = errors.New("required backup file is missing")
+	ErrSetupOverlap = errors.New("backup path overlaps administrator setup")
+	ErrNotSQLite    = errors.New("mysql is not exported")
+	ErrOutside      = errors.New("path is outside the application directory")
+	ErrSnapshot     = errors.New("sqlite snapshot failed")
+	ErrLimit        = errors.New("backup limit exceeded")
+	ErrIncomplete   = errors.New("required backup file is missing")
 )
 
 var gate sync.Mutex
@@ -121,7 +122,14 @@ func Build(ctx context.Context, opt Options) (*Result, error) {
 	if err != nil {
 		return nil, ErrOutside
 	}
+	if err := checkSetupPaths(base, opt.UploadsPath, opt.CustomDir, opt.ConfFile, opt.SQLitePath); err != nil {
+		return nil, err
+	}
 	roots, err := resolveRoots(base, opt)
+	if err != nil {
+		return nil, err
+	}
+	privateFiles, err := setupFileMetadata(base)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +155,9 @@ func Build(ctx context.Context, opt Options) (*Result, error) {
 			_ = os.RemoveAll(dir)
 		}
 	}()
+	if err := checkSetupPaths(base, dir); err != nil {
+		return nil, err
+	}
 	if err := rejectTempOverlap(dir, roots); err != nil {
 		return nil, err
 	}
@@ -169,7 +180,7 @@ func Build(ctx context.Context, opt Options) (*Result, error) {
 	maxFiles, maxBytes := limits(opt)
 	files := make([]FileEntry, 0, 16)
 	skipped := make([]Skipped, 0)
-	budget := &byteBudget{files: maxFiles, bytes: maxBytes}
+	budget := &byteBudget{files: maxFiles, bytes: maxBytes, privateFiles: privateFiles}
 	liveDB := liveDatabasePaths(base, opt.SQLitePath)
 
 	entry, err := addRegularFile(zw, snapPath, snapshotName, budget)
@@ -295,6 +306,11 @@ func Build(ctx context.Context, opt Options) (*Result, error) {
 		_ = zipFile.Close()
 		return nil, err
 	}
+	if len(encoded) > manifestLimit {
+		_ = zw.Close()
+		_ = zipFile.Close()
+		return nil, ErrLimit
+	}
 	writer, err := zw.CreateHeader(&zip.FileHeader{Name: "manifest.json", Method: zip.Deflate, Flags: 0x800})
 	if err != nil {
 		_ = zw.Close()
@@ -313,6 +329,11 @@ func Build(ctx context.Context, opt Options) (*Result, error) {
 	if err := zipFile.Close(); err != nil {
 		return nil, err
 	}
+	if stat, err := os.Stat(zipPath); err != nil {
+		return nil, err
+	} else if stat.Size() > defaultMaxBytes {
+		return nil, ErrLimit
+	}
 	success = true
 	return &Result{Dir: dir, ZipPath: zipPath, Manifest: manifest}, nil
 }
@@ -330,10 +351,11 @@ func limits(opt Options) (int, int64) {
 }
 
 type byteBudget struct {
-	files int
-	bytes int64
-	used  int
-	size  int64
+	privateFiles map[int64][]os.FileInfo
+	files        int
+	bytes        int64
+	used         int
+	size         int64
 }
 
 func addRegularFile(zw *zip.Writer, source, name string, budget *byteBudget) (FileEntry, error) {
@@ -355,9 +377,21 @@ func addRegularFile(zw *zip.Writer, source, name string, budget *byteBudget) (Fi
 		return FileEntry{}, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return FileEntry{}, ErrOutside
+	}
+	for _, private := range budget.privateFiles[opened.Size()] {
+		if os.SameFile(opened, private) {
+			return FileEntry{}, ErrSetupOverlap
+		}
+	}
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
 		return FileEntry{}, err
+	}
+	if name == "conf/conf.ini" || name == snapshotName {
+		header.SetMode(0600)
 	}
 	header.Name = name
 	header.Method = zip.Deflate
@@ -367,7 +401,7 @@ func addRegularFile(zw *zip.Writer, source, name string, budget *byteBudget) (Fi
 		return FileEntry{}, err
 	}
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(writer, hash), file)
+	written, err := io.Copy(io.MultiWriter(writer, hash), io.LimitReader(file, info.Size()+1))
 	if err != nil {
 		return FileEntry{}, err
 	}
@@ -436,15 +470,70 @@ func resolveOne(base, target string, optional bool) (string, error) {
 	if !within(base, resolved) {
 		return "", ErrOutside
 	}
-	info, err := os.Lstat(abs)
-	if err != nil {
-		return "", ErrOutside
+	return resolved, nil
+}
+
+// A file may also be hard-linked under an unrelated upload or custom path.
+// Inspect identities only, without opening any enrollment file.
+func setupFileMetadata(base string) (map[int64][]os.FileInfo, error) {
+	dir := filepath.Join(base, "conf", "admin-setup")
+	resolved, err := filepath.EvalSymlinks(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		// 只接受解析后仍在应用目录内的根目录。子项里的符号链接在遍历时跳过。
-		return resolved, nil
+	if err != nil || !within(base, resolved) {
+		return nil, ErrSetupOverlap
 	}
-	return abs, nil
+	files := make(map[int64][]os.FileInfo)
+	count := 0
+	err = filepath.WalkDir(resolved, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return ErrSetupOverlap
+		}
+		count++
+		if count > defaultMaxFiles {
+			return ErrLimit
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return ErrSetupOverlap
+		}
+		files[info.Size()] = append(files[info.Size()], info)
+		return nil
+	})
+	return files, err
+}
+
+// Include neither enrollment files nor a directory that could replace them
+// during restore. Check aliases and missing paths before creating a snapshot.
+func checkSetupPaths(base string, paths ...string) error {
+	setup := filepath.Join(base, "conf", "admin-setup")
+	protected := []string{setup}
+	if alias, err := filepath.EvalSymlinks(setup); err == nil {
+		protected = append(protected, alias)
+	} else if !os.IsNotExist(err) {
+		return ErrSetupOverlap
+	}
+	for _, name := range paths {
+		if name == "" {
+			continue
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(base, name)
+		}
+		for _, path := range protected {
+			if overlaps(strings.ToLower(path), strings.ToLower(name)) {
+				return ErrSetupOverlap
+			}
+			if alias, err := filepath.EvalSymlinks(name); err == nil && overlaps(strings.ToLower(path), strings.ToLower(alias)) {
+				return ErrSetupOverlap
+			}
+		}
+	}
+	return nil
 }
 
 func within(base, target string) bool {
@@ -463,6 +552,10 @@ func escapes(rel string) bool {
 }
 
 func rejectTempOverlap(temp string, roots []sourceRoot) error {
+	temp, err := filepath.EvalSymlinks(temp)
+	if err != nil {
+		return ErrOutside
+	}
 	for _, root := range roots {
 		if root.abs == "" {
 			continue
@@ -517,6 +610,11 @@ func snapshotSQLite(ctx context.Context, db *sql.DB, dest string) (DatabaseInfo,
 		return info, fmt.Errorf("%w: %v", ErrSnapshot, err)
 	}
 	defer conn.Close()
+	return snapshotOnConn(ctx, conn, dest)
+}
+
+func snapshotOnConn(ctx context.Context, conn *sql.Conn, dest string) (DatabaseInfo, error) {
+	info := DatabaseInfo{Driver: "sqlite", Included: false, Method: "sqlite-vacuum-into"}
 	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
 		return info, fmt.Errorf("%w: %v", ErrSnapshot, err)
 	}
@@ -530,6 +628,9 @@ func snapshotSQLite(ctx context.Context, db *sql.DB, dest string) (DatabaseInfo,
 	}
 	if err := vacuumInto(ctx, conn, dest); err != nil {
 		return info, fmt.Errorf("%w: %v", ErrSnapshot, err)
+	}
+	if err := os.Chmod(dest, 0600); err != nil {
+		return info, ErrSnapshot
 	}
 	integrity, err := integrityCheck(dest)
 	if err != nil {

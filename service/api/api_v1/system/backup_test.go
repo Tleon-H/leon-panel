@@ -269,7 +269,7 @@ func callExportAt(t *testing.T, api *BackupApi, user *models.User, body, baseDir
 	if baseDir == "" {
 		api.Export(ctx)
 	} else {
-		api.writeExport(ctx, baseDir, "0.1.0", 1)
+		api.writeExport(ctx, baseDir, "0.1.0", 1, func() bool { return true })
 	}
 	response := exportResponse{
 		status:      recorder.Code,
@@ -506,7 +506,7 @@ func callRestore(t *testing.T, api *BackupApi, user *models.User, confirm string
 	if baseDir == "" {
 		api.Restore(ctx)
 	} else {
-		api.restoreAt(ctx, baseDir, "0.1.0", 1)
+		api.restoreAt(ctx, baseDir, "0.1.0", 1, func() bool { return true })
 	}
 	response := exportResponse{status: recorder.Code, body: recorder.Body.String()}
 	if strings.HasPrefix(response.body, "{") {

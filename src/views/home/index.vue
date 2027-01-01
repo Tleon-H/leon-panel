@@ -20,6 +20,7 @@ import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
 import { defineRecoverableAsyncModal, notifyAsyncModalLoadError } from '@/utils/cmn/asyncModal'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { provideClearGlass } from '@/hooks/useClearGlass'
+import { useMediaRefresh, useMediaSource } from '@/hooks/useMediaSource'
 import { useThemeMode } from '@/hooks/useTheme'
 import { useAuthStore, usePanelState, useStudioStore, useUserStore } from '@/store'
 import { beginHomeSession, watchHomeSession } from '@/utils/auth/homeSession'
@@ -213,7 +214,8 @@ watch([homeRef, clearMotion], ([root, enabled], _, onCleanup) => {
 watch(reduceMotion, () => motion?.wake())
 const portraitWallpaper = useMediaQuery('(max-aspect-ratio: 4/5)')
 const longWallpaper = useMediaQuery('(max-aspect-ratio: 2/5)')
-const wallpaper = computed(() => {
+useMediaRefresh()
+const { display: wallpaper } = useMediaSource(() => {
   const src = homepageTheme.value.wallpaperSrc
   if (!portraitWallpaper.value || !/^\/assets\/wallpapers\/clear-(light|dark)\.webp$/.test(src))
     return src
@@ -278,7 +280,7 @@ const dockItems = computed<Array<{ group: ItemGroup; item: ItemCard }>>(() => {
   return list
 })
 
-const safeFooterHtml = computed(() => resolveSafeFooterHtml(activePanelConfig.value.footerHtml, studioStore.safeMode))
+const { display: safeFooterHtml } = useMediaSource(() => resolveSafeFooterHtml(activePanelConfig.value.footerHtml, studioStore.safeMode), true)
 
 function openStudioInSettings() {
   if (desktopEditMode.value)
@@ -1530,7 +1532,7 @@ function handleDraftItemSave(draft: Panel.Info) {
     <div
       class="cover wallpaper" :style="{
         filter: `blur(${activePanelConfig.backgroundBlur}px)`,
-        background: wallpaper ? `url(${wallpaper}) no-repeat` : 'none',
+        background: wallpaper ? `url(${JSON.stringify(wallpaper)}) no-repeat` : 'none',
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       }"

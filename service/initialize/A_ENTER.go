@@ -14,6 +14,7 @@ import (
 	"leon-panel/initialize/systemSettingCache"
 	"leon-panel/initialize/userToken"
 	"leon-panel/lib/cmn"
+	"leon-panel/lib/restoreguard"
 	"leon-panel/lib/sessionguard"
 	"leon-panel/models"
 	"leon-panel/structs"
@@ -45,6 +46,9 @@ func InitApp() error {
 	}
 
 	// 命令行运行
+	if err := restoreguard.Register("conf"); err != nil {
+		return err
+	}
 	CommandRun()
 
 	// 配置初始化
@@ -60,7 +64,12 @@ func InitApp() error {
 	// 多语言初始化
 	lang.LangInit("zh-cn") // en-us
 
-	DatabaseConnect()
+	if err := DatabaseConnect(); err != nil {
+		return err
+	}
+	if err := database.NotFoundAndCreateUser(global.Db); err != nil {
+		return err
+	}
 
 	// Redis 连接
 	{
@@ -113,7 +122,7 @@ func InitApp() error {
 	return nil
 }
 
-func DatabaseConnect() {
+func DatabaseConnect() error {
 	// 数据库连接 - 开始
 	var dbClientInfo database.DbClient
 	databaseDrive := global.Config.GetValueStringOrDefault("base", "database_drive")
@@ -127,22 +136,29 @@ func DatabaseConnect() {
 			WaitTimeout: global.Config.GetValueInt("mysql", "wait_timeout"),
 		}
 	} else {
+		if err := restoreguard.Register("conf", "web",
+			restoreguard.Parent(global.Config.GetValueStringOrDefault("base", "source_path")),
+			restoreguard.Parent(global.Config.GetValueStringOrDefault("sqlite", "file_path"))); err != nil {
+			return err
+		}
 		dbClientInfo = &database.SQLiteConfig{
 			Filename: global.Config.GetValueStringOrDefault("sqlite", "file_path"),
 		}
 	}
 
-	if db, err := database.DbInit(dbClientInfo); err != nil {
-		log.Panicln("Database initialization error", err)
-		panic(err)
-	} else {
-		global.Db = db
-		models.Db = global.Db
+	db, err := database.DbInit(dbClientInfo)
+	if err != nil {
+		return err
 	}
-
-	database.CreateDatabase(databaseDrive, global.Db)
-
-	database.NotFoundAndCreateUser(global.Db)
+	global.Db = db
+	models.Db = global.Db
+	if databaseDrive != database.MYSQL {
+		// SQLite may have just created the database directory.
+		if err := restoreguard.Register(restoreguard.Parent(global.Config.GetValueStringOrDefault("sqlite", "file_path"))); err != nil {
+			return err
+		}
+	}
+	return database.CreateDatabase(databaseDrive, global.Db)
 }
 
 func generateConfigFiles(confDir string) error {
@@ -163,7 +179,7 @@ func CommandRun() {
 	)
 
 	flag.BoolVar(&cfg, "config", false, "Generate configuration file")
-	flag.BoolVar(&pwd, "password-reset", false, "Reset the password of the first user")
+	flag.BoolVar(&pwd, "password-reset", false, "Issue a one-time setup code for the first active administrator")
 
 	flag.Parse()
 
@@ -177,43 +193,20 @@ func CommandRun() {
 		fmt.Println("The configuration file has been created  conf/conf.ini ", "Please modify according to your own needs")
 		os.Exit(0) // 务必退出
 	} else if pwd {
-		// 重置密码
-
-		// 配置初始化
-		config, _ := config.ConfigInit()
-		global.Config = config
-
-		DatabaseConnect()
-		userInfo := models.User{}
-		if err := global.Db.Where("role=?", 1).Order("id").First(&userInfo).Error; err != nil {
-			fmt.Println("ERROR", err.Error())
-			os.Exit(0) // 务必退出
+		cfg, err := config.ConfigInit()
+		if err == nil {
+			global.Config = cfg
+			err = DatabaseConnect()
 		}
-
-		newPassword := "12345678"
-
-		updateInfo := models.User{
-			Password: cmn.PasswordEncryption(newPassword),
-			Token:    "",
+		if err == nil {
+			err = database.ResetAdmin(global.Db)
 		}
-		// 重置第一个管理员的密码
-		if err := global.Db.Select("Password", "Token").Where("id=?", userInfo.ID).Updates(&updateInfo).Error; err != nil {
-			fmt.Println("ERROR", err.Error())
-			os.Exit(0) // 务必退出
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Administrator reset failed. Check for an active restore, the database, active administrator and conf/admin-setup permissions.")
+			os.Exit(1)
 		}
-		if err := models.DeleteUserSessionsByUserIDs(global.Db, userInfo.ID); err != nil {
-			fmt.Println("ERROR", err.Error())
-			os.Exit(0) // 务必退出
-		}
-
-		fmt.Println("The password has been successfully reset. Here is the account information")
-		fmt.Println("Username ", userInfo.Username)
-		fmt.Println("Password ", newPassword)
-		os.Exit(0) // 务必退出
-	} else {
-		return
+		os.Exit(0)
 	}
-	os.Exit(0) // 务必退出
 }
 
 func Logo() {

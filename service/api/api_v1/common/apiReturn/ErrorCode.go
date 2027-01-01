@@ -10,6 +10,10 @@ var ErrorCodeMap = map[int]string{
 	1005: "No current permission for operation", // 当前无权限操作
 	1006: "Account does not exist",              // 账号不存在
 	1007: "Old password error",                  // 旧密码不正确
+	1008: "Choose a new password with your setup code",
+	1009: "Choose a unique password of 15–128 characters",
+	1010: "Password service busy, please retry",
+	1011: "The account or session changed. Refresh and retry.",
 
 	// 数据类
 	1200: "Database error",           // 数据库错误
