@@ -3,7 +3,8 @@ import { computed, defineEmits, defineProps, ref, watch } from 'vue'
 import type { FormInst, FormRules } from 'naive-ui'
 import { NButton, NForm, NFormItem, NGrid, NGridItem, NInput, NInputGroup, NModal, NSelect, useMessage } from 'naive-ui'
 import IconEditor from './IconEditor.vue'
-import { edit, getSiteFavicon } from '@/api/panel/itemIcon'
+import SiteIconPicker from './SiteIconPicker.vue'
+import { edit } from '@/api/panel/itemIcon'
 import { getList as getGroupList } from '@/api/panel/itemIconGroup'
 import { t } from '@/locales'
 
@@ -20,6 +21,10 @@ const emit = defineEmits<Emit>()
 const ms = useMessage()
 const submitLoading = ref(false)
 const getIconLoading = ref([false, false])
+const pickerVisible = ref(false)
+const pickerTargetUrl = ref('')
+const iconEditorRef = ref<InstanceType<typeof IconEditor> | null>(null)
+const siteIconPickerRef = ref<InstanceType<typeof SiteIconPicker> | null>(null)
 const itemIconGroupOptions = ref<{
   label: string
   value: number
@@ -126,31 +131,35 @@ async function getIconByUrl(url: string, loadingIndex: number) {
   const trimmed = (url || '').trim()
   if (!trimmed)
     return
+  pickerTargetUrl.value = trimmed
+  pickerVisible.value = true
   getIconLoading.value[loadingIndex] = true
   try {
-    const { code, data, msg } = await getSiteFavicon<{ iconUrl: string }>(trimmed)
-    if (code === 0 && data?.iconUrl) {
-      model.value.icon = {
-        ...(model.value.icon || {}),
-        itemType: 2,
-        src: data.iconUrl,
-      }
-      ms.success(t('common.success'))
-    }
-    else {
-      ms.error(msg ? `${t('iconItem.geticonFail')}：${msg}` : t('iconItem.geticonFail'))
-    }
-  }
-  catch {
-    ms.error(t('iconItem.geticonFail'))
+    await siteIconPickerRef.value?.discover(trimmed)
   }
   finally {
     getIconLoading.value[loadingIndex] = false
   }
 }
 
+function applySavedIconUrl(iconUrl: string) {
+  model.value.icon = {
+    ...(model.value.icon || {}),
+    itemType: 2,
+    src: iconUrl,
+  }
+  pickerVisible.value = false
+}
+
+function handleOpenHdLibraryFromPicker(initialQuery: string) {
+  pickerVisible.value = false
+  iconEditorRef.value?.openHdLibrary(initialQuery)
+}
+
 watch(() => props.visible, (newValue) => {
   if (newValue === true) {
+    pickerVisible.value = false
+    pickerTargetUrl.value = ''
     model.value = props.itemInfo ? JSON.parse(JSON.stringify(props.itemInfo)) : { ...restoreDefault }
     if (props.itemGroupId)
       model.value.itemIconGroupId = props.itemGroupId
@@ -196,8 +205,8 @@ function getGroupListOptions() {
 </script>
 
 <template>
-  <NModal v-model:show="show" preset="card" size="small" style="width: 600px;border-radius: 1rem;" :title="itemInfo ? t('iconItem.edit') : t('iconItem.add')">
-    <div class="h-[600px] overflow-auto p-[5px]">
+  <NModal v-model:show="show" preset="card" size="small" style="width: min(680px, 95vw);border-radius: 1rem;" :title="itemInfo ? t('iconItem.edit') : t('iconItem.add')">
+    <div class="h-[640px] max-h-[78vh] overflow-auto p-[5px]">
       <NForm ref="formRef" :model="model" :rules="rules">
         <NGrid cols="2" :x-gap="10" item-responsive>
           <NGridItem span="2 500:1">
@@ -213,16 +222,31 @@ function getGroupListOptions() {
         </NGrid>
 
         <NFormItem path="icon" :label="$t('common.icon')">
-          <IconEditor v-model:item-icon="model.icon" />
+          <IconEditor
+            ref="iconEditorRef"
+            v-model:item-icon="model.icon"
+            :site-url="model.url || model.lanUrl || ''"
+            :site-title="model.title"
+          />
         </NFormItem>
         <NFormItem path="url" :label="$t('iconItem.url')">
           <!-- <NSelect :style="{ width: '100px' }" :options="urlProtocolOptions" /> -->
-          <NInputGroup>
-            <NInput v-model:value="model.url" type="text" :maxlength="1000" placeholder="http(s)://" data-testid="edit-item-url-input" />
-            <NButton :disabled="!model.url" :loading="getIconLoading[0]" data-testid="edit-item-get-icon-btn" @click="getIconByUrl(model.url, 0)">
-              {{ $t('iconItem.getIcon') }}
-            </NButton>
-          </NInputGroup>
+          <div class="w-full">
+            <NInputGroup>
+              <NInput v-model:value="model.url" type="text" :maxlength="1000" placeholder="http(s)://" data-testid="edit-item-url-input" />
+              <NButton :disabled="!model.url" :loading="getIconLoading[0]" data-testid="edit-item-get-icon-btn" @click="getIconByUrl(model.url, 0)">
+                {{ $t('iconItem.getIcon') }}
+              </NButton>
+            </NInputGroup>
+            <SiteIconPicker
+              ref="siteIconPickerRef"
+              v-model:visible="pickerVisible"
+              :target-url="pickerTargetUrl || model.url || model.lanUrl || ''"
+              :site-title="model.title"
+              @select="applySavedIconUrl"
+              @open-hd-library="handleOpenHdLibraryFromPicker"
+            />
+          </div>
         </NFormItem>
         <NFormItem path="lanUrl" :label="$t('iconItem.lanUrl')">
           <NInputGroup>

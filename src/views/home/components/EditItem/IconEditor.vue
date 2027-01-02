@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { NButton, NColorPicker, NInput, NModal, NRadio, NSwitch, NUpload, useMessage } from 'naive-ui'
 import { computed, ref } from 'vue'
+import HdLogoLibraryModal from './HdLogoLibraryModal.vue'
 import { ItemIcon, SvgIcon } from '@/components/common'
 import { t } from '@/locales'
 import { useSessionImageUpload } from '@/hooks/useSessionImageUpload'
@@ -9,6 +10,8 @@ import { type HomelabIconPreset, filterHomelabPresets } from '@/utils/icon/local
 
 const props = defineProps<{
   itemIcon: Panel.ItemIcon | null
+  siteUrl?: string
+  siteTitle?: string
 }>()
 const emit = defineEmits<{
   (e: 'update:itemIcon', visible: Panel.ItemIcon): void // 定义修改父组件（prop内）的值的事件
@@ -16,6 +19,8 @@ const emit = defineEmits<{
 const ms = useMessage()
 const showPublicIcons = ref(false)
 const showOwnIcons = ref(false)
+const showHdLibrary = ref(false)
+const hdInitialQuery = ref('')
 const presetKeyword = ref('')
 
 const OwnGallery = defineRecoverableAsyncModal({
@@ -119,6 +124,22 @@ function useOwnIcon(src: string) {
   emit('update:itemIcon', itemIconInfo.value || null)
   showOwnIcons.value = false
 }
+
+function useHdLogoIcon(src: string) {
+  itemIconInfo.value.itemType = 2
+  itemIconInfo.value.src = src
+  emit('update:itemIcon', itemIconInfo.value || null)
+  showHdLibrary.value = false
+}
+
+function openHdLibrary(initialQuery = '') {
+  hdInitialQuery.value = initialQuery
+  showHdLibrary.value = true
+}
+
+defineExpose({
+  openHdLibrary,
+})
 </script>
 
 <template>
@@ -221,12 +242,18 @@ function useOwnIcon(src: string) {
               </NButton>
             </NUpload>
             <div class="mt-1 flex flex-wrap gap-2">
+              <NButton size="small" type="primary" data-testid="open-hd-logo-library" @click="openHdLibrary('')">
+                <template #icon>
+                  <SvgIcon icon="lucide:sparkles" />
+                </template>
+                {{ $t('iconItem.hdLogo.openButton') }}
+              </NButton>
               <NButton size="small" data-testid="open-own-icons" @click="showOwnIcons = true">
                 {{ $t('apps.ownGallery.open') }}
               </NButton>
               <NButton size="small" type="primary" secondary data-testid="open-public-icons" @click="showPublicIcons = true">
                 <template #icon>
-                  <SvgIcon icon="lucide:sparkles" />
+                  <SvgIcon icon="lucide:images" />
                 </template>
                 {{ $t('apps.publicGallery.open') }}
               </NButton>
@@ -247,6 +274,13 @@ function useOwnIcon(src: string) {
             <NModal v-model:show="showPublicIcons" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(860px, 96vw);">
               <PublicGallery v-if="showPublicIcons" locked-category="icon" selectable @select="usePublicIcon" />
             </NModal>
+            <HdLogoLibraryModal
+              v-model:visible="showHdLibrary"
+              :site-url="props.siteUrl"
+              :site-title="props.siteTitle"
+              :initial-query="hdInitialQuery"
+              @select="useHdLogoIcon"
+            />
           </div>
         </div>
       </div>
