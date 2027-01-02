@@ -126,9 +126,11 @@ function useOwnIcon(src: string) {
 }
 
 function useHdLogoIcon(src: string) {
-  itemIconInfo.value.itemType = 2
-  itemIconInfo.value.src = src
-  emit('update:itemIcon', itemIconInfo.value || null)
+  emit('update:itemIcon', {
+    ...itemIconInfo.value,
+    itemType: 2,
+    src,
+  })
   showHdLibrary.value = false
 }
 
@@ -274,13 +276,6 @@ defineExpose({
             <NModal v-model:show="showPublicIcons" preset="card" :title="$t('apps.publicGallery.appName')" style="width: min(860px, 96vw);">
               <PublicGallery v-if="showPublicIcons" locked-category="icon" selectable @select="usePublicIcon" />
             </NModal>
-            <HdLogoLibraryModal
-              v-model:visible="showHdLibrary"
-              :site-url="props.siteUrl"
-              :site-title="props.siteTitle"
-              :initial-query="hdInitialQuery"
-              @select="useHdLogoIcon"
-            />
           </div>
         </div>
       </div>
@@ -306,6 +301,13 @@ defineExpose({
         </div>
       </div>
     </div>
+    <HdLogoLibraryModal
+      v-model:visible="showHdLibrary"
+      :site-url="props.siteUrl"
+      :site-title="props.siteTitle"
+      :initial-query="hdInitialQuery"
+      @select="useHdLogoIcon"
+    />
   </div>
 </template>
 

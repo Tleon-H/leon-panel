@@ -25,7 +25,7 @@ func makePNG(t *testing.T, w, h int, shade uint8) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: shade, G: uint8((x + shade) % 255), B: uint8((y + 40) % 255), A: 255})
+			img.SetNRGBA(x, y, color.NRGBA{R: shade, G: uint8((x + int(shade)) % 255), B: uint8((y + 40) % 255), A: 255})
 		}
 	}
 	var buf bytes.Buffer
@@ -427,6 +427,9 @@ func TestPublicFallback_PrivacyIsolationAndLowResFiltering(t *testing.T) {
 		PublicFallbackURLTemplate: fbSrv.URL + "?domain=%s",
 		publicFallbackClient:      fbSrv.Client(),
 		clientOpts: &httpClientOptions{
+			lookupIP: func(_ context.Context, _ string) ([]net.IP, error) {
+				return []net.IP{net.ParseIP("93.184.216.34")}, nil
+			},
 			dialRaw: func(_ context.Context, _, _ string) (net.Conn, error) {
 				return nil, net.ErrClosed
 			},
@@ -444,6 +447,9 @@ func TestPublicFallback_PrivacyIsolationAndLowResFiltering(t *testing.T) {
 		PublicFallbackURLTemplate: fbSrv.URL + "?domain=%s",
 		publicFallbackClient:      fbSrv.Client(),
 		clientOpts: &httpClientOptions{
+			lookupIP: func(_ context.Context, _ string) ([]net.IP, error) {
+				return []net.IP{net.ParseIP("93.184.216.34")}, nil
+			},
 			dialRaw: func(_ context.Context, _, _ string) (net.Conn, error) {
 				return nil, net.ErrClosed
 			},

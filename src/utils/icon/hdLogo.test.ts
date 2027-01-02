@@ -102,6 +102,11 @@ test('HD logo locales stay in sync and new components avoid v-html / innerHTML',
   }
 
   assert.match(read('src/views/home/components/EditItem/IconEditor.vue'), /data-testid="open-hd-logo-library"/)
+  const iconEditor = read('src/views/home/components/EditItem/IconEditor.vue')
+  const imgBlockIdx = iconEditor.indexOf('v-if="itemIconInfo.itemType === 2"')
+  const imgBlockCloseIdx = iconEditor.indexOf('</div>\n        </div>', imgBlockIdx)
+  const modalIdx = iconEditor.indexOf('<HdLogoLibraryModal')
+  assert.ok(imgBlockIdx !== -1 && imgBlockCloseIdx !== -1 && modalIdx > imgBlockCloseIdx, 'HdLogoLibraryModal must stay mounted outside the itemType === 2 conditional block')
   assert.match(read('src/views/home/components/EditItem/SiteIconPicker.vue'), /data-testid="site-icon-candidates-panel"/)
   assert.match(read('src/api/panel/itemIcon.ts'), /\/panel\/itemIcon\/hdCatalogSearch/)
   assert.match(read('src/api/panel/itemIcon.ts'), /\/panel\/itemIcon\/saveHdIcon/)
